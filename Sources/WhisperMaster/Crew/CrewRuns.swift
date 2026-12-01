@@ -54,7 +54,11 @@ final class CrewRuns {
     /// The run's work, so a test can wait for it.
     @ObservationIgnored private(set) var job: Task<Void, Never>?
 
-    @ObservationIgnored private var card: AgentAsk?
+    /// The question `pending` waits on, also while the notch card is hidden. The
+    /// Coding tab shows it.
+    private(set) var card: AgentAsk?
+    /// When `running` started.
+    private(set) var runningSince: Date?
     @ObservationIgnored private let crewHome: URL
     @ObservationIgnored private let home: URL
     @ObservationIgnored private let launch: Launcher
@@ -86,9 +90,10 @@ final class CrewRuns {
         return nil
     }
 
-    /// Answer the card. An empty selection is Skip: the run keeps waiting.
+    /// Answer the card, on the notch or in the Coding tab. An empty selection is Skip:
+    /// the run keeps waiting.
     func answer(_ choice: AgentChoice, selected: [String]) {
-        guard choice.requestID == ask?.requestID, let waiting = pending else { return }
+        guard choice.requestID == card?.requestID, let waiting = pending else { return }
         ask = nil
         switch selected.first {
         case Self.approve?:
@@ -110,6 +115,12 @@ final class CrewRuns {
         }
     }
 
+    func seedForSnapshot(waiting: Run, question: String, lastResult: String) {
+        pending = waiting
+        card = Self.card(for: waiting, question: question, from: "Crew")
+        self.lastResult = lastResult
+    }
+
     // MARK: One run
 
     private func begin(_ run: Run, answer: String?) {
@@ -117,6 +128,7 @@ final class CrewRuns {
         ask = nil
         card = nil
         running = run
+        runningSince = Date()
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("crew-task-\(UUID().uuidString).txt")
         let text = Self.taskText(run, answer: answer)
@@ -138,6 +150,7 @@ final class CrewRuns {
 
     private func finish(_ run: Run, _ output: Output) {
         running = nil
+        runningSince = nil
         let result = CrewResult(output: output.stdout)
         let from = "Crew · \(AgentSession.repoName(fromPath: run.project))"
         if result.word == "needs_approval", let id = result.taskID ?? run.taskID {

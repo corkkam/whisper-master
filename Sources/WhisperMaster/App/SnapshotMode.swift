@@ -120,6 +120,7 @@ enum SnapshotMode {
         renderAgentEndpoint(dir)
         renderConnectedTool(dir)
         renderAgentFaces(dir)
+        renderCrewCoding(dir)
 
         // Onboarding, in the notch — one render per beat, plus the two states
         // inside the microphone beat that the orb is doing the work in.
@@ -1385,6 +1386,33 @@ enum SnapshotMode {
     /// The connected tool card: found and tested but not allowed, on, and not found, and
     /// its consent sheet. Drawn from a constant binding and an injected detection, so
     /// nothing is started and nothing is written into this process's defaults.
+    /// The Coding tab's Crew page with a waiting question, a last answer and a team.
+    private static func renderCrewCoding(_ dir: URL) {
+        let state = AppState()
+        state.crewFacesEnabled = true
+        state.crewHandOffAllowed = true
+        let project = "/Users/you/code/typing-sucks"
+        let names: [(String, AgentFaceRole, AgentFaceState)] = [
+            ("Atlas", .lead, .waiting), ("Maya", .pm, .idle), ("Quinn", .qa, .idle),
+            ("Iris", .design, .idle), ("Pixel", .component, .idle),
+        ]
+        state.agents.crew.seedTeamForSnapshot(project: project, team: names.map { name, role, face in
+            AgentRailItem(id: project + "/" + name.lowercased(),
+                          identity: AgentFaceIdentity(name: name, role: role), state: face)
+        })
+        state.agents.crewRuns.seedForSnapshot(
+            waiting: CrewRuns.Run(task: "Shorten the hero headline", project: project, taskID: "t-1"),
+            question: "Which first line tells a developer who dictates prompts that this product is for them?",
+            lastResult: "Added one line to .crew/BACKLOG.md. Nothing else changed.")
+        render(
+            CrewCodingView(state: state, openAgentSettings: {})
+                .frame(width: 700, alignment: .leading)
+                .padding(.horizontal, 40)
+                .padding(.vertical, 34)
+                .background(WarmBackground()),
+            to: dir.appendingPathComponent("panel-coding-crew.png"))
+    }
+
     private static func renderConnectedTool(_ dir: URL) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let file = ConnectedTool.Binary(path: home.appendingPathComponent(".local/share/claude/versions/2.1.328").path,
@@ -1530,7 +1558,7 @@ enum SnapshotMode {
         case .insights: InsightsSettingsView(viewModel: viewModel, state: state)
         case .notes: NotesSettingsView(state: state, tab: .constant(notesTab))
         case .connectors: ConnectorsSettingsView(state: state)
-        case .coding: ShedCodingView(state: state)
+        case .coding: CrewCodingView(state: state, openAgentSettings: {})
         case .settings: GeneralSettingsView(viewModel: viewModel, state: state)
         case .engine: EngineSettingsView(viewModel: viewModel, state: state)
         case .agents: AgentSettingsView(state: state)

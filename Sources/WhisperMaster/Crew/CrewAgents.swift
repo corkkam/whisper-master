@@ -23,6 +23,11 @@ final class CrewAgents {
     /// The Crew project with the newest event, where the app starts a task
     /// (`CrewRuns`). A project in a temporary folder is a kit test and is skipped.
     private(set) var project: String?
+    /// Every member of `project`'s crew with its state, lead first: the Coding tab's
+    /// team list. Helpers are left out, as on the rail.
+    private(set) var team: [AgentRailItem] = []
+    /// `<crewHome>/STOP` is set, so every Crew run is stopped.
+    private(set) var stopped = false
     /// The `crewFacesAlwaysShow` setting: keep the leads on screen after the active time.
     var showLeadWhenIdle = false {
         didSet { if oldValue != showLeadWhenIdle { publish() } }
@@ -85,6 +90,9 @@ final class CrewAgents {
         isAvailable = false
         isActive = false
         needsYou = false
+        project = nil
+        team = []
+        stopped = false
         if !items.isEmpty { items = [] }
     }
 
@@ -94,6 +102,11 @@ final class CrewAgents {
         let line = "stopped \(CrewEvent.format(clock())) app\n"
         try? FileManager.default.createDirectory(at: crewHome, withIntermediateDirectories: true)
         try? line.write(to: stopURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Removes the global STOP file: what `crew resume --global` does.
+    func resumeAll() {
+        try? FileManager.default.removeItem(at: stopURL)
     }
 
     // MARK: One pass
@@ -122,6 +135,16 @@ final class CrewAgents {
             .filter { rosters[$0.project]?.leadID != nil && !Self.isScratch($0.project) }
             .max { $0.lastEventAt < $1.lastEventAt }?.project
         if newest != project { project = newest }
+        let members = newest.map { project in
+            AgentRail.ordered((rosters[project] ?? .init()).byID.keys.sorted().compactMap { agent in
+                let key = CrewReducer.key(project: project, agent: agent)
+                if let item = all.first(where: { $0.id == key }) { return item }
+                return rosters[project]?.identity(agent: agent)
+                    .map { AgentRailItem(id: key, identity: $0, state: .idle) }
+            })
+        } ?? []
+        if members != team { team = members }
+        if pass.stopped != stopped { stopped = pass.stopped }
         publish()
     }
 
@@ -172,6 +195,11 @@ final class CrewAgents {
     }
 
     // MARK: Snapshots and tests
+
+    func seedTeamForSnapshot(project: String, team: [AgentRailItem]) {
+        self.project = project
+        self.team = team
+    }
 
     func seedForSnapshot(_ items: [AgentRailItem]) {
         self.items = items
