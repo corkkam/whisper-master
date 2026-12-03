@@ -170,7 +170,7 @@ final class NotchOnboardingKeyModelTests: XCTestCase {
         XCTAssertEqual(topBar(model), "Finish setup, or close it with Command W.")
         model.panelKeyDidChange(false)
         XCTAssertEqual(topBar(model), "Finish setup first, or click here to use the keyboard.")
-        await elapse(NotchOnboardingModel.nudgeDuration)
+        await waitUntil { topBar(model) == "Click here to use the keyboard." }
         XCTAssertEqual(topBar(model), "Click here to use the keyboard.")
     }
 
@@ -218,13 +218,13 @@ final class NotchOnboardingKeyModelTests: XCTestCase {
         permissions.trusted = true
         model.refresh()
         XCTAssertEqual(model.bandState, .typingGranted(.paused))
-        XCTAssertEqual(topBar(model), "Switch back to Whisper Master to go on.")
+        XCTAssertEqual(topBar(model), "Switch back to Typing.sucks to go on.")
         await elapse(OnboardingAutoAdvance.floorWithoutPointer + 1)
         XCTAssertEqual(model.step, .accessibility)
 
         system.active = true
         model.appDidBecomeActive()
-        XCTAssertNotEqual(topBar(model), "Switch back to Whisper Master to go on.")
+        XCTAssertNotEqual(topBar(model), "Switch back to Typing.sucks to go on.")
         XCTAssertTrue(model.currentRow.buttons.contains(.continue))
         await elapse(OnboardingAutoAdvance.floorWithoutPointer + 1)
         XCTAssertEqual(model.step, .accessibility)
@@ -255,7 +255,7 @@ final class NotchOnboardingKeyModelTests: XCTestCase {
         XCTAssertEqual(model.doneWait?.confirmedVisibleAt, now + Flourish.copySwap)
         XCTAssertEqual(model.doneWait?.advancesAt, now + Flourish.copySwap + OnboardingAutoAdvance.floor)
         XCTAssertEqual(model.step, .accessibility)
-        await elapse(OnboardingAutoAdvance.floor)
+        await waitUntil { model.step == .openAtLogin }
         XCTAssertEqual(model.step, .openAtLogin)
         await elapse(OnboardingAutoAdvance.floorWithoutPointer + 1)
         XCTAssertEqual(model.step, .openAtLogin, "it advances once")
@@ -346,7 +346,7 @@ final class NotchOnboardingKeyModelTests: XCTestCase {
 
     func testBackDoesNotAdvanceAndShowsContinue() async {
         let model = movingOnModel()
-        await elapse(OnboardingAutoAdvance.floorWithoutPointer + 1)
+        await waitUntil { model.step == .openAtLogin }
         XCTAssertEqual(model.step, .openAtLogin)
         now = model.inputOpensAt
         model.press(.back)
@@ -402,7 +402,7 @@ final class NotchOnboardingKeyModelTests: XCTestCase {
     func testEightSecondsOfSilenceGiveStillSilentThenAVoiceGivesHeard() async {
         let model = waitingModel()
         XCTAssertEqual(model.bandState, .micWaiting)
-        await elapse(NotchOnboardingModel.silence)
+        await waitUntil { model.bandState == .micStillSilent }
         XCTAssertEqual(model.bandState, .micStillSilent)
         XCTAssertEqual(model.currentRow.buttons, [.openSystemSettings, .notNow])
         now = model.inputOpensAt

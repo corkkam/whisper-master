@@ -23,32 +23,131 @@ struct MeetingNotesGenerator {
     /// enough that one chunk plus its answer fits well inside a call's budget.
     static let chunkWords = 700
 
+    /// Fewest spoken words that justify a written summary. Below it, a small model
+    /// invents content to fill the sections. See `hasEnoughSpeech`.
+    static let minimumWords = 30
+
+    /// Mean recognition confidence under which the notes carry a warning.
+    /// shortcut: one cut from two samples (clean speech 0.94 to 0.99, the owner's
+    /// 2026-12-03 Slack test 0.73). Calibrate it on more real meetings.
+    static let lowConfidence: Float = 0.78
+
+    // These strings go into `Note.body`, which syncs, while the transcript and the recording
+    // do not. So each one must stay true on a Mac that did not record the meeting.
+    static let lowConfidenceNotice =
+        "The speech was hard to recognise. Check the transcript on the Mac that recorded this meeting before you rely on these notes."
+
+    static let shortTranscriptNotice = "Too little speech was recognised to write notes."
+
+    static let notesFailedNotice = "Notes could not be written."
+
+    /// The model answered, and no part of the meeting held anything worth noting.
+    static let nothingClearNotice = "Nothing in the speech was clear enough to note."
+
+    static let notesFooter = "Written by the on-device model from speech recognition."
+
+    /// The heading `appendingOwnNotes` writes. `finalBody` keeps the footer above it.
+    static let ownNotesHeading = "## My notes"
+
     static let chunkSystem = """
-        You take meeting notes. You get part of a meeting transcript. Lines start with a \
-        timestamp and a speaker ("You" is the note taker, "Others" is everyone else on the call). \
-        Write 3 to 8 short bullet points with the facts, decisions, numbers, names and tasks \
-        in this part. Use "- " for each bullet. Do not invent anything. No preamble.
+        You take meeting notes. You get part of a meeting transcript from speech recognition. \
+        Lines start with a timestamp and a speaker ("You" is the note taker, "Others" is \
+        everyone else on the call). The text may hold recognition errors. \
+        Write only what the transcript says. Skip words that make no sense. \
+        Write 1 to 5 short bullet points with the facts, decisions, numbers, names and tasks \
+        in this part. Write 1 or 2 when the part is short. Name a person only when the \
+        transcript names that person. Use "- " for each bullet. \
+        If the part holds nothing worth noting, answer "-". No preamble.
         """
 
     static let reduceSystem = """
         You write the final notes for a meeting from bullet points taken during it. \
+        The bullets come from speech recognition and may hold errors. \
         Answer in Markdown with exactly these sections, in this order:
         ## Summary
-        (2 to 4 sentences)
+        (1 to 3 sentences)
         ## Decisions
         (bullets, or "- None")
         ## Action items
-        (bullets as "- [ ] owner: task", owner is "You" or a name from the notes, or "- None")
+        (bullets as "- [ ] task", or "- None")
         ## Key points
         (bullets)
-        Use only facts from the bullets. Do not invent names, dates or numbers. No preamble.
+        Rules:
+        - Write "- None" under Decisions unless a bullet states a decision.
+        - Write "- None" under Action items unless a bullet states a task that someone must do.
+        - Never invent an owner. Write "- [ ] Name: task" only when a bullet gives that name.
+        - Write only what the bullets say. Do not invent names, dates or numbers.
+        - Skip a bullet that makes no sense.
+        No preamble.
         """
 
     static let liveSystem = """
         You take live meeting notes. You get the last few minutes of a meeting transcript. \
         Write 1 to 4 short bullet points with what was said that matters: facts, decisions, tasks. \
-        Use "- " for each bullet. Do not invent anything. If nothing matters, answer "-". No preamble.
+        Use "- " for each bullet. Write only what the transcript says. Skip words that make no sense. \
+        If nothing matters, answer "-". No preamble.
         """
+
+    /// True when the transcript holds enough speech for a summary.
+    static func hasEnoughSpeech(_ transcript: String) -> Bool {
+        speechWordCount(transcript) >= minimumWords
+    }
+
+    /// Words of speech in a rendered transcript. A "[mm:ss]" timestamp and a
+    /// "You:" or "Others:" label at the start of a turn do not count.
+    static func speechWordCount(_ transcript: String) -> Int {
+        transcript
+            .replacingOccurrences(of: #"(?m)^\[[0-9:]+\]\s*(?:You|Others):"#, with: "",
+                                  options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).count
+    }
+
+    /// The warning for a low mean confidence, or nil. A nil confidence gives no warning.
+    static func lowConfidenceWarning(meanConfidence: Float?) -> String? {
+        guard let meanConfidence, meanConfidence < lowConfidence else { return nil }
+        return lowConfidenceNotice
+    }
+
+    /// What is saved: the transcript always, the recording only when it was mixed.
+    static func savedNotice(hasAudio: Bool) -> String {
+        "The transcript\(hasAudio ? " and recording are" : " is") saved on the Mac that recorded this meeting."
+    }
+
+    /// The note body when the transcript is too short for notes.
+    static func shortTranscriptBody(ownNotes: String, hasAudio: Bool) -> String {
+        appendingOwnNotes("\(shortTranscriptNotice) \(savedNotice(hasAudio: hasAudio))", ownNotes)
+    }
+
+    /// The note body when the model failed to write notes. The confidence warning
+    /// stays, because it often explains why.
+    static func notesFailedBody(ownNotes: String, warning: String?, hasAudio: Bool) -> String {
+        unwrittenBody(notesFailedNotice, ownNotes: ownNotes, warning: warning, hasAudio: hasAudio)
+    }
+
+    /// The note body when the model answered but found nothing to note.
+    static func nothingClearBody(ownNotes: String, warning: String?, hasAudio: Bool) -> String {
+        unwrittenBody(nothingClearNotice, ownNotes: ownNotes, warning: warning, hasAudio: hasAudio)
+    }
+
+    private static func unwrittenBody(_ notice: String, ownNotes: String, warning: String?,
+                                      hasAudio: Bool) -> String {
+        let text = [warning, "\(notice) \(savedNotice(hasAudio: hasAudio))"]
+            .compactMap { $0 }.joined(separator: "\n\n")
+        return appendingOwnNotes(text, ownNotes)
+    }
+
+    /// The warning (if any), the model notes, then the footer. `notes` is what
+    /// `finalNotes` returns. The footer goes above "## My notes", so it never reads
+    /// as the user's own text.
+    static func finalBody(notes: String, warning: String?) -> String {
+        var model = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        var own = ""
+        if let split = model.range(of: "\n\n" + ownNotesHeading + "\n", options: .backwards) {
+            own = String(model[split.lowerBound...])
+            model = String(model[..<split.lowerBound])
+        }
+        return [warning, model, notesFooter].compactMap { $0 }.joined(separator: "\n\n") + own
+    }
 
     /// Split a rendered transcript into map chunks on turn boundaries.
     static func chunks(_ transcript: String, maxWords: Int = chunkWords) -> [String] {
@@ -87,28 +186,40 @@ struct MeetingNotesGenerator {
         return bullets.isEmpty ? nil : bullets.joined(separator: "\n")
     }
 
+    enum Outcome: Equatable {
+        case notes(String)
+        /// At least one call answered, and no answer held a bullet.
+        case nothingClear
+        /// No call answered, or a quit cut the pass short.
+        case failed
+    }
+
     /// Final Markdown notes. `ownNotes` is what the user typed during the
     /// meeting; it is kept verbatim at the end, never rewritten by the model.
     func finalNotes(transcript: String, ownNotes: String,
-                    progress: @Sendable (Int, Int) -> Void = { _, _ in }) async -> String? {
+                    progress: @Sendable (Int, Int) -> Void = { _, _ in }) async -> Outcome {
         let parts = Self.chunks(transcript)
-        guard !parts.isEmpty else { return nil }
+        guard !parts.isEmpty else { return .failed }
         var bullets: [String] = []
+        var answered = false
         for (index, part) in parts.enumerated() {
             progress(index, parts.count + 1)
             if let raw = await generate(part, Self.chunkSystem, 320) {
+                answered = true
                 bullets.append(contentsOf: Self.bullets(in: raw))
             }
         }
         progress(parts.count, parts.count + 1)
-        guard !bullets.isEmpty else { return nil }
+        guard !bullets.isEmpty else {
+            return answered && !MlxWorkGate.shared.isQuitting ? .nothingClear : .failed
+        }
         // Keep the reduce input inside one call's budget.
         let joined = bullets.prefix(80).joined(separator: "\n")
         let notes = await generate(joined, Self.reduceSystem, 700) ?? Self.fallbackNotes(bullets)
         // A quit refuses every chunk after it began, so these notes cover only part of
         // the meeting. Keep the placeholder (it says the transcript is saved) instead.
-        guard !MlxWorkGate.shared.isQuitting else { return nil }
-        return Self.appendingOwnNotes(notes, ownNotes)
+        guard !MlxWorkGate.shared.isQuitting else { return .failed }
+        return .notes(Self.appendingOwnNotes(notes, ownNotes))
     }
 
     static func appendingOwnNotes(_ notes: String, _ ownNotes: String) -> String {

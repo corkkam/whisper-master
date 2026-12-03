@@ -54,6 +54,26 @@ final class ReleaseChannelTests: XCTestCase {
         XCTAssertEqual(ReleaseChannel.channel(forVersion: "1.1.0-rc1", bundleID: shipping), .stable)
     }
 
+    // MARK: The Crew rail
+
+    /// Crew is unfinished: only the dev channel shows the rail and its Settings rows.
+    func testCrewIsDevOnly() {
+        XCTAssertFalse(FeatureFlags.crewAvailable(on: .stable))
+        XCTAssertFalse(FeatureFlags.crewAvailable(on: .beta))
+        XCTAssertTrue(FeatureFlags.crewAvailable(on: .dev))
+    }
+
+    // MARK: Meeting notes
+
+    /// Owner decision 2026-12-03: meeting notes ship on every channel. This is the
+    /// lock on that decision. A channel check that returns to
+    /// `meetingNotesAvailable(on:)` fails here, not on a stable user's Mac.
+    func testMeetingNotesAreOpenOnEveryChannel() {
+        XCTAssertTrue(FeatureFlags.meetingNotesAvailable(on: .stable))
+        XCTAssertTrue(FeatureFlags.meetingNotesAvailable(on: .beta))
+        XCTAssertTrue(FeatureFlags.meetingNotesAvailable(on: .dev))
+    }
+
     // MARK: The connectors / notes gate
 
     /// The staged rollout is over: stable sees the same surfaces beta and dev
@@ -113,7 +133,7 @@ final class ReleaseChannelTests: XCTestCase {
     /// The sidebar keeps listing every primary either way — the gated ones
     /// render as "Soon" rather than disappearing, so the roadmap stays visible.
     func testSidebarStillListsAllPrimariesWhenGated() {
-        XCTAssertEqual(SettingsSection.primary, [.today, .notes, .connectors, .coding, .settings])
+        XCTAssertEqual(SettingsSection.primary, [.today, .notes, .meetings, .connectors, .coding, .settings])
     }
 }
 

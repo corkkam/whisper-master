@@ -162,7 +162,7 @@ struct TodayView: View {
     private var connectCalendarPrompt: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(calendarUndetermined
-                 ? "Connect your calendar and Whisper can show your day here."
+                 ? "Connect your calendar and Typing.sucks can show your day here."
                  : "Calendar access is off. Turn it on in System Settings → Privacy → Calendars.")
                 .font(Typography.subheadline)
                 .foregroundStyle(Theme.textSecondary)
@@ -328,7 +328,22 @@ struct TodayView: View {
             .buttonStyle(.plain)
             .pointerCursor()
             Spacer(minLength: 0)
+            if FeatureFlags.meetingNotesAvailable { meetingNotesButton }
         }
+    }
+
+    /// Starts or stops meeting notes, from the Today page where a person looks first.
+    /// A start goes through `requestNotes`, which holds the sign-in and setup gates,
+    /// so a signed-out press gets the notch's sign-in prompt and records nothing.
+    private var meetingNotesButton: some View {
+        Button(state.meetings.isRecording ? "Stop meeting notes" : "Take meeting notes") {
+            if state.meetings.isRecording {
+                state.meetings.stopNotes()
+            } else {
+                state.meetings.requestNotes()
+            }
+        }
+        .outlinedButton()
     }
 
     // MARK: Bits

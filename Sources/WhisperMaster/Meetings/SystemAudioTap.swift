@@ -46,30 +46,57 @@ final class SystemAudioTap: @unchecked Sendable {
     /// Where setup and teardown run. Not `ioQueue`: destroying an IO proc waits for
     /// its block to return, and that wait must not hold the queue the block needs.
     private let controlQueue = DispatchQueue(label: "WhisperMaster.SystemAudioTap.control", qos: .userInitiated)
+    /// Where `AudioDeviceStart` runs. Core Audio can hold that call until the tapped
+    /// app first plays sound (117 s on a Slack huddle). If it ran on `controlQueue`,
+    /// `stop()` would wait behind it.
+    private let startQueue = DispatchQueue(label: "WhisperMaster.SystemAudioTap.start", qos: .userInitiated)
+
+    /// What `create` made, for `begin` to start.
+    private struct Created {
+        let global: Bool
+        let aggregate: AudioObjectID
+        let procID: AudioDeviceIOProcID
+    }
 
     /// Start capturing. `bundleFamily` selects the processes to tap; when none of
     /// them is a Core Audio client yet (a web call whose tab has not played sound),
     /// it falls back to everything this Mac plays except ourselves. An empty
     /// family takes that fallback directly. Returns true when it did, so the
     /// caller can tell the user all sound on this Mac is being recorded.
-    func start(bundleFamily: String, handler: @escaping BufferHandler) async throws -> Bool {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
-            controlQueue.async {
-                do {
-                    continuation.resume(returning: try self.create(bundleFamily: bundleFamily, handler: handler))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+    ///
+    /// **This can take minutes.** It returns when Core Audio has started the tap, and
+    /// that waits for the tapped app to play. `onSetUp` runs first, as soon as the tap
+    /// exists, with the same flag. `stop()` may run at any time and ends a pending start
+    /// with an error.
+    func start(bundleFamily: String, onSetUp: (@Sendable (Bool) -> Void)? = nil,
+               handler: @escaping BufferHandler) async throws -> Bool {
+        let began = Date()
+        let created = try await run(on: controlQueue) {
+            try self.create(bundleFamily: bundleFamily, handler: handler)
         }
+        let setUp = Date()
+        onSetUp?(created.global)
+        do {
+            try await run(on: startQueue) { try Self.begin(created) }
+        } catch {
+            await stop()
+            throw error
+        }
+        Log.meetings.notice("""
+            call tap started: set up in \(setUp.timeIntervalSince(began), format: .fixed(precision: 2)) s, \
+            the start call took \(Date().timeIntervalSince(setUp), format: .fixed(precision: 2)) s
+            """)
+        return created.global
     }
 
+    /// Tear the tap down. Safe to call twice, and safe while `start` is pending.
     func stop() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            controlQueue.async {
-                self.destroy()
-                continuation.resume()
-            }
+        try? await run(on: controlQueue) { self.destroy() }
+    }
+
+    private func run<T>(on queue: DispatchQueue, _ work: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            queue.async { continuation.resume(with: Result { try work() }) }
         }
     }
 
@@ -77,7 +104,7 @@ final class SystemAudioTap: @unchecked Sendable {
 
     // MARK: - Core Audio
 
-    private func create(bundleFamily: String, handler: @escaping BufferHandler) throws -> Bool {
+    private func create(bundleFamily: String, handler: @escaping BufferHandler) throws -> Created {
         let processes = bundleFamily.isEmpty
             ? [] : AudioOutputActivity.processObjects(bundlePrefix: bundleFamily)
         let description: CATapDescription
@@ -89,24 +116,32 @@ final class SystemAudioTap: @unchecked Sendable {
         description.uuid = UUID()
         description.isPrivate = true
         description.muteBehavior = .unmuted
-        description.name = "Whisper Master meeting notes"
+        description.name = "Typing.sucks meeting notes"
 
         var tap = AudioObjectID(kAudioObjectUnknown)
         let tapStatus = AudioHardwareCreateProcessTap(description, &tap)
         guard tapStatus == noErr else { throw TapError.tapCreateFailed(tapStatus) }
         tapID = tap
 
+        let procID: AudioDeviceIOProcID
         do {
             guard var asbd = tapFormat(tap),
                   let format = AVAudioFormat(streamDescription: &asbd)
             else { throw TapError.formatUnavailable }
             try createAggregate(tapUUID: description.uuid)
-            try startIO(format: format, handler: handler)
+            procID = try createIOProc(format: format, handler: handler)
+            let kind = processes.isEmpty ? "global (all sound but ours)" : "process"
+            Log.meetings.notice("""
+                call tap created: family \(bundleFamily.isEmpty ? "(none)" : bundleFamily, privacy: .public), \
+                \(kind, privacy: .public) tap, \(processes.count) processes, \
+                \(format.sampleRate, format: .fixed(precision: 0)) Hz, \(format.channelCount) channels, \
+                \(format.isInterleaved ? "interleaved" : "planar", privacy: .public)
+                """)
         } catch {
             destroy()
             throw error
         }
-        return processes.isEmpty
+        return Created(global: processes.isEmpty, aggregate: aggregateID, procID: procID)
     }
 
     private func destroy() {
@@ -127,7 +162,7 @@ final class SystemAudioTap: @unchecked Sendable {
 
     private func createAggregate(tapUUID: UUID) throws {
         var description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Whisper Master meeting tap",
+            kAudioAggregateDeviceNameKey: "Typing.sucks meeting tap",
             kAudioAggregateDeviceUIDKey: "app.whispermaster.meeting-tap.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
@@ -150,7 +185,7 @@ final class SystemAudioTap: @unchecked Sendable {
         aggregateID = aggregate
     }
 
-    private func startIO(format: AVAudioFormat, handler: @escaping BufferHandler) throws {
+    private func createIOProc(format: AVAudioFormat, handler: @escaping BufferHandler) throws -> AudioDeviceIOProcID {
         var procID: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, ioQueue) { _, input, _, _, _ in
             guard let wrapped = AVAudioPCMBuffer(
@@ -162,8 +197,15 @@ final class SystemAudioTap: @unchecked Sendable {
         }
         guard status == noErr, let procID else { throw TapError.ioProcFailed(status) }
         ioProcID = procID
-        let startStatus = AudioDeviceStart(aggregateID, procID)
-        guard startStatus == noErr else { throw TapError.ioProcFailed(startStatus) }
+        return procID
+    }
+
+    /// Start the IO proc. Core Audio may hold this until the tapped app plays (see
+    /// `startQueue`). It reads no state of `self`: `stop()` may destroy the device
+    /// while this waits, and the call then fails.
+    private static func begin(_ created: Created) throws {
+        let status = AudioDeviceStart(created.aggregate, created.procID)
+        guard status == noErr else { throw TapError.ioProcFailed(status) }
     }
 
     /// The IO block's buffer belongs to Core Audio and is reused on the next

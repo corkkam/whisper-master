@@ -62,8 +62,122 @@ final class CallDetectorTests: XCTestCase {
 
     func testABrowserOnTheMicDuringACalendarMeetingIsThatMeeting() {
         let call = CallDetector.call(in: mic("com.apple.Safari", calendar: "Design review"))
-        XCTAssertEqual(call?.name, "Browser call")
+        XCTAssertEqual(call?.name, "Safari call")
         XCTAssertEqual(call?.calendarTitle, "Design review")
+    }
+
+    // MARK: - A browser that plays sound
+
+    func testABrowserOnTheMicAndPlayingSoundIsACallWithNoTitle() {
+        let chrome = mic("com.google.Chrome.helper", playing: ["com.google.Chrome.helper"],
+                         titles: ["com.google.Chrome": ["Inbox - Gmail"]])
+        let call = CallDetector.call(in: chrome)
+        XCTAssertEqual(call?.name, "Chrome call")
+        XCTAssertEqual(call?.bundleFamily, "com.google.Chrome")
+        // Safari plays and records from the WebKit GPU process.
+        let safari = CallDetector.call(in: mic("com.apple.WebKit.GPU", playing: ["com.apple.WebKit.GPU"]))
+        XCTAssertEqual(safari?.name, "Safari call")
+        XCTAssertEqual(safari?.bundleFamily, "com.apple.WebKit")
+        // A browser with no short name is still a call.
+        let other = CallDetector.call(in: mic("com.vivaldi.Vivaldi", playing: ["com.vivaldi.Vivaldi"]))
+        XCTAssertEqual(other?.name, "Browser call")
+    }
+
+    func testABrowserCallWithNoTitleIsOfferedAfterTheHold() {
+        var detector = CallDetector()
+        let chrome = mic("com.google.Chrome.helper", playing: ["com.google.Chrome.helper"])
+        XCTAssertNil(detector.update(chrome, now: at(0)))
+        XCTAssertNil(detector.update(chrome, now: at(2)))
+        XCTAssertEqual(detector.update(chrome, now: at(3)), .started(
+            DetectedCall(name: "Chrome call", bundleFamily: "com.google.Chrome", calendarTitle: nil)))
+    }
+
+    func testATitleStillNamesABrowserCallThatPlaysSound() {
+        let call = CallDetector.call(in: mic(
+            "com.google.Chrome.helper", playing: ["com.google.Chrome.helper"],
+            titles: ["com.google.Chrome": ["Meet - abc-defg-hij"]]))
+        XCTAssertEqual(call?.name, "Google Meet")
+    }
+
+    func testABrowserOnTheMicWithNoSoundAndNoTitleIsNotACall() {
+        let chrome = mic("com.google.Chrome.helper", titles: ["com.google.Chrome": ["Inbox - Gmail"]])
+        XCTAssertNil(CallDetector.call(in: chrome))
+        var detector = CallDetector()
+        for second in stride(from: 0.0, through: 30, by: 2) {
+            XCTAssertNil(detector.update(chrome, now: at(second)))
+        }
+        XCTAssertNil(detector.active)
+        XCTAssertEqual(detector.notes, ["Chrome on mic, no output, no title match"])
+    }
+
+    /// Chrome opens a silent output stream of its own whenever another app plays
+    /// (`Media/CLAUDE.md`), so voice typing in a tab while Music plays, or while this
+    /// app reads an answer aloud, must not look like a call.
+    func testABrowserStreamNextToAnotherAppsSoundIsNotACall() {
+        for other in ["com.apple.Music", "app.whispermaster.mac", ""] {
+            let chrome = mic("com.google.Chrome.helper", playing: ["com.google.Chrome.helper", other],
+                             titles: ["com.google.Chrome": ["Inbox - Gmail"]])
+            XCTAssertNil(CallDetector.call(in: chrome), "other=\(other)")
+            var detector = CallDetector()
+            for second in stride(from: 0.0, through: 30, by: 2) {
+                XCTAssertNil(detector.update(chrome, now: at(second)))
+            }
+            XCTAssertNil(detector.active)
+            XCTAssertEqual(detector.notes, ["Chrome on mic, other app playing, no title match"])
+        }
+    }
+
+    func testATitleOrACalendarMeetingStillCountsWhileAnotherAppPlays() {
+        let playing = ["com.google.Chrome.helper", "com.apple.Music"]
+        XCTAssertEqual(CallDetector.call(in: mic(
+            "com.google.Chrome.helper", playing: playing,
+            titles: ["com.google.Chrome": ["Meet - abc-defg-hij"]]))?.name, "Google Meet")
+        XCTAssertEqual(CallDetector.call(in: mic(
+            "com.google.Chrome.helper", playing: playing, calendar: "Standup"))?.name, "Chrome call")
+    }
+
+    func testTheDetectorSaysWhyAnAppOnTheMicWasNotOffered() {
+        var detector = CallDetector()
+        _ = detector.update(mic("com.tinyspeck.slackmacgap"), now: at(0))
+        XCTAssertNil(detector.candidate)
+        XCTAssertEqual(detector.notes, ["Slack huddle on mic, no output"])
+        // Playing sound clears the note and starts the hold.
+        _ = detector.update(mic("com.tinyspeck.slackmacgap", playing: ["com.tinyspeck.slackmacgap"]), now: at(2))
+        XCTAssertEqual(detector.candidate?.name, "Slack huddle")
+        XCTAssertEqual(detector.notes, [])
+        // An ignored app says so.
+        var muted = CallDetector()
+        _ = muted.update(mic("us.zoom.xos"), ignoring: ["us.zoom.xos"], now: at(0))
+        XCTAssertEqual(muted.notes, ["Zoom on mic, ignored"])
+    }
+
+    // MARK: - Google Meet titles
+
+    func testAMeetTitleWithAnyDashNamesGoogleMeet() {
+        for title in ["Meet - abc-defg-hij", "Meet \u{2013} abc-defg-hij", "Meet \u{2014} abc-defg-hij",
+                      "meet - Design review", "abc-defg-hij", "abc-defg-hij - Google Chrome"] {
+            XCTAssertEqual(MeetingAppCatalog.webMeetingName(inTitle: title), "Google Meet", title)
+        }
+        // A Meet tab with an en dash is a call, from the title alone.
+        let call = CallDetector.call(in: mic(
+            "com.google.Chrome.helper",
+            titles: ["com.google.Chrome": ["Meet \u{2013} abc-defg-hij"]]))
+        XCTAssertEqual(call?.name, "Google Meet")
+    }
+
+    func testOtherTitlesAreNotGoogleMeet() {
+        for title in ["Inbox - Gmail", "Meeting notes", "Meet-up - Events", "Abc-defg-hij", "abcd-efgh-ijk",
+                      "abc-defg-hijk"] {
+            XCTAssertNil(MeetingAppCatalog.webMeetingName(inTitle: title), title)
+        }
+    }
+
+    // MARK: - Safari
+
+    func testSafariAudioFamilyProbesTheSafariWindows() {
+        XCTAssertEqual(BrowserMeetingProbe.windowOwner(ofFamily: "com.apple.WebKit"), "com.apple.Safari")
+        XCTAssertEqual(BrowserMeetingProbe.windowOwner(ofFamily: "com.apple.Safari"), "com.apple.Safari")
+        XCTAssertEqual(BrowserMeetingProbe.windowOwner(ofFamily: "com.google.Chrome"), "com.google.Chrome")
     }
 
     func testANativeAppOutranksABrowser() {
@@ -161,6 +275,32 @@ final class CallDetectorTests: XCTestCase {
         // It ends when the browser lets go.
         XCTAssertNil(detector.update(mic(), now: at(62)))
         XCTAssertEqual(detector.update(mic(), now: at(77)), .ended)
+    }
+
+    // MARK: - A call dropped during a meeting
+
+    func testACallDroppedDuringAMeetingIsOfferedAfterItIfStillOnTheMic() {
+        var detector = startedDetector()
+        // The controller could not offer the call and followed it. It is not
+        // announced again while it is followed.
+        XCTAssertNil(detector.update(mic("us.zoom.xos"), now: at(10)))
+        XCTAssertNil(detector.update(mic("us.zoom.xos"), now: at(60)))
+        // The meeting ends and the controller resets the detector.
+        detector.reset()
+        XCTAssertNil(detector.active)
+        XCTAssertNil(detector.update(mic("us.zoom.xos"), now: at(62)))
+        XCTAssertNil(detector.update(mic("us.zoom.xos"), now: at(64)))
+        XCTAssertEqual(detector.update(mic("us.zoom.xos"), now: at(65)), .started(
+            DetectedCall(name: "Zoom", bundleFamily: "us.zoom.xos", calendarTitle: nil)))
+    }
+
+    func testACallThatEndedWhileDroppedIsNotOfferedAfterTheMeeting() {
+        var detector = startedDetector()
+        detector.reset()
+        XCTAssertNil(detector.update(mic(), now: at(10)))
+        XCTAssertNil(detector.update(mic(), now: at(40)))
+        XCTAssertNil(detector.candidate)
+        XCTAssertNil(detector.active)
     }
 
     private func startedDetector() -> CallDetector {

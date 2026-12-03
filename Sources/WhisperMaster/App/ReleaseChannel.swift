@@ -93,14 +93,18 @@ enum FeatureFlags {
     /// True when meeting notes are built in: call detection, the "take notes?"
     /// offer, recording and the notes pass.
     ///
-    /// Dev only while the release freeze holds. It records call audio, so it
-    /// ships after it has been tried on real Slack, Teams, Zoom and Meet calls.
+    /// Open on every channel since 2026-12-03, by owner decision. It writes call
+    /// audio to disk on the Mac, but only after the user starts a recording. It has
+    /// **not been tried on a real Slack, Teams, Zoom or Meet call yet**: only
+    /// builds and unit tests cover it (`Meetings/CLAUDE.md`, "Not done yet").
     static var meetingNotesAvailable: Bool {
         meetingNotesAvailable(on: ReleaseChannel.current)
     }
 
+    /// Pure, so the gate is tested for every channel without a bundle. It takes the
+    /// channel it no longer consults, because a re-close would key on it.
     static func meetingNotesAvailable(on channel: ReleaseChannel) -> Bool {
-        channel == .dev
+        true
     }
 
     /// True when the assistant may use a model behind an endpoint the user sets
@@ -126,5 +130,14 @@ enum FeatureFlags {
 
     static func connectedCodexAvailable(on channel: ReleaseChannel) -> Bool {
         false
+    }
+
+    /// The Crew rail and its Settings rows. Dev only: the feature is unfinished.
+    static var crewAvailable: Bool {
+        crewAvailable(on: ReleaseChannel.current)
+    }
+
+    static func crewAvailable(on channel: ReleaseChannel) -> Bool {
+        channel == .dev
     }
 }

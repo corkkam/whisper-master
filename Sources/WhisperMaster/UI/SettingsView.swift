@@ -2,13 +2,15 @@ import AppKit
 import ClerkKit
 import SwiftUI
 
-/// The sections of the main window. The **primary** five (`today`, `notes`,
-/// `connectors`, `coding`, `settings`) are the sidebar nav, matching the Organic
+/// The sections of the main window. The **primary** six (`today`, `notes`,
+/// `meetings`, `connectors`, `coding`, `settings`) are the sidebar nav, matching the Organic
 /// design; the rest are **secondary** pages folded under Settings (reached from its
 /// "More" list) so the sidebar stays short. `primary` order is the sidebar order.
 enum SettingsSection: String, CaseIterable, Identifiable {
     case today
     case notes
+    /// The note taker's home: start or stop notes, the offer switch, earlier meeting notes.
+    case meetings
     case connectors
     /// Shed's page, in the window rather than a window of its own (`ShedCodingView`).
     case coding
@@ -26,7 +28,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// The items shown in the sidebar.
-    static let primary: [SettingsSection] = [.today, .notes, .connectors, .coding, .settings]
+    static let primary: [SettingsSection] = [.today, .notes, .meetings, .connectors, .coding, .settings]
     /// The pages folded into the Settings screen's "More" list.
     static let secondary: [SettingsSection] = [.insights, .engine, .agents, .traces, .permissions, .mesh, .lab, .about]
 
@@ -38,6 +40,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     func isAvailable(connectorsAndNotes: Bool) -> Bool {
         switch self {
         case .notes, .connectors: return connectorsAndNotes
+        // Meeting notes have their own flag. Like the lab below, the answer is read
+        // from `FeatureFlags`, so a unit test sees the channel it runs on.
+        case .meetings: return FeatureFlags.meetingNotesAvailable
         // Nearby Macs is on hold: peer discovery, the proximity beacons and the
         // remote-transcription listener all work, but none of it is finished
         // enough to hand to a user, so the page reads "Coming soon" on every
@@ -55,7 +60,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     /// Whether this section can be opened in *this* build.
     ///
-    /// Connectors and Notes & Reminders are open on every channel (see
+    /// Connectors, Notes & Reminders and Meetings are open on every channel (see
     /// `FeatureFlags`); Nearby Macs is not released anywhere, so it stays
     /// listed but reads "Coming soon" and doesn't respond. Everything else is
     /// always available.
@@ -74,6 +79,17 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         self != .lab || FeatureFlags.modelLabAvailable
     }
 
+    /// Whether this page is made of an account's own data: the per-account notes
+    /// (meeting notes are filed as notes), connectors and usage stores. Signed out
+    /// it shows `SignInRequiredPanel` instead (owner decision D2, 2026-11-27).
+    /// Every other page, dictation's own settings included, opens without an account.
+    var requiresAccount: Bool {
+        switch self {
+        case .notes, .meetings, .connectors, .insights: return true
+        default: return false
+        }
+    }
+
     /// The sidebar item that should read as selected for this section (a
     /// secondary page highlights its parent, Settings).
     var sidebarParent: SettingsSection { isPrimary ? self : .settings }
@@ -82,6 +98,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Today"
         case .notes: return "Notes & Reminders"
+        case .meetings: return "Meetings"
         case .connectors: return "Connectors"
         case .coding: return "Coding"
         case .settings: return "Settings"
@@ -112,15 +129,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Here's the shape of your day. Talk to me any time."
         case .notes: return "Jot notes and set reminders that follow you across your Macs."
-        case .connectors: return "Link your calendar so Whisper can brief you and act on what you say."
+        case .meetings: return "Record both sides of a call. The recording and transcript stay on this Mac."
+        case .connectors: return "Link your calendar so Typing.sucks can brief you and act on what you say."
         case .coding: return "Your Claude Code and Codex sessions on this Mac, through Shed."
         case .settings: return "Everything you can tune, in one warm place."
         case .insights: return "Your dictation at a glance — words, speed, and streaks."
         case .engine: return "Everything runs on-device. Your audio never leaves this Mac."
         case .agents: return "Dictate straight to a Claude Code session on this Mac."
         case .traces: return "What actually happened to the last few things you said."
-        case .permissions: return "Whisper Master only asks for what it needs to work."
-        case .mesh: return "Other Macs running Whisper Master on this Wi-Fi."
+        case .permissions: return "Typing.sucks only asks for what it needs to work."
+        case .mesh: return "Other Macs running Typing.sucks on this Wi-Fi."
         case .lab: return "Bench open-source models against the real suites, on this Mac."
         case .about: return "Voice dictation that stays on your Mac."
         }
@@ -130,6 +148,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Your day"
         case .notes: return "Captured by voice"
+        case .meetings: return "Calls"
         case .connectors: return "Integrations"
         case .coding: return "On this Mac"
         case .settings: return "Preferences"
@@ -140,7 +159,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .permissions: return "Privacy"
         case .mesh: return "Mesh"
         case .lab: return "Dev build"
-        case .about: return "Whisper Master"
+        case .about: return "Typing.sucks"
         }
     }
 
@@ -149,6 +168,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "sun.max"
         case .notes: return "checklist"
+        case .meetings: return "person.2.wave.2"
         case .connectors: return "point.3.connected.trianglepath.dotted"
         case .coding: return "chevron.left.forwardslash.chevron.right"
         case .settings: return "slider.horizontal.3"
@@ -165,7 +185,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 /// The main window — "Organic": a warm, blurred ground with a floating
-/// frosted-glass panel that holds a slim sidebar (brand, four nav pills, a mic
+/// frosted-glass panel that holds a slim sidebar (brand, six nav pills, a mic
 /// card and the account) beside a scrolling content pane.
 struct SettingsView: View {
     let viewModel: DictationViewModel
@@ -175,6 +195,9 @@ struct SettingsView: View {
     var startSetup: () -> Void = {}
     var cancelSetup: () -> Void = {}
     var signOut: () -> Void = {}
+    /// Opens sign-in. Offered wherever a signed-out person meets something that
+    /// needs an account.
+    var signIn: () -> Void = {}
     /// The mic cards' Start. The App layer runs the sign-in and setup capture
     /// gates first, as it does for the tray's Start Dictation.
     var startDictation: () -> Void = {}
@@ -204,6 +227,7 @@ struct SettingsView: View {
         startSetup: @escaping () -> Void = {},
         cancelSetup: @escaping () -> Void = {},
         signOut: @escaping () -> Void = {},
+        signIn: @escaping () -> Void = {},
         startDictation: @escaping () -> Void = {},
         initialSection: SettingsSection = .today
     ) {
@@ -214,6 +238,7 @@ struct SettingsView: View {
         self.startSetup = startSetup
         self.cancelSetup = cancelSetup
         self.signOut = signOut
+        self.signIn = signIn
         self.startDictation = startDictation
         self.initialSection = initialSection
         _selection = State(initialValue: initialSection.isAvailable ? initialSection : .today)
@@ -273,7 +298,7 @@ struct SettingsView: View {
             // Brand lockup — padded down to clear the native traffic-light buttons.
             HStack(spacing: 11) {
                 BrandLogo(size: 34, cornerRadius: 11)
-                Text("Whisper\nMaster")
+                Text("Typing.sucks")
                     .font(Typography.heading(17, relativeTo: .title3))
                     .foregroundStyle(Theme.textPrimary)
             }
@@ -308,8 +333,10 @@ struct SettingsView: View {
                 SidebarMicCard(state: state, viewModel: viewModel, start: startDictation)
                 SidebarAccountRow(
                     isSnapshot: isSnapshot,
+                    snapshotSignedIn: state.accountSignedIn,
                     updateVersion: state.availableUpdateVersion,
                     signOut: signOut,
+                    signIn: signIn,
                     checkForUpdates: checkForUpdates
                 )
             }
@@ -545,6 +572,15 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var panelContent: some View {
+        if selection.requiresAccount && !state.accountSignedIn {
+            SignInRequiredPanel(section: selection, signIn: signIn)
+        } else {
+            accountPanelContent
+        }
+    }
+
+    @ViewBuilder
+    private var accountPanelContent: some View {
         switch selection {
         case .today:
             TodayView(
@@ -558,6 +594,17 @@ struct SettingsView: View {
                 NotesSettingsView(state: state, tab: $notesTab)
             } else {
                 ComingSoonPanel(section: .notes)
+            }
+        case .meetings:
+            // Defensive, like Notes: the sidebar row is disabled when the feature is
+            // closed, and a closed note taker must not render a Start button.
+            if selection.isAvailable {
+                MeetingsSettingsView(state: state, openNotes: {
+                    notesTab = .notes
+                    selection = .notes
+                })
+            } else {
+                ComingSoonPanel(section: .meetings)
             }
         case .connectors:
             if selection.isAvailable {
@@ -788,8 +835,11 @@ private struct SidebarMicCard: View {
 /// stable stand-in.
 private struct SidebarAccountRow: View {
     let isSnapshot: Bool
+    /// What the snapshot stand-in shows. The live row reads Clerk instead.
+    var snapshotSignedIn = true
     var updateVersion: String?
     var signOut: () -> Void = {}
+    var signIn: () -> Void = {}
     var checkForUpdates: () -> Void = {}
 
     @State private var showAccount = false
@@ -801,6 +851,12 @@ private struct SidebarAccountRow: View {
                 AccountPopover(
                     updateVersion: updateVersion,
                     signOut: signOut,
+                    signIn: {
+                        // The sign-in window is a window of its own: close the
+                        // popover so it isn't left floating over it.
+                        showAccount = false
+                        signIn()
+                    },
                     checkForUpdates: {
                         // Sparkle's window is app-modal-ish and this popover sits
                         // above it, so close ours before handing over.
@@ -813,7 +869,16 @@ private struct SidebarAccountRow: View {
 
     @ViewBuilder
     private var row: some View {
-        if isSnapshot {
+        if isSnapshot, !snapshotSignedIn {
+            AccountRowContent(
+                name: "Not signed in",
+                subtitle: "Sign in to sync",
+                imageURL: nil,
+                isOpen: showAccount,
+                open: { showAccount = true },
+                hint: "Shows how to sign in"
+            )
+        } else if isSnapshot {
             AccountRowContent(
                 name: "Alex Rivera",
                 subtitle: "on-device",
@@ -848,10 +913,11 @@ private struct LiveSidebarAccountRow: View {
         } else {
             AccountRowContent(
                 name: "Not signed in",
-                subtitle: "Sign in to dictate",
+                subtitle: "Sign in to sync",
                 imageURL: nil,
                 isOpen: isOpen,
-                open: open
+                open: open,
+                hint: "Shows how to sign in"
             )
         }
     }
@@ -863,6 +929,7 @@ private struct AccountRowContent: View {
     var imageURL: URL?
     var isOpen: Bool
     var open: () -> Void
+    var hint = "Shows your email, account ID, and sign out"
 
     @State private var hovering = false
 
@@ -914,7 +981,7 @@ private struct AccountRowContent: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel("Account: \(name)")
-        .accessibilityHint("Shows your email, account ID, and sign out")
+        .accessibilityHint(hint)
         .pointerCursor()
     }
 

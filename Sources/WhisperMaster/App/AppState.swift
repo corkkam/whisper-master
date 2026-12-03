@@ -176,8 +176,8 @@ final class AppState {
     }
 
     /// Offer to take notes when a call app (Slack huddle, Teams, Zoom, a Meet tab)
-    /// takes the mic. On by default where the feature is built in: the offer is
-    /// the feature, and it asks before recording anything.
+    /// takes the mic. On by default, on every channel: the offer is the feature,
+    /// and it asks before recording anything.
     var meetingDetectionEnabled: Bool = true {
         didSet { UserDefaults.standard.set(meetingDetectionEnabled, forKey: Self.meetingDetectionDefaultsKey) }
     }
@@ -269,6 +269,14 @@ final class AppState {
     /// sets the window to match what it's asking the user to read.
     var commandConfirmationWindow: TimeInterval = AppState.commandConfirmationDuration
     var commandConfirmationAt: Date?
+    /// Whether a Clerk session is signed in right now (false for the length of a
+    /// sign-out). A mirror for the views, written only through
+    /// `DictationViewModel.setAccountSignedIn`: the pages made of an account (notes,
+    /// connectors, usage) and the account row read it to say "sign in" where a
+    /// session is missing. **It gates nothing.** Every gate asks `AccountFeature` with
+    /// the App layer's own answer, so a view can never be the thing that opens sync
+    /// or the assistant. Starts false, which is right for a launch with no session yet.
+    var accountSignedIn = false
     /// The answer to a "what's my day" query, dropped down in the notch. Set by the
     /// view model after aggregating the connectors; transient (never persisted),
     /// auto-expired by the refresh loop after `daySummaryDuration`.
@@ -623,7 +631,7 @@ final class AppState {
         didSet { Self.persistVocabulary(customVocabulary) }
     }
 
-    /// The device mesh: this Mac plus other Macs running Whisper Master on the
+    /// The device mesh: this Mac plus other Macs running Typing.sucks on the
     /// network. Written by `MeshCoordinator`; observed by the mesh settings panel.
     var meshPeers: [MeshPeer] = []
 
@@ -829,6 +837,18 @@ final class AppState {
 
     static let shedEnabledDefaultsKey = "WhisperMaster.shedEnabled.v1"
     static let shedURLDefaultsKey = "WhisperMaster.shedURL.v1"
+    static let crewFacesDefaultsKey = "WhisperMaster.crewFaces.v1"
+    static let crewFacesAlwaysShowDefaultsKey = "WhisperMaster.crewFacesAlwaysShow.v1"
+
+    /// Show the Crew agent faces at the right edge of the screen. Dev builds only.
+    var crewFacesEnabled: Bool = false {
+        didSet { UserDefaults.standard.set(crewFacesEnabled, forKey: Self.crewFacesDefaultsKey) }
+    }
+
+    /// Keep the lead face on screen after a run ends.
+    var crewFacesAlwaysShow: Bool = false {
+        didSet { UserDefaults.standard.set(crewFacesAlwaysShow, forKey: Self.crewFacesAlwaysShowDefaultsKey) }
+    }
 
     /// From the moment a prompt is delivered until its reply lands, the revealed
     /// band always has something to show. Keying this on the session's *state*
@@ -930,6 +950,9 @@ final class AppState {
         deskHandOffAllowed = UserDefaults.standard.bool(forKey: Self.deskHandOffDefaultsKey)
         shedEnabled = UserDefaults.standard.object(forKey: Self.shedEnabledDefaultsKey) as? Bool ?? true
         shedURL = UserDefaults.standard.string(forKey: Self.shedURLDefaultsKey) ?? ""
+        crewFacesEnabled = UserDefaults.standard.object(forKey: Self.crewFacesDefaultsKey) as? Bool ?? false
+        crewFacesAlwaysShow =
+            UserDefaults.standard.object(forKey: Self.crewFacesAlwaysShowDefaultsKey) as? Bool ?? false
         // Opt-out: on unless the user has explicitly turned it off.
         holdToTalkEnabled = UserDefaults.standard.object(forKey: Self.holdToTalkDefaultsKey) as? Bool ?? true
         pauseMediaWhileListening =

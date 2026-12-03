@@ -41,7 +41,7 @@ enum SnapshotMode {
         // Notes gets its own full-window render, wider than the rest: it's the only
         // section with an expandable sidebar group, and the only way to check that the
         // group's sub-rows read as subordinate to their parent is to see them beside
-        // the other four nav items. 900pt would also squeeze the canvas into one
+        // the other five nav items. 900pt would also squeeze the canvas into one
         // column and hide the layout being checked.
         render(
             SettingsView(viewModel: viewModel, state: state, initialSection: .notes)
@@ -116,8 +116,10 @@ enum SnapshotMode {
             render(accountPopover, to: dir.appendingPathComponent("\(name).png"))
         }
 
+        renderSignedOut(dir, viewModel: viewModel)
         renderAgentEndpoint(dir)
         renderConnectedTool(dir)
+        renderAgentFaces(dir)
 
         // Onboarding, in the notch — one render per beat, plus the two states
         // inside the microphone beat that the orb is doing the work in.
@@ -229,6 +231,22 @@ enum SnapshotMode {
             s.readyNoticeAt = Date()
             s.readyNoticeTypingOn = false
         }
+        // The assistant chord (or the agent key) pressed with no account: the sign-in
+        // prompt, and the same band once the words were held instead of typed.
+        renderPill(dir, name: "pill-15-sign-in-prompt") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Sign in to use the assistant"
+            s.commandConfirmationDetail = "Tap to sign in. Dictation works without an account."
+            s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
+            s.commandConfirmationAt = Date()
+        }
+        renderPill(dir, name: "pill-15b-sign-in-prompt-words-held") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Sign in to use the assistant"
+            s.commandConfirmationDetail = "Your words are copied. Tap to sign in."
+            s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
+            s.commandConfirmationAt = Date()
+        }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
             s.failedAt = Date()
@@ -251,6 +269,7 @@ enum SnapshotMode {
             s.meetings.seedReadyForSnapshot(title: "Design review")
         }
         renderMeetingLive(dir)
+        renderMeetingsRecording(dir, viewModel: viewModel)
         renderPill(dir, name: "pill-6-bluetooth") { s in
             s.phase = .idle
             s.bluetoothInputActive = true
@@ -1281,6 +1300,22 @@ enum SnapshotMode {
         }
     }
 
+    /// The Meetings page mid-meeting: the Stop control, the live-window control and the
+    /// seeded earlier meeting.
+    private static func renderMeetingsRecording(_ dir: URL, viewModel: DictationViewModel) {
+        let recording = AppState()
+        seedMockData(recording)
+        let session = MeetingSession(
+            call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
+                               calendarTitle: "Weekly sync"),
+            now: Date().addingTimeInterval(-14 * 60))
+        recording.meetings.seedSessionForSnapshot(session)
+        render(
+            detailContainer(section: .meetings, viewModel: viewModel, state: recording),
+            to: dir.appendingPathComponent("panel-meetings-recording.png"))
+        session.discardForTermination()  // removes the temp folder its recorder made
+    }
+
     /// The floating live-notes window mid-meeting.
     private static func renderMeetingLive(_ dir: URL) {
         let controller = MeetingController()
@@ -1304,11 +1339,54 @@ enum SnapshotMode {
             .frame(width: 720, height: 480)
         render(view, to: dir.appendingPathComponent("meeting-live.png"))
         session.discardForTermination()  // removes the temp folder its recorder made
+
+        // The first seconds of a call: nothing said yet, the call tap not yet heard.
+        let quiet = MeetingSession(
+            call: DetectedCall(name: "Slack huddle", bundleFamily: "com.tinyspeck.slackmacgap",
+                               calendarTitle: nil),
+            now: Date().addingTimeInterval(-20))
+        let quietController = MeetingController()
+        quietController.seedSessionForSnapshot(quiet)
+        render(MeetingLiveView(controller: quietController).frame(width: 720, height: 480),
+               to: dir.appendingPathComponent("meeting-live-waiting.png"))
+        quiet.discardForTermination()
     }
 
     /// The endpoint section before and after consent, and the consent sheet. Drawn from
     /// a constant binding, so no mock endpoint is written into this process's defaults;
     /// the mock key goes to the in-memory store `seedMockData` switched to.
+    /// What a person who is not signed in meets (owner decision D2, 2026-11-27): the
+    /// account popup's signed-out card, the account pages' sign-in panel on its
+    /// own and inside the window, and the window's sidebar row.
+    private static func renderSignedOut(_ dir: URL, viewModel: DictationViewModel) {
+        let card = AccountSignedOutCard(updateVersion: nil)
+            .background(Theme.surface)
+            .padding(20)
+            .background(Color(white: 0.9))
+        render(card, to: dir.appendingPathComponent("panel-account-popover-signed-out.png"))
+
+        for section in [SettingsSection.notes, .meetings, .connectors, .insights] {
+            render(
+                detailContainer(section: section, viewModel: viewModel, state: viewModel.state, signedOut: true),
+                to: dir.appendingPathComponent("panel-signed-out-\(section.rawValue).png"))
+        }
+
+        // The window itself, on a state that is not signed in, so the sidebar row
+        // and the panel are seen together.
+        let signedOut = AppState()
+        seedMockData(signedOut)
+        signedOut.accountSignedIn = false
+        render(
+            SettingsView(viewModel: viewModel, state: signedOut, initialSection: .notes)
+                .frame(width: 1100, height: 700),
+            to: dir.appendingPathComponent("window-signed-out-notes.png"))
+        // Dictation's own settings open with no account.
+        render(
+            SettingsView(viewModel: viewModel, state: signedOut, initialSection: .settings)
+                .frame(width: 900, height: 700),
+            to: dir.appendingPathComponent("window-signed-out-settings.png"))
+    }
+
     private static func renderAgentEndpoint(_ dir: URL) {
         var endpoint = AgentEndpoint(api: .anthropic,
                                      url: "https://api.anthropic.com/v1/messages",
@@ -1362,6 +1440,93 @@ enum SnapshotMode {
             to: dir.appendingPathComponent("sheet-connected-tool-consent.png"))
     }
 
+    /// The agent faces and their rail (`UI/AgentFaces/`). The rail sits on the
+    /// desktop and follows the system appearance, so it is rendered light and dark.
+    private static func renderAgentFaces(_ dir: URL) {
+        let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func since(_ state: AgentFaceState) -> Date {
+            switch state {
+            case .done: return now.addingTimeInterval(-0.5)  // the arcs and the full ring
+            case .waiting: return now.addingTimeInterval(-1)  // the pulse at its peak
+            default: return now.addingTimeInterval(-30)
+            }
+        }
+        func item(_ name: String, _ role: AgentFaceRole, _ state: AgentFaceState, hue: Int,
+                  detail: String? = nil, group: String? = nil, component: String? = nil) -> AgentRailItem {
+            AgentRailItem(
+                id: name, identity: AgentFaceIdentity(name: name, role: role, hueIndex: hue, componentName: component),
+                state: state, detail: detail, discussionGroup: group, since: since(state))
+        }
+        let lead = AgentFaceIdentity(name: "Atlas", role: .lead, hueIndex: 0)
+        let roles: [AgentFaceIdentity] = [
+            lead,
+            AgentFaceIdentity(name: "Maya", role: .pm, hueIndex: 3),
+            AgentFaceIdentity(name: "Quinn", role: .qa, hueIndex: 5),
+            AgentFaceIdentity(name: "Iris", role: .design, hueIndex: 4),
+            AgentFaceIdentity(name: "Milo", role: .marketing, hueIndex: 1),
+            AgentFaceIdentity(name: "Uma", role: .user, hueIndex: 2),
+            AgentFaceIdentity(name: "Arjun", role: .architect, hueIndex: 0),
+            AgentFaceIdentity(name: "Parser", role: .component, hueIndex: 5, componentName: "parser", harness: .codex),
+        ]
+        let team = [
+            item("Atlas", .lead, .working, hue: 0, detail: "tests"),
+            item("Maya", .pm, .discussing, hue: 3, group: "plan"),
+            item("Iris", .design, .discussing, hue: 4, group: "plan"),
+            item("Quinn", .qa, .waiting, hue: 5),
+        ]
+        let crowd = team + [
+            item("Arjun", .architect, .error, hue: 1),
+            item("Uma", .user, .idle, hue: 2),
+            item("Tokenizer", .component, .asleep, hue: 5, component: "tokenizer"),
+        ]
+
+        for dark in [false, true] {
+            let suffix = dark ? "dark" : "light"
+            let ground = dark ? Color(hex: 0x1c1f26) : Theme.canvas
+            let scheme: ColorScheme = dark ? .dark : .light
+            let appearance: NSAppearance.Name = dark ? .darkAqua : .aqua
+            let caption = Theme.AgentFace.secondaryInk(dark: dark)
+
+            let states = HStack(alignment: .top, spacing: 14) {
+                ForEach(AgentFaceState.allCases, id: \.self) { state in
+                    VStack(spacing: 8) {
+                        AgentFaceView(identity: lead, state: state, size: AgentRailView.leadFaceSize,
+                                      since: since(state), now: now)
+                        Text(state.rawValue).font(Typography.sans(11)).foregroundStyle(caption)
+                    }
+                    .frame(width: 66)
+                }
+            }
+            .padding(24).background(ground).environment(\.colorScheme, scheme)
+            render(states, to: dir.appendingPathComponent("agentface-lead-states-\(suffix).png"),
+                   scale: 3, appearance: appearance)
+
+            let roleSheet = HStack(alignment: .top, spacing: 14) {
+                ForEach(roles, id: \.self) { identity in
+                    VStack(spacing: 8) {
+                        AgentFaceView(identity: identity, state: .idle, size: AgentRailView.faceSize, now: now)
+                        Text(identity.role.rawValue).font(Typography.sans(11)).foregroundStyle(caption)
+                    }
+                    .frame(width: 66)
+                }
+            }
+            .padding(24).background(ground).environment(\.colorScheme, scheme)
+            render(roleSheet, to: dir.appendingPathComponent("agentface-roles-\(suffix).png"),
+                   scale: 3, appearance: appearance)
+
+            for (name, items, hovered) in [("agentrail-team", team, "Quinn"), ("agentrail-overflow", crowd, nil)] {
+                let rail = HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    AgentRailView(items: items, hoveredID: hovered, now: now)
+                }
+                .frame(width: AgentRailView.labelRoom + AgentRailView.width)
+                .padding(16).background(ground).environment(\.colorScheme, scheme)
+                render(rail, to: dir.appendingPathComponent("\(name)-\(suffix).png"),
+                       scale: 3, appearance: appearance)
+            }
+        }
+    }
+
     private static func renderPill(_ dir: URL, name: String, configure: (AppState) -> Void) {
         let state = AppState()
         state.hidePillWhenIdle = false
@@ -1392,6 +1557,7 @@ enum SnapshotMode {
         case .today: TodayView(viewModel: viewModel, state: state)
         case .insights: InsightsSettingsView(viewModel: viewModel, state: state)
         case .notes: NotesSettingsView(state: state, tab: .constant(notesTab))
+        case .meetings: MeetingsSettingsView(state: state)
         case .connectors: ConnectorsSettingsView(state: state)
         case .coding: ShedCodingView(state: state)
         case .settings: GeneralSettingsView(viewModel: viewModel, state: state)
@@ -1446,7 +1612,8 @@ enum SnapshotMode {
         section: SettingsSection,
         viewModel: DictationViewModel,
         state: AppState,
-        notesTab: NotesTab = .overview
+        notesTab: NotesTab = .overview,
+        signedOut: Bool = false
     ) -> some View {
         // The notes canvas is laid out against the wider measure the real window
         // gives it (`SettingsView.contentMaxWidth`), so rendering it at the 680pt
@@ -1460,7 +1627,11 @@ enum SnapshotMode {
                 Text(section.title).font(Typography.largeTitle).tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
                 Text(section.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
             }
-            sectionView(section, viewModel: viewModel, state: state, notesTab: notesTab)
+            if signedOut {
+                SignInRequiredPanel(section: section)
+            } else {
+                sectionView(section, viewModel: viewModel, state: state, notesTab: notesTab)
+            }
         }
         .frame(width: width, alignment: .leading)
         .padding(.horizontal, 44)
@@ -1577,6 +1748,9 @@ enum SnapshotMode {
     private static func seedMockData(_ state: AppState) {
         state.phase = .idle
         state.audioLevel = 0
+        // Signed in, so the account's pages render as data. The signed-out
+        // renders (`renderSignedOut`) turn it off on their own state.
+        state.accountSignedIn = true
         // Mock, so the sidebar's update card is in every window render. On a real
         // build this is nil until Sparkle's silent check finds something, and the
         // card is absent — the snapshots deliberately show the loud state, which
@@ -1814,6 +1988,15 @@ enum SnapshotMode {
         // `audio` names files that don't exist, which is the point: the card must
         // render the recording affordance and still refuse to promise playback for a
         // file this Mac doesn't have (the synced-note case).
+        // Filed first, so it is the oldest and the notch's newest-five rows are unchanged.
+        // The `.m4a` name is what `MeetingsSettingsView.isMeetingNote` reads.
+        store.upsertNote(Note(
+            title: "Design review",
+            // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.
+            body: "## Summary\n- Beta at 212 active installs\n- Pricing moves to Friday\n## Action items\n- [ ] Priya sends the copy",
+            transcript: "Me 0:31 Sounds good. Beta first.",
+            audio: NoteAudio(fileName: "mock-meeting.m4a", durationMs: 1_860_000),
+            colorIndex: 1))
         store.upsertNote(Note(
             title: "Wifi password",
             body: "The guest network password is basalt-harbour-19.",
@@ -1919,13 +2102,15 @@ enum SnapshotMode {
     /// inherited: `performAsCurrentDrawingAppearance` is what any AppKit-backed
     /// colour resolves against, and the headless renderer has no window to take
     /// it from.
-    private static func render<V: View>(_ view: V, to url: URL) {
-        guard let appearance = NSAppearance(named: .aqua) else { return }
+    private static func render<V: View>(
+        _ view: V, to url: URL, scale: CGFloat = 2, appearance name: NSAppearance.Name = .aqua
+    ) {
+        guard let appearance = NSAppearance(named: name) else { return }
 
         var image: NSImage?
         appearance.performAsCurrentDrawingAppearance {
             let renderer = ImageRenderer(content: view.environment(\.isSnapshot, true))
-            renderer.scale = 2
+            renderer.scale = scale
             image = renderer.nsImage
         }
 

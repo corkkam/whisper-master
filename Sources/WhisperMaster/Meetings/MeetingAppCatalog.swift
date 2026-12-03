@@ -5,8 +5,9 @@ import Foundation
 ///
 /// **An allowlist, never "any app using the mic".** Voice memos, a browser
 /// dictation box and our own dictation all open the mic too; offering to take
-/// meeting notes for those is noise. A browser is only a meeting when one of its
-/// window titles names a meeting service (`BrowserMeetingProbe`), which is why
+/// meeting notes for those is noise. A browser is a meeting only when one of its
+/// window titles names a meeting service (`BrowserMeetingProbe`), or when it is
+/// also playing sound, or when a calendar meeting is in progress. This is why
 /// browsers are listed separately.
 enum MeetingAppCatalog {
     /// Native meeting apps by bundle id. Matched by prefix, because Core Audio
@@ -50,12 +51,31 @@ enum MeetingAppCatalog {
         "com.vivaldi.Vivaldi",
     ]
 
+    /// What to call a browser on the notch. Safari plays from
+    /// `com.apple.WebKit.GPU`, so its family is `com.apple.WebKit`.
+    private static let browserNames: [String: String] = [
+        "com.google.Chrome": "Chrome",
+        "com.apple.Safari": "Safari",
+        "com.apple.WebKit": "Safari",
+        "company.thebrowser.Browser": "Arc",
+        "com.microsoft.edgemac": "Edge",
+        "com.brave.Browser": "Brave",
+        "org.mozilla.firefox": "Firefox",
+    ]
+
+    /// A Google Meet tab title. Two shapes, either one is enough:
+    /// - "Meet", then a dash, then a space. The dash can be a hyphen, an en dash
+    ///   (U+2013) or an em dash (U+2014), because Meet uses the dash of the page
+    ///   language.
+    /// - The room code, three, four and three lowercase letters joined by hyphens.
+    private static let meetTitlePattern =
+        #"(?i:\bmeet\s*[-\x{2013}\x{2014}]\s)|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b"#
+
     /// Window-title fragments that mark a web meeting, with the name to show.
     /// Checked case-insensitively against every window title of a browser that
-    /// holds the mic.
+    /// holds the mic. Google Meet also has `meetTitlePattern`.
     static let webMeetingTitles: [(fragment: String, name: String)] = [
         ("meet.google.com", "Google Meet"),
-        ("Meet - ", "Google Meet"),
         ("Google Meet", "Google Meet"),
         ("Microsoft Teams", "Microsoft Teams"),
         ("Zoom Meeting", "Zoom"),
@@ -85,9 +105,18 @@ enum MeetingAppCatalog {
         browsers.contains { bundleID.hasPrefix($0) }
     }
 
+    /// The short name of a browser family: "Chrome", "Safari", or "Browser" when
+    /// the family has no short name.
+    static func browserName(of family: String) -> String {
+        browserNames[family] ?? "Browser"
+    }
+
     /// The meeting service a browser window title names, or nil.
     static func webMeetingName(inTitle title: String) -> String? {
-        webMeetingTitles.first {
+        if title.range(of: meetTitlePattern, options: .regularExpression) != nil {
+            return "Google Meet"
+        }
+        return webMeetingTitles.first {
             title.range(of: $0.fragment, options: .caseInsensitive) != nil
         }?.name
     }
