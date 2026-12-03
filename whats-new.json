@@ -34,6 +34,28 @@
 
   "releases": [
     {
+      "version": "1.5.0",
+      "headline": "Meeting notes, and a new name",
+      "publishedAt": "2026-12-03T00:00:00Z",
+      "highlights": [
+        {
+          "title": "Notes for your calls",
+          "body": "When a Slack huddle, Zoom, Meet or Teams call starts, the notch offers to take notes. Both sides are transcribed on this Mac, and the recording stays here. You can also start from the new Meetings page.",
+          "systemImage": "person.2.wave.2"
+        },
+        {
+          "title": "Whisper Master is now Typing.sucks",
+          "body": "Same app, new name. Your settings, notes and history are where you left them.",
+          "systemImage": "sparkles"
+        },
+        {
+          "title": "Dictate before you sign in",
+          "body": "Hold the key and talk right after you install. Sign in later for sync and the assistant.",
+          "systemImage": "mic"
+        }
+      ]
+    },
+    {
       "version": "1.2.0",
       "headline": "Connectors, notes and reminders are here",
       "publishedAt": "2026-09-14T00:00:00Z",
