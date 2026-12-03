@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What a page made of an account's own data shows while nobody is signed in:
-/// Notes & Reminders, Connectors and Insights (`SettingsSection.requiresAccount`).
+/// Notes & Reminders, Meetings, Connectors and Insights (`SettingsSection.requiresAccount`).
 ///
 /// Owner decision D2, 2026-11-27: a person can dictate before sign-in, and sign-in
 /// still gates sync, the assistant and the beta track. These pages are where the
@@ -42,6 +42,8 @@ struct SignInRequiredPanel: View {
         switch section {
         case .notes:
             return "Notes and reminders belong to your account, and sync across the Macs you sign in on. Dictation works without an account."
+        case .meetings:
+            return "Meeting notes are filed with your account's notes, and sync across the Macs you sign in on. Dictation works without an account."
         case .connectors:
             return "Connectors link your calendar and other services to the assistant, and the assistant is part of your account. Dictation works without an account."
         case .insights:

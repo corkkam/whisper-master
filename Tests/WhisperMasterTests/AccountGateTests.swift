@@ -214,7 +214,7 @@ final class AccountGateTests: XCTestCase {
     }
 
     func testOnlyThePagesMadeOfAnAccountNeedOne() {
-        for section in [SettingsSection.notes, .connectors, .insights] {
+        for section in [SettingsSection.notes, .meetings, .connectors, .insights] {
             XCTAssertTrue(section.requiresAccount, "\(section) is made of the account's own data")
         }
         for section in [SettingsSection.today, .settings, .engine, .permissions, .about, .traces, .agents, .coding] {

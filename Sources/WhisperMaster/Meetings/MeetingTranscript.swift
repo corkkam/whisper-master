@@ -48,16 +48,57 @@ struct MeetingTranscript: Equatable, Sendable {
     /// Share of a mic line's words that must also be in the nearby call line.
     static let echoOverlap = 0.6
 
-    /// Take one track's cumulative confirmed text and keep only what is new.
+    /// At stop, the final text may hold this many more words than the live text had
+    /// before the seam. Fewer is an edit here and there. This many or more is a
+    /// stretch the live text never had (a window it missed).
+    static let missedWordsMinimum = 10
+
+    /// Take one track's cumulative text and keep only what is new.
     mutating func ingest(confirmed: String, from speaker: MeetingSpeaker, atMs: Int) {
-        let words = confirmed.split(whereSeparator: \.isWhitespace)
+        let (words, normalized) = Self.tokens(confirmed)
         guard !words.isEmpty else { return }
-        let normalized = words.map(Self.normalized)
-        let start = Self.seam(in: normalized, after: takenWords[speaker] ?? [])
+        let taken = takenWords[speaker] ?? []
+        // A late, shorter copy of what is already taken. Taking it would roll the
+        // taken words back, and the next update would add the difference twice.
+        if normalized.count <= taken.count, taken.starts(with: normalized) { return }
+        let start = Self.seam(in: normalized, after: taken)
         takenWords[speaker] = normalized
         guard start < words.count else { return }
         let fresh = words[start...].joined(separator: " ")
         segments.append(MeetingSegment(speaker: speaker, atMs: atMs, text: fresh))
+    }
+
+    /// Take one track's final text at stop. The engine builds it from every window,
+    /// so it is the whole truth. Usually it is the live text plus a tail, and that is
+    /// `ingest(confirmed:)`. When it holds a stretch the live text never had, the
+    /// seam would skip that stretch. Then the track's own segments are re-cut from the
+    /// final text: each keeps its time and takes its share of the words, so no word
+    /// is lost or repeated.
+    ///
+    /// shortcut: the share is by word count, so a cut can sit a few words from where
+    /// the speaker paused. Only the time of a line is at stake, never a word.
+    mutating func ingest(final: String, from speaker: MeetingSpeaker, atMs: Int) {
+        let (words, normalized) = Self.tokens(final)
+        let taken = takenWords[speaker] ?? []
+        guard !words.isEmpty, !taken.isEmpty,
+              Self.seam(in: normalized, after: taken) - taken.count >= Self.missedWordsMinimum
+        else {
+            ingest(confirmed: final, from: speaker, atMs: atMs)
+            return
+        }
+        takenWords[speaker] = normalized
+        let mine = segments.indices.filter { segments[$0].speaker == speaker }
+        let counts = mine.map { segments[$0].text.split(whereSeparator: \.isWhitespace).count }
+        let total = max(1, counts.reduce(0, +))
+        var done = 0
+        var from = 0
+        for (index, count) in zip(mine, counts) {
+            done += count
+            let to = Int((Double(done) / Double(total) * Double(words.count)).rounded())
+            segments[index].text = words[from..<to].joined(separator: " ")
+            from = to
+        }
+        segments.removeAll { $0.text.isEmpty }
     }
 
     /// Where the words not yet in the transcript begin in `words`, given the
@@ -83,6 +124,21 @@ struct MeetingTranscript: Equatable, Sendable {
             if let best { return best }
         }
         return min(taken.count, words.count)
+    }
+
+    /// The words of a text and their normalized forms, side by side. A word that
+    /// normalizes to nothing (the lone "." a silent window can decode) is dropped
+    /// from both, so the two arrays stay aligned and the seam is not shifted by it.
+    private static func tokens(_ text: String) -> (words: [Substring], normalized: [String]) {
+        var words: [Substring] = []
+        var normalized: [String] = []
+        for word in text.split(whereSeparator: \.isWhitespace) {
+            let key = Self.normalized(word)
+            guard !key.isEmpty else { continue }
+            words.append(word)
+            normalized.append(key)
+        }
+        return (words, normalized)
     }
 
     /// Case and punctuation do not make a word new: the final pass can capitalize

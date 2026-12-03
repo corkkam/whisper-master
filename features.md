@@ -117,7 +117,12 @@ A companion to the Mac app. It doesn't transcribe on its own — it captures you
 - **Dictation beyond the local network** — reaching your Mac from anywhere (relay / NAT traversal). Today, phone and Mac must be on the same network.
 - **Multi-Mac routing for iPhone dictation** — automatically using the least-busy Mac. The plumbing (load, latency, proximity) is in; the routing isn't.
 - **Custom vocabulary on iPhone** — supported on Mac today; not yet wired up on the phone.
-- **Meeting notes** — when a Slack huddle, Teams, Zoom or Meet call starts, the notch offers to take notes; it then records both sides on the Mac, shows a live transcript, and files a note with a summary, decisions and action items. Built in dev builds only; not tested on real calls yet.
+
+---
+
+## Shipped, not yet tried on a real call *(don't list as a feature yet)*
+
+- **Meeting notes** — when a Slack huddle, Teams, Zoom or Meet call starts, the notch offers to take notes. It then records both sides on the Mac, shows a live transcript, and files a note with a summary, decisions and action items. It ships on stable, beta and dev since 2026-12-03, behind a sign-in. It has not been tried on a real Slack, Teams, Zoom or Meet call. The recording is written to disk on the Mac, only after the person starts notes. The recording and transcript stay on the Mac. Only the title and the notes body sync.
 
 ---
 

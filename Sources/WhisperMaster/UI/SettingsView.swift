@@ -2,13 +2,15 @@ import AppKit
 import ClerkKit
 import SwiftUI
 
-/// The sections of the main window. The **primary** five (`today`, `notes`,
-/// `connectors`, `coding`, `settings`) are the sidebar nav, matching the Organic
+/// The sections of the main window. The **primary** six (`today`, `notes`,
+/// `meetings`, `connectors`, `coding`, `settings`) are the sidebar nav, matching the Organic
 /// design; the rest are **secondary** pages folded under Settings (reached from its
 /// "More" list) so the sidebar stays short. `primary` order is the sidebar order.
 enum SettingsSection: String, CaseIterable, Identifiable {
     case today
     case notes
+    /// The note taker's home: start or stop notes, the offer switch, earlier meeting notes.
+    case meetings
     case connectors
     /// Shed's page, in the window rather than a window of its own (`ShedCodingView`).
     case coding
@@ -26,7 +28,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// The items shown in the sidebar.
-    static let primary: [SettingsSection] = [.today, .notes, .connectors, .coding, .settings]
+    static let primary: [SettingsSection] = [.today, .notes, .meetings, .connectors, .coding, .settings]
     /// The pages folded into the Settings screen's "More" list.
     static let secondary: [SettingsSection] = [.insights, .engine, .agents, .traces, .permissions, .mesh, .lab, .about]
 
@@ -38,6 +40,9 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     func isAvailable(connectorsAndNotes: Bool) -> Bool {
         switch self {
         case .notes, .connectors: return connectorsAndNotes
+        // Meeting notes have their own flag. Like the lab below, the answer is read
+        // from `FeatureFlags`, so a unit test sees the channel it runs on.
+        case .meetings: return FeatureFlags.meetingNotesAvailable
         // Nearby Macs is on hold: peer discovery, the proximity beacons and the
         // remote-transcription listener all work, but none of it is finished
         // enough to hand to a user, so the page reads "Coming soon" on every
@@ -55,7 +60,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     /// Whether this section can be opened in *this* build.
     ///
-    /// Connectors and Notes & Reminders are open on every channel (see
+    /// Connectors, Notes & Reminders and Meetings are open on every channel (see
     /// `FeatureFlags`); Nearby Macs is not released anywhere, so it stays
     /// listed but reads "Coming soon" and doesn't respond. Everything else is
     /// always available.
@@ -74,13 +79,13 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         self != .lab || FeatureFlags.modelLabAvailable
     }
 
-    /// Whether this page is made of an account's own data: the per-account notes,
-    /// connectors and usage stores. Signed out it shows `SignInRequiredPanel`
-    /// instead (owner decision D2, 2026-11-27). Every other page, dictation's
-    /// own settings included, opens without an account.
+    /// Whether this page is made of an account's own data: the per-account notes
+    /// (meeting notes are filed as notes), connectors and usage stores. Signed out
+    /// it shows `SignInRequiredPanel` instead (owner decision D2, 2026-11-27).
+    /// Every other page, dictation's own settings included, opens without an account.
     var requiresAccount: Bool {
         switch self {
-        case .notes, .connectors, .insights: return true
+        case .notes, .meetings, .connectors, .insights: return true
         default: return false
         }
     }
@@ -93,6 +98,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Today"
         case .notes: return "Notes & Reminders"
+        case .meetings: return "Meetings"
         case .connectors: return "Connectors"
         case .coding: return "Coding"
         case .settings: return "Settings"
@@ -123,6 +129,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Here's the shape of your day. Talk to me any time."
         case .notes: return "Jot notes and set reminders that follow you across your Macs."
+        case .meetings: return "Record both sides of a call. The recording and transcript stay on this Mac."
         case .connectors: return "Link your calendar so Typing.sucks can brief you and act on what you say."
         // Shown only above the Crew page: Shed's own page has no header.
         case .coding: return "Give your Crew a task, answer its questions, and see what it did."
@@ -142,6 +149,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "Your day"
         case .notes: return "Captured by voice"
+        case .meetings: return "Calls"
         case .connectors: return "Integrations"
         case .coding: return "On this Mac"
         case .settings: return "Preferences"
@@ -161,6 +169,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .today: return "sun.max"
         case .notes: return "checklist"
+        case .meetings: return "person.2.wave.2"
         case .connectors: return "point.3.connected.trianglepath.dotted"
         case .coding: return "chevron.left.forwardslash.chevron.right"
         case .settings: return "slider.horizontal.3"
@@ -177,7 +186,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 /// The main window — "Organic": a warm, blurred ground with a floating
-/// frosted-glass panel that holds a slim sidebar (brand, four nav pills, a mic
+/// frosted-glass panel that holds a slim sidebar (brand, six nav pills, a mic
 /// card and the account) beside a scrolling content pane.
 struct SettingsView: View {
     let viewModel: DictationViewModel
@@ -595,6 +604,17 @@ struct SettingsView: View {
                 NotesSettingsView(state: state, tab: $notesTab)
             } else {
                 ComingSoonPanel(section: .notes)
+            }
+        case .meetings:
+            // Defensive, like Notes: the sidebar row is disabled when the feature is
+            // closed, and a closed note taker must not render a Start button.
+            if selection.isAvailable {
+                MeetingsSettingsView(state: state, openNotes: {
+                    notesTab = .notes
+                    selection = .notes
+                })
+            } else {
+                ComingSoonPanel(section: .meetings)
             }
         case .connectors:
             if selection.isAvailable {

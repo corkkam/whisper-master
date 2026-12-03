@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stopItem: NSMenuItem?
     private var cancelItem: NSMenuItem?
     /// "Take Meeting Notes" / "Stop Meeting Notes" — one item whose title follows
-    /// the meeting state. Hidden where meeting notes are not built in.
+    /// the meeting state. Hidden only if `FeatureFlags.meetingNotesAvailable` closes the feature.
     private var meetingItem: NSMenuItem?
     private var appliedMeetingItemTitle: String?
     /// Pause or resume the user's endpoint. Hidden until one is set and agreed to.
@@ -445,8 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.state.now.start()
 
         // Watch for calls (Slack huddle, Teams, Zoom, a Meet tab) so the notch can
-        // offer to take notes. A no-op where the feature is not built in. Meeting
-        // notes are the account's, so detection waits for an account.
+        // offer to take notes. A no-op only if `FeatureFlags.meetingNotesAvailable`
+        // closes the feature. Meeting notes are the account's, so detection waits
+        // for an account.
         viewModel.state.meetings.start(state: viewModel.state)
     }
 
@@ -454,11 +455,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// that was signed in, so stop reading it and clear what is held, or the next
     /// person to sign in sees the last one's meetings on the bezel. A meeting being
     /// recorded is not touched: ending it is the person's call, not a sign-out's.
+    /// Call detection stops, so a signed-out person is not offered notes.
     private func stopAccountServices() {
         guard accountServicesRunning else { return }
         accountServicesRunning = false
         viewModel.state.agents.stop()
         viewModel.state.now.stop()
+        viewModel.state.meetings.stopDetection()
     }
 
     /// Ask the appcast whether there is an update, without showing anything, once
@@ -1866,10 +1869,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Every start of meeting notes: the tray item, the live window's Start and
-    /// the notch offer (`MeetingController.requestNotes`). A capture like the
-    /// tray's Start Dictation, but the notes land in the account's store, so it is
-    /// behind an account (`AccountFeature.assistant`).
+    /// Every start of meeting notes: the tray item, and `MeetingController.requestNotes`
+    /// for the live window's Start, the notch offer, the Meetings page and Today.
+    /// A capture like the tray's Start Dictation, but the notes land in the
+    /// account's store, so it is behind an account (`AccountFeature.assistant`).
     private func startMeetingNotes() {
         guard ensureCanUseAssistant() else {
             viewModel.showSignInPrompt("Sign in to take meeting notes")

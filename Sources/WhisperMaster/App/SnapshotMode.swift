@@ -43,7 +43,7 @@ enum SnapshotMode {
         // Notes gets its own full-window render, wider than the rest: it's the only
         // section with an expandable sidebar group, and the only way to check that the
         // group's sub-rows read as subordinate to their parent is to see them beside
-        // the other four nav items. 900pt would also squeeze the canvas into one
+        // the other five nav items. 900pt would also squeeze the canvas into one
         // column and hide the layout being checked.
         render(
             SettingsView(viewModel: viewModel, state: state, initialSection: .notes)
@@ -272,6 +272,7 @@ enum SnapshotMode {
             s.meetings.seedReadyForSnapshot(title: "Design review")
         }
         renderMeetingLive(dir)
+        renderMeetingsRecording(dir, viewModel: viewModel)
         renderPill(dir, name: "pill-6-bluetooth") { s in
             s.phase = .idle
             s.bluetoothInputActive = true
@@ -1302,6 +1303,22 @@ enum SnapshotMode {
         }
     }
 
+    /// The Meetings page mid-meeting: the Stop control, the live-window control and the
+    /// seeded earlier meeting.
+    private static func renderMeetingsRecording(_ dir: URL, viewModel: DictationViewModel) {
+        let recording = AppState()
+        seedMockData(recording)
+        let session = MeetingSession(
+            call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
+                               calendarTitle: "Weekly sync"),
+            now: Date().addingTimeInterval(-14 * 60))
+        recording.meetings.seedSessionForSnapshot(session)
+        render(
+            detailContainer(section: .meetings, viewModel: viewModel, state: recording),
+            to: dir.appendingPathComponent("panel-meetings-recording.png"))
+        session.discardForTermination()  // removes the temp folder its recorder made
+    }
+
     /// The floating live-notes window mid-meeting.
     private static func renderMeetingLive(_ dir: URL) {
         let controller = MeetingController()
@@ -1325,6 +1342,17 @@ enum SnapshotMode {
             .frame(width: 720, height: 480)
         render(view, to: dir.appendingPathComponent("meeting-live.png"))
         session.discardForTermination()  // removes the temp folder its recorder made
+
+        // The first seconds of a call: nothing said yet, the call tap not yet heard.
+        let quiet = MeetingSession(
+            call: DetectedCall(name: "Slack huddle", bundleFamily: "com.tinyspeck.slackmacgap",
+                               calendarTitle: nil),
+            now: Date().addingTimeInterval(-20))
+        let quietController = MeetingController()
+        quietController.seedSessionForSnapshot(quiet)
+        render(MeetingLiveView(controller: quietController).frame(width: 720, height: 480),
+               to: dir.appendingPathComponent("meeting-live-waiting.png"))
+        quiet.discardForTermination()
     }
 
     /// The endpoint section before and after consent, and the consent sheet. Drawn from
@@ -1340,7 +1368,7 @@ enum SnapshotMode {
             .background(Color(white: 0.9))
         render(card, to: dir.appendingPathComponent("panel-account-popover-signed-out.png"))
 
-        for section in [SettingsSection.notes, .connectors, .insights] {
+        for section in [SettingsSection.notes, .meetings, .connectors, .insights] {
             render(
                 detailContainer(section: section, viewModel: viewModel, state: viewModel.state, signedOut: true),
                 to: dir.appendingPathComponent("panel-signed-out-\(section.rawValue).png"))
@@ -1689,6 +1717,7 @@ enum SnapshotMode {
         case .today: TodayView(viewModel: viewModel, state: state)
         case .insights: InsightsSettingsView(viewModel: viewModel, state: state)
         case .notes: NotesSettingsView(state: state, tab: .constant(notesTab))
+        case .meetings: MeetingsSettingsView(state: state)
         case .connectors: ConnectorsSettingsView(state: state)
         case .coding: CrewConsoleView(state: state, console: state.agents.crewConsole)
         case .settings: GeneralSettingsView(viewModel: viewModel, state: state)
@@ -2119,6 +2148,15 @@ enum SnapshotMode {
         // `audio` names files that don't exist, which is the point: the card must
         // render the recording affordance and still refuse to promise playback for a
         // file this Mac doesn't have (the synced-note case).
+        // Filed first, so it is the oldest and the notch's newest-five rows are unchanged.
+        // The `.m4a` name is what `MeetingsSettingsView.isMeetingNote` reads.
+        store.upsertNote(Note(
+            title: "Design review",
+            // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.
+            body: "## Summary\n- Beta at 212 active installs\n- Pricing moves to Friday\n## Action items\n- [ ] Priya sends the copy",
+            transcript: "Me 0:31 Sounds good. Beta first.",
+            audio: NoteAudio(fileName: "mock-meeting.m4a", durationMs: 1_860_000),
+            colorIndex: 1))
         store.upsertNote(Note(
             title: "Wifi password",
             body: "The guest network password is basalt-harbour-19.",

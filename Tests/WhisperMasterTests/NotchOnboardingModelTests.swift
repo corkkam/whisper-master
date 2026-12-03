@@ -79,6 +79,14 @@ final class FakeEnvironment {
     }
 }
 
+/// Polls the real clock until `condition` holds, up to `timeout` s. A fixed wait
+/// races the model's delayed tasks, and a stalled runner loses that race.
+@MainActor
+func waitUntil(timeout: TimeInterval = 10, _ condition: @MainActor () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(timeout)
+    while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+}
+
 /// The model's finish API and its microphone state, with fake seams so no test
 /// touches TCC or audio.
 @MainActor
@@ -238,7 +246,7 @@ final class NotchOnboardingModelTests: XCTestCase {
         model.finish(.handBack)
         XCTAssertEqual(finishes, [])
         XCTAssertNotNil(model.outroStartedAt)
-        await wait(Outro.end + 0.3)
+        await waitUntil { !finishes.isEmpty }
         XCTAssertEqual(finishes, [.handBack])
     }
 
@@ -273,7 +281,7 @@ final class NotchOnboardingModelTests: XCTestCase {
         XCTAssertTrue(model.revealGathers)
         XCTAssertNil(model.dip)
         XCTAssertTrue(model.introPlaying)
-        await wait(BandReveal.opensAt + 0.3)
+        await waitUntil { !model.introPlaying }
         XCTAssertFalse(model.introPlaying)
         XCTAssertEqual(cues, [])
     }
@@ -290,12 +298,12 @@ final class NotchOnboardingModelTests: XCTestCase {
         model.skipOpening()
         model.skipOpening()
         XCTAssertEqual(cues, [.primeBand])
-        await wait(OpeningTimeline.skipBlend + 0.25)
+        await waitUntil { cues.count == 3 }
         XCTAssertEqual(cues, [.primeBand, .swap, .end])
         XCTAssertFalse(model.revealGathers)
         XCTAssertEqual(model.dip?.from, OrbFigure.stage)
         XCTAssertTrue(model.introPlaying)
-        await wait(BandReveal.opensAt)
+        await waitUntil { !model.introPlaying }
         XCTAssertFalse(model.introPlaying)
     }
 
@@ -352,7 +360,7 @@ final class NotchOnboardingModelTests: XCTestCase {
         model.onStageCue = { cues.append($0) }
         model.begin(.stage, policy: full)
         model.skipOpening()
-        await wait(OpeningTimeline.skipBlend + 0.25)
+        await waitUntil { cues.count == 3 }
         XCTAssertEqual(cues, [.primeBand, .swap, .end])
         model.teardown()
 
@@ -362,9 +370,9 @@ final class NotchOnboardingModelTests: XCTestCase {
         XCTAssertNil(model.revealStartedAt)
         XCTAssertNil(model.openingSkip)
         model.skipOpening()
-        await wait(OpeningTimeline.skipBlend + 0.25)
+        await waitUntil { cues.count == 3 }
         XCTAssertEqual(cues, [.primeBand, .swap, .end])
-        await wait(BandReveal.opensAt)
+        await waitUntil { !model.introPlaying }
         XCTAssertFalse(model.introPlaying)
     }
 

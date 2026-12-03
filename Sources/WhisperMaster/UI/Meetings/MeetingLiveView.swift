@@ -128,10 +128,24 @@ struct MeetingLiveView: View {
     static func status(session: MeetingSession, now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(session.startedAt) / 60))
         var parts = [minutes < 1 ? "Recording, under 1 min" : "Recording, \(minutes) min"]
-        if !session.capturesCallAudio { parts.append("mic only") }
-        else if session.tapsAllSound { parts.append("Recording all sound on this Mac") }
+        parts += callAudioParts(session.callAudio, tapsAllSound: session.tapsAllSound)
         if session.micLost { parts.append("mic lost") }
         return parts.joined(separator: " · ")
+    }
+
+    /// What the header says about the call side. "Mic only" means the call audio is
+    /// not coming at all. Waiting for sound is not that: the tap is set up, and Core
+    /// Audio holds it until the call app plays.
+    static func callAudioParts(_ state: MeetingSession.CallAudioState, tapsAllSound: Bool) -> [String] {
+        var parts: [String] = []
+        switch state {
+        case .unavailable: return ["mic only"]
+        case .starting: parts.append("Starting call audio")
+        case .waitingForSound: parts.append("Waiting for sound from the call")
+        case .hearing: break
+        }
+        if tapsAllSound { parts.append("Recording all sound on this Mac") }
+        return parts
     }
 }
 
@@ -158,7 +172,7 @@ private struct MeetingTranscriptColumn: View {
             SnapshotSafeScroll {
                 LazyVStack(alignment: .leading, spacing: Theme.Space.md) {
                     if session.transcript.isEmpty {
-                        Text("The transcript appears here about 15 seconds after people start talking.")
+                        Text("The transcript appears here about 15 to 25 seconds after people start talking.")
                             .font(Typography.subheadline)
                             .foregroundStyle(Theme.textTertiary)
                     }
