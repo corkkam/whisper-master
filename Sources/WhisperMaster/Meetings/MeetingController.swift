@@ -38,11 +38,14 @@ final class MeetingController {
     @ObservationIgnored private var detector = CallDetector()
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var polling = false
+    /// The account that was signed in when the running meeting started. A sign-out
+    /// can empty `notesStore` before the meeting ends, and the note still belongs here.
+    @ObservationIgnored private var sessionUserID: String?
     @ObservationIgnored private lazy var window = MeetingLiveWindow(controller: self)
-    /// What the Start buttons (the live window, the notch offer) call. The App
-    /// layer sets it to its gated start, the tray's path: sign-in, then setup's
-    /// capture gate, then `takeNotes()`. Until it is set it does nothing, so a
-    /// button cannot start a recording past the gate.
+    /// What every Start button calls: the live window, the notch offer, the
+    /// Meetings page and Today. The App layer sets it to its gated start, the
+    /// tray's path: sign-in, then setup's capture gate, then `takeNotes()`. Until
+    /// it is set it does nothing, so a button cannot start a recording past the gate.
     @ObservationIgnored var requestNotes: () -> Void = {}
 
     var isRecording: Bool { session != nil }
@@ -110,6 +113,17 @@ final class MeetingController {
         default:
             return .terminateCancel
         }
+    }
+
+    /// Sign-out: stop watching for calls and drop the offer. A running meeting is
+    /// left alone, as `stop()` would cancel it. The person ends it from the tray,
+    /// Today or the live window. `start(state:)` begins the poll again on sign-in.
+    // shortcut: with the poll stopped, a call ending no longer stops a meeting that
+    // was left running through a sign-out. Upgrade if people sign out mid-meeting.
+    func stopDetection() {
+        timer?.invalidate()
+        timer = nil
+        dismissPrompt()
     }
 
     func stop() {
@@ -234,6 +248,7 @@ final class MeetingController {
         lastError = nil
         let session = MeetingSession(call: call)
         self.session = session
+        sessionUserID = state.notesStore.currentUserID
         window.show()
         Task {
             do {
@@ -259,6 +274,7 @@ final class MeetingController {
         self.session = nil
         notesInFlight += 1
         let store = state.notesStore
+        let ownerID = sessionUserID
         let noteID = UUID()
         let title = Self.noteTitle(for: session.call, startedAt: session.startedAt)
         return Task {
@@ -276,7 +292,7 @@ final class MeetingController {
                 body: Self.placeholderBody(hasModel: hasModel, transcriptEmpty: transcript.isEmpty, ownNotes: ownNotes),
                 transcript: transcript.isEmpty ? nil : transcript,
                 audio: audio)
-            store.upsertNote(note)
+            Self.notesStore(for: ownerID, live: store).upsertNote(note)
 
             if hasModel, !transcript.isEmpty {
                 await MlxCleanupService.prepareGeneralIfInstalled()
@@ -284,12 +300,22 @@ final class MeetingController {
                     transcript: transcript, ownNotes: ownNotes) {
                     note.body = body
                     note.updatedAt = Date()
-                    store.upsertNote(note)
+                    Self.notesStore(for: ownerID, live: store).upsertNote(note)
                 }
             }
             readyNoteTitle = title
             readyAt = Date()
         }
+    }
+
+    /// Where a finished meeting's note goes. Normally the live store. After a
+    /// sign-out that store holds no account, and a note filed there would never
+    /// load again, so write to the owner's own file. `activate(userID:)` loads it
+    /// at the next sign-in. Chosen at each write, so a sign-in between the
+    /// placeholder and the written notes moves the second write to the live store.
+    static func notesStore(for ownerID: String?, live: NotesStore) -> NotesStore {
+        guard let ownerID, live.currentUserID != ownerID else { return live }
+        return NotesStore(fileURL: NotesStore.fileURL(forUserID: ownerID))
     }
 
     func showLiveWindow() {

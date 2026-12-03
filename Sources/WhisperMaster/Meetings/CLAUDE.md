@@ -2,7 +2,10 @@
 
 Meeting notes: notice a call, offer to take notes on the notch, record both
 sides, show a live transcript, and file a `Note` with the summary, the local
-transcript and the recording. Dev builds only (`FeatureFlags.meetingNotesAvailable`).
+transcript and the recording. Open on every channel (stable, beta and dev) since
+2026-12-03, by owner decision (`FeatureFlags.meetingNotesAvailable`). It is visible
+by default: the notch offer, the Meetings page, the Today page and the tray item
+all start it.
 
 ## Flow
 
@@ -18,6 +21,18 @@ rewrites the note body.
 
 ## Rules that are not obvious
 
+- **Every start goes through `MeetingController.requestNotes()`.** `AppDelegate`
+  wires it to `startMeetingNotes()`, which enforces `AccountFeature.assistant` and
+  shows "Sign in to take meeting notes". A new button calls `requestNotes()`. It
+  never calls the session directly.
+- **A sign-out does not end a meeting, but it stops detection.** `stopAccountServices()`
+  calls `MeetingController.stopDetection()`: the poll stops and the offer is dropped. A
+  running session is left alone, so the person ends it from the tray, Today or the live
+  window. The note is filed to the account that started the meeting
+  (`MeetingController.notesStore(for:live:)`). After a sign-out the live store holds no
+  account, so the note goes to that account's own file, and `activate(userID:)` loads it
+  at the next sign-in. A call that ends after a sign-out no longer stops the meeting by
+  itself.
 - **Detection is read-only Core Audio.** It reads the process list; it sets no HAL
   property. Our own process is excluded by PID, so our own dictation and our own
   meeting recording never look like a call.
@@ -80,6 +95,7 @@ rewrites the note body.
 
 - Not run on a real Slack, Teams, Zoom or Meet call. The tap, the aggregate device
   and two concurrent Parakeet sessions are verified only by build and unit tests.
+  Since 2026-12-03 the feature ships on stable, beta and dev with this still open.
 - Action items are Markdown checkboxes in the note; there is no one-tap reminder.
 - Quitting mid-meeting asks first (`MeetingController.confirmQuit`): stop and save, quit
   without saving, or cancel. A crash still loses the meeting, rather than recovering it

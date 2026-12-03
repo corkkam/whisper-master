@@ -356,7 +356,7 @@ still required for **sync, the assistant and the beta track**, and `AccountFeatu
 entirely on-device; only sign-in itself and the account's sync talk to the cloud.
 Signed out, the fn + control chord shows a sign-in prompt on the notch instead of
 running the assistant, and the pages made of an account (Notes & Reminders,
-Connectors, Insights) show a sign-in panel. Details (config, the sign-in window,
+Meetings, Connectors, Insights) show a sign-in panel. Details (config, the sign-in window,
 the OAuth redirect allowlist each build needs, the bridging timer, enforcement
 points): **`Sources/WhisperMaster/Auth/CLAUDE.md`**.
 

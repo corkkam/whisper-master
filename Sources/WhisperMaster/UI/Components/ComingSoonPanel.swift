@@ -38,6 +38,8 @@ struct ComingSoonPanel: View {
             return "Linking your calendar and other services so Typing.sucks can brief you on your day and act on what you say. It's in testing now and will arrive in a future update."
         case .notes:
             return "Capturing notes and reminders by voice, kept on your Mac and synced across the ones you own. It's in testing now and will arrive in a future update."
+        case .meetings:
+            return "Taking notes on a call, with both sides recorded on this Mac. It's in testing now and will arrive in a future update."
         case .mesh:
             return "Finding the other Macs you use Typing.sucks on, so one of them can do the transcribing for another. It's in testing now and will arrive in a future update."
         default:

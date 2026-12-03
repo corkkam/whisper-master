@@ -328,7 +328,22 @@ struct TodayView: View {
             .buttonStyle(.plain)
             .pointerCursor()
             Spacer(minLength: 0)
+            if FeatureFlags.meetingNotesAvailable { meetingNotesButton }
         }
+    }
+
+    /// Starts or stops meeting notes, from the Today page where a person looks first.
+    /// A start goes through `requestNotes`, which holds the sign-in and setup gates,
+    /// so a signed-out press gets the notch's sign-in prompt and records nothing.
+    private var meetingNotesButton: some View {
+        Button(state.meetings.isRecording ? "Stop meeting notes" : "Take meeting notes") {
+            if state.meetings.isRecording {
+                state.meetings.stopNotes()
+            } else {
+                state.meetings.requestNotes()
+            }
+        }
+        .outlinedButton()
     }
 
     // MARK: Bits
