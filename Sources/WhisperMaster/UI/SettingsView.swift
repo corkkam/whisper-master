@@ -131,8 +131,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .notes: return "Jot notes and set reminders that follow you across your Macs."
         case .meetings: return "Record both sides of a call. The recording and transcript stay on this Mac."
         case .connectors: return "Link your calendar so Typing.sucks can brief you and act on what you say."
-        // Shown only above the Crew page: Shed's own page has no header.
-        case .coding: return "Give your Crew a task, answer its questions, and see what it did."
+        // Shown above the Crew page and the set-up page: Shed's own page has no header.
+        case .coding: return "Your coding agents on this Mac. Give a task, answer a question, see what it did."
         case .settings: return "Everything you can tune, in one warm place."
         case .insights: return "Your dictation at a glance — words, speed, and streaks."
         case .engine: return "Everything runs on-device. Your audio never leaves this Mac."
@@ -473,7 +473,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if selection == .coding, !showsCrewPage {
+        if selection == .coding, codingPage == .shed {
             // Shed's page brings its own scrolling, sidebar and headers, so it fills
             // the pane edge to edge, clipped to the panel's rounded trailing corners.
             ShedCodingView(state: state)
@@ -484,13 +484,15 @@ struct SettingsView: View {
         }
     }
 
-    /// The Coding tab shows the Crew's page, not Shed's "not running" page, when Shed
-    /// does not answer (dev builds, where the Crew exists).
+    /// The Coding tab shows the Crew's page when Shed does not answer (dev builds, where
+    /// the Crew exists), and `CodingSetupView` on other builds. See `CodingPage`.
     /// shortcut: with Shed and a Crew both present, Shed's page wins and the Crew is
     /// reached by the chord and the rail; add a switch at the top when both are common.
-    private var showsCrewPage: Bool {
-        FeatureFlags.crewAvailable && !state.agents.shed.isAvailable
+    private var codingPage: CodingPage {
+        .pick(shedAvailable: state.agents.shed.isAvailable, crewAvailable: FeatureFlags.crewAvailable)
     }
+
+    private var showsCrewPage: Bool { codingPage == .crew }
 
     private var scrollingDetail: some View {
         ScrollView {
@@ -624,10 +626,10 @@ struct SettingsView: View {
             }
         case .coding:
             // Shed's page is drawn by `detail` without the scrolling column.
-            if showsCrewPage {
-                CrewConsoleView(state: state, console: state.agents.crewConsole)
-            } else {
-                ShedCodingView(state: state)
+            switch codingPage {
+            case .crew: CrewConsoleView(state: state, console: state.agents.crewConsole)
+            case .shed: ShedCodingView(state: state)
+            case .setup: CodingSetupView(state: state, openAgentSettings: { selection = .agents })
             }
         case .settings:
             GeneralSettingsView(viewModel: viewModel, state: state, openSubPage: { selection = $0 })
