@@ -203,6 +203,242 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.notInstalled)
     }
 
+    // MARK: Depth
+
+    func testQuickAddsItsFlagsAfterQuietAndDeepAddsEffort() {
+        XCTAssertEqual(CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: nil, depth: .quick),
+                       ["/c", "run", "--quiet", "--model", "sonnet", "--effort", "low", "--max-usd", "1.0",
+                        "--file", "/f"])
+        XCTAssertEqual(CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: nil, depth: .deep),
+                       ["/c", "run", "--quiet", "--effort", "xhigh", "--file", "/f"])
+        XCTAssertEqual(CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: nil, depth: .standard),
+                       CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: nil),
+                       "Standard is the argv of before")
+    }
+
+    func testAContinuedRunKeepsTheModelAndEffortAndDropsTheCap() {
+        XCTAssertEqual(CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: "t-1", depth: .quick),
+                       ["/c", "run", "--quiet", "--model", "sonnet", "--effort", "low", "--file", "/f",
+                        "--task-id", "t-1", "--approved"])
+        XCTAssertEqual(CrewRuns.arguments(shim: "/c", taskFile: "/f", taskID: "t-1", depth: .deep),
+                       ["/c", "run", "--quiet", "--effort", "xhigh", "--file", "/f", "--task-id", "t-1", "--approved"])
+    }
+
+    func testARunStartsWithTheDepthItHasThen() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}"], calls: calls)
+        runs.depth = .quick
+        XCTAssertNil(runs.start("Task", project: project.path))
+        runs.depth = .deep
+        await runs.job?.value
+        let seen = await calls.seen
+        let arguments = Array(seen[0].arguments.dropFirst(2).prefix(7))
+        XCTAssertEqual(arguments, ["--quiet", "--model", "sonnet", "--effort", "low", "--max-usd", "1.0"])
+    }
+
+    // MARK: Cancel
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        @discardableResult func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
+    }
+
+    func testCancelSignalsTheChildClearsTheRunAndReportsNothing() async throws {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let signals = Counter()
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome, launch: { _, _, _ in
+            for await _ in stream { break }
+            return CrewRuns.Output(status: 130, stdout: "", stderr: "crew: stopped\n")
+        }, cancel: { signals.next(); gate.yield() })
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.cancel()
+        XCTAssertEqual(signals.count, 0, "nothing to stop")
+
+        XCTAssertNil(runs.start("Task", project: project.path))
+        XCTAssertNotNil(runs.running)
+        runs.cancel()
+        XCTAssertEqual(signals.count, 1)
+        XCTAssertNil(runs.running)
+        XCTAssertNil(runs.runningSince)
+        XCTAssertEqual(runs.lastResult, CrewRuns.stopped)
+        XCTAssertEqual(runs.lastResult, "Stopped")
+        await runs.job?.value
+        XCTAssertTrue(shown.isEmpty, "a stopped run says and speaks nothing")
+        XCTAssertEqual(runs.lastResult, "Stopped")
+    }
+
+    func testTheOldRunDoesNotHideTheNextOne() async throws {
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome, launch: { arguments, _, _ in
+            let file = arguments[arguments.firstIndex(of: "--file")! + 1]
+            if (try? String(contentsOfFile: file, encoding: .utf8)) == "Old" {
+                for await _ in stream { break }
+                return CrewRuns.Output(status: 130, stdout: "Old.\n{\"crew_result\": \"no_change\", \"task_id\": \"t-old\"}", stderr: "")
+            }
+            return CrewRuns.Output(status: 0, stdout: "New.\n{\"crew_result\": \"changed\", \"task_id\": \"t-new\"}", stderr: "")
+        }, cancel: { gate.yield() })
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        XCTAssertNil(runs.start("Old", project: project.path))
+        let first = runs.job
+        runs.cancel()
+        XCTAssertNil(runs.start("New", project: project.path), "a cancelled run no longer blocks")
+        await first?.value
+        await runs.job?.value
+        XCTAssertEqual(shown, ["New."])
+        XCTAssertEqual(runs.lastTaskID, "t-new")
+        XCTAssertNil(runs.running)
+    }
+
+    /// A shim that stands in for `crew run`: "Old" stops one second after a SIGINT, "Slow" at once, any
+    /// other task answers.
+    private func writeShim() throws {
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let shim = crewHome.appendingPathComponent("bin/crew")
+        try """
+        #!/bin/sh
+        while [ $# -gt 0 ]; do [ "$1" = "--file" ] && file="$2"; shift; done
+        case "$(cat "$file")" in
+          Old) sleep 20 & pid=$!; trap 'kill $pid; sleep 1; echo Old.; exit 130' INT; wait $pid ;;
+          Slow) sleep 20 & pid=$!; trap 'kill $pid; exit 130' INT; wait $pid ;;
+          *) sleep 0.3; echo New.; echo '{"crew_result": "changed", "task_id": "t-new"}' ;;
+        esac
+
+        """.write(to: shim, atomically: true, encoding: .utf8)
+    }
+
+    /// One handle for each run: the SIGINT that stopped a run must not meet the next run at its start.
+    func testACancelledRunThatIsStillStoppingDoesNotStopTheNextRun() async throws {
+        try writeShim()
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome)
+        XCTAssertNil(runs.start("Old", project: project.path))
+        try await Task.sleep(for: .milliseconds(400))
+        let first = runs.job
+        runs.cancel()
+        XCTAssertNil(runs.start("New", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.lastResult, "New.", "the new run ran to its end")
+        XCTAssertEqual(runs.lastTaskID, "t-new")
+        await first?.value
+    }
+
+    /// ...and the end of the old run must not take the handle of the next one away.
+    func testTheEndOfACancelledRunDoesNotMakeTheNextRunUnstoppable() async throws {
+        try writeShim()
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome)
+        XCTAssertNil(runs.start("Old", project: project.path))
+        try await Task.sleep(for: .milliseconds(400))
+        let first = runs.job
+        runs.cancel()
+        XCTAssertNil(runs.start("Slow", project: project.path))
+        let second = runs.job
+        await first?.value  // the old run ends, about a second after its signal
+        try await Task.sleep(for: .milliseconds(300))
+        let begun = Date()
+        runs.cancel()
+        await second?.value
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 8, "the run was stopped, it did not wait for its 20 s")
+    }
+
+    func testARunThatEndsOrIsStoppedTellsTheConsole() async throws {
+        var ends = 0
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome, launch: { _, _, _ in
+            CrewRuns.Output(status: 0, stdout: "Done.", stderr: "")
+        }, cancel: {})
+        runs.onEnd = { ends += 1 }
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(ends, 1)
+        runs.cancel()
+        XCTAssertEqual(ends, 1, "nothing was running")
+        XCTAssertNil(runs.start("Task", project: project.path))
+        runs.cancel()
+        XCTAssertEqual(ends, 2)
+        await runs.job?.value
+        XCTAssertEqual(ends, 2, "a stopped run reports its end once")
+    }
+
+    func testASignalReachesARealChildBeforeAndAfterItStarts() async throws {
+        let child = RunChild()
+        let begun = Date()
+        async let output = CrewRuns.runProcess(["/bin/sleep", "20"], "/tmp", [:], child: child)
+        try await Task.sleep(for: .milliseconds(300))
+        child.interrupt()
+        let result = await output
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 10, "the child did not wait for its 20 s")
+        XCTAssertEqual(result.status, SIGINT)
+
+        // A signal that comes first is kept for the child that follows.
+        let early = RunChild()
+        early.interrupt()
+        let again = Date()
+        _ = await CrewRuns.runProcess(["/bin/sleep", "20"], "/tmp", [:], child: early)
+        XCTAssertLessThan(Date().timeIntervalSince(again), 10)
+    }
+
+    // MARK: Approve a task from a terminal
+
+    func testApproveExistingContinuesATaskThisAppDidNotStart() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-7\"}"], calls: calls)
+        XCTAssertEqual(runs.approveExisting(taskID: "t-7", project: project.path, goal: "  "), "The task is empty.")
+        XCTAssertNil(runs.approveExisting(taskID: "t-7", project: project.path, goal: "Cut the latency.",
+                                          answer: "Warm on launch"))
+        XCTAssertEqual(runs.approveExisting(taskID: "t-8", project: project.path, goal: "Other"), CrewRuns.busy)
+        await runs.job?.value
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1)
+        XCTAssertEqual(Array(seen[0].arguments.suffix(3)), ["--task-id", "t-7", "--approved"])
+        XCTAssertEqual(seen[0].folder, project.path)
+        XCTAssertTrue(seen[0].task.hasPrefix("Cut the latency."))
+        XCTAssertTrue(seen[0].task.contains("approved"))
+        XCTAssertTrue(seen[0].task.contains("The owner's answer to the open question: Warm on launch"))
+        XCTAssertEqual(runs.lastTaskID, "t-7")
+        XCTAssertEqual(runs.lastResult, "Done.")
+    }
+
+    func testApproveExistingNeedsTheKit() {
+        let runs = CrewRuns(crewHome: crewHome.appendingPathComponent("missing"), home: crewHome) { _, _, _ in
+            XCTFail("must not launch")
+            return .init(status: 0, stdout: "", stderr: "")
+        }
+        XCTAssertEqual(runs.approveExisting(taskID: "t-1", project: project.path, goal: "Goal"), CrewRuns.notInstalled)
+    }
+
+    func testTheTaskOfTheLastResultIsKeptAndAPlanLeavesItAlone() async throws {
+        let runs = makeRuns([
+            "{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}",
+            "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-2\"}",
+            "no result line",
+        ], calls: Calls())
+        XCTAssertNil(runs.start("One", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.lastTaskID, "t-1")
+        XCTAssertNil(runs.start("Two", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.lastTaskID, "t-1", "a plan is not a result")
+        XCTAssertEqual(runs.pending?.taskID, "t-2")
+        runs.answer(try XCTUnwrap(choice(runs)), selected: [CrewRuns.notNow])
+        XCTAssertNil(runs.start("Three", project: project.path))
+        await runs.job?.value
+        XCTAssertNil(runs.lastTaskID, "a run with no task has none")
+    }
+
+    private func choice(_ runs: CrewRuns) -> AgentChoice? {
+        if case .choice(let choice)? = runs.card { return choice }
+        return nil
+    }
+
+    func testSeedForSnapshotShowsARunningTask() {
+        let runs = CrewRuns(crewHome: crewHome, home: crewHome)
+        runs.seedForSnapshot(running: CrewRuns.Run(task: "Fix it", project: project.path, taskID: nil))
+        XCTAssertEqual(runs.running?.task, "Fix it")
+        XCTAssertNotNil(runs.runningSince)
+    }
+
     // MARK: The hand-off
 
     func testDelegateIsOfferedForTheCrewWithItsConsent() {

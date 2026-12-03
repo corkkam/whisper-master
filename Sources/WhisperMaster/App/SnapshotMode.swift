@@ -27,6 +27,8 @@ enum SnapshotMode {
         let viewModel = DictationViewModel()
         seedMockData(viewModel.state)
         let state = viewModel.state
+        // The Coding panel below is the console's stacked layout, so it has a Crew to show.
+        seedCrewConsole(state, .idle)
 
         // Full window (top-tab masthead + body). The detail ScrollView may
         // collapse in ImageRenderer, so the per-section panels below carry the body.
@@ -120,7 +122,7 @@ enum SnapshotMode {
         renderAgentEndpoint(dir)
         renderConnectedTool(dir)
         renderAgentFaces(dir)
-        renderCrewCoding(dir)
+        renderCrewConsole(dir, viewModel: viewModel)
 
         // Onboarding, in the notch — one render per beat, plus the two states
         // inside the microphone beat that the orb is doing the work in.
@@ -1383,36 +1385,166 @@ enum SnapshotMode {
             to: dir.appendingPathComponent("sheet-agent-endpoint-consent.png"))
     }
 
+    /// The Crew console, one render for each state of its Stage, in the same chrome as a
+    /// section's panel but at the 1100 pt measure the real window gives the page. The console
+    /// reads files, runs the kit and polls, so none of that starts here: each state is seeded
+    /// through `seedCrewConsole`, and the view reads only what was seeded.
+    private static func renderCrewConsole(_ dir: URL, viewModel: DictationViewModel) {
+        let draft = "Review the settings page and add a toggle"
+        let shots: [(name: String, shot: CrewShot, width: CGFloat, open: Bool, draft: String)] = [
+            ("setup", .setup, 1100, false, ""),
+            ("idle", .idle, 1100, false, draft),
+            ("idle-no-reading", .idleNoReading, 1100, false, draft),
+            ("idle-old-kit", .idleOldKit, 1100, false, draft),
+            ("running", .running, 1100, false, "Fix the chord latency on cold start"),
+            ("external", .external, 1100, false, ""),
+            ("deciding", .deciding, 1100, false, ""),
+            ("deciding-open", .deciding, 1100, true, ""),
+            ("finished-changed", .finishedChanged, 1100, false, ""),
+            ("finished-failed", .finishedFailed, 1100, false, ""),
+            ("stopped", .stopped, 1100, false, draft),
+            ("narrow", .idle, 700, false, draft),
+        ]
+        for (name, shot, width, open, text) in shots {
+            let state = AppState()
+            seedCrewConsole(state, shot)
+            render(
+                VStack(alignment: .leading, spacing: 26) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        KickerLabel(SettingsSection.coding.kicker)
+                        Text(SettingsSection.coding.title).font(Typography.largeTitle)
+                            .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
+                        Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
+                    }
+                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open,
+                                    initialDraft: text)
+                }
+                .frame(width: width, alignment: .leading)
+                .padding(.horizontal, 44)
+                .padding(.vertical, 40)
+                .frame(width: width + 88, alignment: .topLeading)
+                .background(WarmBackground()),
+                to: dir.appendingPathComponent("panel-crew-\(name).png"))
+        }
+    }
+
+    private enum CrewShot {
+        case setup, idle, idleNoReading, idleOldKit, running, external, deciding
+        case finishedChanged, finishedFailed, stopped
+    }
+
+    /// One state of the console: the team, the run, the history and the limits it would read.
+    private static func seedCrewConsole(_ state: AppState, _ shot: CrewShot) {
+        let project = "/Users/you/code/typing-sucks"
+        let now = Date()
+        let console = state.agents.crewConsole
+        let runs = state.agents.crewRuns
+        let day: TimeInterval = 86_400
+        func face(_ name: String, _ role: AgentFaceRole, _ face: AgentFaceState,
+                  group: String? = nil) -> AgentRailItem {
+            AgentRailItem(id: project + "/" + name.lowercased(),
+                          identity: AgentFaceIdentity(name: name, role: role), state: face,
+                          discussionGroup: group)
+        }
+        func team(lead: AgentFaceState, _ others: [AgentFaceState] = [.idle, .idle, .idle, .idle],
+                  group: String? = nil) -> [AgentRailItem] {
+            [face("Atlas", .lead, lead), face("Maya", .pm, others[0], group: group),
+             face("Quinn", .qa, others[1], group: group), face("Iris", .design, others[2]),
+             face("Pixel", .component, others[3])]
+        }
+        let planID = "t-20261127-2106-f851"
+        let plan = CrewPlan(
+            title: "Add retry to sync",
+            goal: "Retry a failed sync with exponential back-off, capped at five tries.",
+            files: ["Sources/Sync/SyncClient.swift", "Sources/Sync/Backoff.swift", "Tests/SyncClientTests.swift"],
+            steps: ["Add a Backoff type", "Wrap the request in a retry loop", "Cap the tries at five",
+                    "Cover the cap in a test", "Run the sync tests"],
+            tests: ["swift test --filter SyncClientTests"],
+            question: "Should a 429 retry, or only a 5xx?",
+            gates: ["privacy"], advisers: ["Maya", "Quinn"])
+        func record(_ object: [String: Any]) -> CrewRunRecord? {
+            CrewRunRecord(data: (try? JSONSerialization.data(withJSONObject: ["v": 1].merging(object) { $1 })) ?? Data())
+        }
+        let changed = CrewTask(
+            id: "t-20261203-0912-77aa", project: project, title: "Fix chord latency", state: .changed,
+            at: now.addingTimeInterval(-3_000), costUSD: 1.24, runCount: 1, runID: "r-1", durationMs: 257_000,
+            model: "opus", effort: "high", fiveHourDelta: 4,
+            record: record([
+                "task": "Fix chord latency",
+                "result": "I warmed the model on launch and added a latency test. The first chord after launch now "
+                    + "answers in 1.1 s, down from 4.3 s. All 212 tests pass.",
+                "branch": "feature/chord-warm", "pr": "https://github.com/corkkam/whisper-master/pull/101",
+                "files": [["path": "Sources/WhisperMaster/Input/ChordRouter.swift", "added": 34, "removed": 6],
+                          ["path": "Tests/WhisperMasterTests/ChordTests.swift", "added": 21, "removed": 0],
+                          ["path": "Sources/WhisperMaster/App/AppDelegate.swift", "added": 3, "removed": 1]],
+                "untracked": 1,
+            ]))
+        let failed = CrewTask(
+            id: "t-20261203-1004-0b3c", project: project, title: "Rename the settings tab", state: .error,
+            at: now.addingTimeInterval(-600), costUSD: 2.03, runCount: 1, runID: "r-2", outcome: "error", durationMs: 412_000,
+            model: "opus", effort: "high",
+            record: record(["task": "Rename the settings tab",
+                            "result": "The run ended with an error before it wrote a plan."]))
+        let tasks = [
+            changed,
+            CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
+                     at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan),
+            CrewTask(id: "t-20261127-2117-0226", project: project, title: "Fix appcast text", state: .waiting,
+                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true),
+            CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
+                     at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1),
+        ]
+        func budget(known: Bool) -> CrewBudget? {
+            let reading = known
+                ? "\"unknown\":false,\"age_s\":7200"
+                : "\"unknown\":true,\"age_s\":512505"
+            let json = """
+                {"account":"shob","level":"L2","configured_level":"L2",
+                 "windows":{"five_hour":{"used_pct":\(known ? 38 : 98),"limit_pct":90,\(reading)},
+                            "seven_day":{"used_pct":\(known ? 12 : 41),"limit_pct":80,\(reading)}},
+                 "today":{"spent_usd":1.24,"cap_usd":25}}
+                """
+            return try? JSONDecoder().decode(CrewBudget.self, from: Data(json.utf8))
+        }
+
+        state.crewHandOffAllowed = shot != .setup
+        console.handOffAllowed = state.crewHandOffAllowed
+        var members: [AgentRailItem] = []
+        var picked: String?
+        var tally = CrewRunTally()
+        switch shot {
+        case .setup: break
+        case .idle, .idleNoReading, .idleOldKit: members = team(lead: .idle)
+        case .running:
+            members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
+            tally = CrewRunTally(edits: 2, tests: 1, huddles: 1, blocked: 0)
+            runs.seedForSnapshot(running: CrewRuns.Run(
+                task: "Fix the chord latency on cold start", project: project, taskID: nil))
+        case .external: members = team(lead: .working, [.idle, .working, .idle, .idle])
+        case .deciding:
+            members = team(lead: .waiting)
+            runs.seedForSnapshot(
+                waiting: CrewRuns.Run(task: "Add retry to sync", project: project, taskID: planID),
+                question: "Should a 429 retry, or only a 5xx?", lastResult: "Plan ready.")
+        case .finishedChanged: members = team(lead: .done); picked = changed.id
+        case .finishedFailed: members = team(lead: .error); picked = failed.id
+        case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
+        }
+        if shot != .setup {
+            state.agents.crew.seedTeamForSnapshot(project: project, team: members, stopped: shot == .stopped, tally: tally)
+        }
+        console.seedForSnapshot(
+            tasks: shot == .setup ? [] : (shot == .finishedFailed ? [failed] : []) + tasks,
+            inFlight: shot == .external,
+            budget: shot == .setup ? nil : budget(known: shot != .idleNoReading),
+            taskCap: shot == .idleOldKit || shot == .setup ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
+            depthSummary: shot == .setup ? nil : "Standard \u{B7} Opus high \u{B7} stops at $2.00",
+            kitOutdated: shot == .idleOldKit, selectedTaskID: picked)
+    }
+
     /// The connected tool card: found and tested but not allowed, on, and not found, and
     /// its consent sheet. Drawn from a constant binding and an injected detection, so
     /// nothing is started and nothing is written into this process's defaults.
-    /// The Coding tab's Crew page with a waiting question, a last answer and a team.
-    private static func renderCrewCoding(_ dir: URL) {
-        let state = AppState()
-        state.crewFacesEnabled = true
-        state.crewHandOffAllowed = true
-        let project = "/Users/you/code/typing-sucks"
-        let names: [(String, AgentFaceRole, AgentFaceState)] = [
-            ("Atlas", .lead, .waiting), ("Maya", .pm, .idle), ("Quinn", .qa, .idle),
-            ("Iris", .design, .idle), ("Pixel", .component, .idle),
-        ]
-        state.agents.crew.seedTeamForSnapshot(project: project, team: names.map { name, role, face in
-            AgentRailItem(id: project + "/" + name.lowercased(),
-                          identity: AgentFaceIdentity(name: name, role: role), state: face)
-        })
-        state.agents.crewRuns.seedForSnapshot(
-            waiting: CrewRuns.Run(task: "Shorten the hero headline", project: project, taskID: "t-1"),
-            question: "Which first line tells a developer who dictates prompts that this product is for them?",
-            lastResult: "Added one line to .crew/BACKLOG.md. Nothing else changed.")
-        render(
-            CrewCodingView(state: state, openAgentSettings: {})
-                .frame(width: 700, alignment: .leading)
-                .padding(.horizontal, 40)
-                .padding(.vertical, 34)
-                .background(WarmBackground()),
-            to: dir.appendingPathComponent("panel-coding-crew.png"))
-    }
-
     private static func renderConnectedTool(_ dir: URL) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let file = ConnectedTool.Binary(path: home.appendingPathComponent(".local/share/claude/versions/2.1.328").path,
@@ -1558,7 +1690,7 @@ enum SnapshotMode {
         case .insights: InsightsSettingsView(viewModel: viewModel, state: state)
         case .notes: NotesSettingsView(state: state, tab: .constant(notesTab))
         case .connectors: ConnectorsSettingsView(state: state)
-        case .coding: CrewCodingView(state: state, openAgentSettings: {})
+        case .coding: CrewConsoleView(state: state, console: state.agents.crewConsole)
         case .settings: GeneralSettingsView(viewModel: viewModel, state: state)
         case .engine: EngineSettingsView(viewModel: viewModel, state: state)
         case .agents: AgentSettingsView(state: state)

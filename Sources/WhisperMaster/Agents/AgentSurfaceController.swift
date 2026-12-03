@@ -227,6 +227,10 @@ final class AgentSurfaceController {
     /// The Crew tasks this app starts, and the question a run stopped on.
     let crewRuns = CrewRuns()
 
+    /// The Crew console's model. Made with the controller, not when the page first opens,
+    /// because its init pins the saved project and depth that the chord path reads.
+    let crewConsole: CrewConsole
+
     /// The question on the notch: kunai's, else Shed's, else the Crew's. kunai wins a
     /// tie because its card has a caller suspended behind it.
     var activeAsk: AgentAsk? { ask ?? shed.ask ?? crewRuns.ask }
@@ -287,6 +291,7 @@ final class AgentSurfaceController {
 
     init(candidates: [KunaiEndpoint] = KunaiEndpoint.candidates) {
         self.rest = KunaiRESTClient(candidates: candidates)
+        self.crewConsole = CrewConsole(agents: crew, runs: crewRuns)
     }
 
     // MARK: Lifecycle

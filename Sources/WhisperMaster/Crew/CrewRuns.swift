@@ -13,6 +13,8 @@ import Observation
 ///   face shows it again.
 /// - Every other result goes to `onResult`, which shows the final text on the notch
 ///   and reads its first sentence aloud.
+/// - `depth` adds flags to a new run. `cancel()` stops the run in flight, and the run
+///   reports nothing.
 ///
 /// The task goes to `crew run` in a file (`--file`), never on a command line, and the
 /// child gets a fixed environment, never this app's own.
@@ -34,6 +36,11 @@ final class CrewRuns {
 
     typealias Launcher = @Sendable (_ arguments: [String], _ folder: String,
                                     _ environment: [String: String]) async -> Output
+    /// A launcher that also gets the handle of its own run, which `cancel` signals.
+    private typealias ChildLauncher = @Sendable ([String], String, [String: String], RunChild) async -> Output
+
+    /// The text of a cancelled run.
+    nonisolated static let stopped = "Stopped"
 
     nonisolated static let approve = "Approve and continue"
     nonisolated static let notNow = "Not now"
@@ -48,7 +55,16 @@ final class CrewRuns {
     private(set) var ask: AgentAsk?
     /// The last final text, for a click on a face.
     private(set) var lastResult: String?
+    /// The task that `lastResult` answers. Nil when the run named none: the kit refused it, or the
+    /// lead ended with no `crew_result` line.
+    private(set) var lastTaskID: String?
+    /// When the last run began, for a console that matches the run to its row in the ledger.
+    private(set) var lastStartedAt: Date?
+    /// What the next new run asks of the lead. The console sets it, and the chord uses it too.
+    var depth = CrewDepth.standard
 
+    /// A run is over, by its end or by `cancel()`. The console reads the ledger at once.
+    @ObservationIgnored var onEnd: (@MainActor () -> Void)?
     /// Show a final text: the task, the text, and where it came from.
     @ObservationIgnored var onResult: ((_ task: String, _ text: String, _ from: String) -> Void)?
     /// The run's work, so a test can wait for it.
@@ -61,14 +77,27 @@ final class CrewRuns {
     private(set) var runningSince: Date?
     @ObservationIgnored private let crewHome: URL
     @ObservationIgnored private let home: URL
-    @ObservationIgnored private let launch: Launcher
+    @ObservationIgnored private let launch: ChildLauncher
+    @ObservationIgnored private let interrupt: (@Sendable () -> Void)?
+    /// The handle of the run in flight. One for each run, so a cancelled run that is still
+    /// stopping can neither stop the next run nor lose it.
+    @ObservationIgnored private var child = RunChild()
+    /// Moves on each start and each cancel, so a run that was cancelled reports nothing.
+    @ObservationIgnored private var token = 0
 
+    /// `cancel` stands in for the signal to the child, so a test sees the call.
     init(crewHome: URL = CrewAgents.defaultHome(),
          home: URL = FileManager.default.homeDirectoryForCurrentUser,
-         launch: @escaping Launcher = { await CrewRuns.runProcess($0, $1, $2) }) {
+         launch: Launcher? = nil,
+         cancel: (@Sendable () -> Void)? = nil) {
         self.crewHome = crewHome
         self.home = home
-        self.launch = launch
+        if let launch {
+            self.launch = { arguments, folder, environment, _ in await launch(arguments, folder, environment) }
+        } else {
+            self.launch = { await CrewRuns.runProcess($0, $1, $2, child: $3) }
+        }
+        self.interrupt = cancel
     }
 
     private var shim: URL { crewHome.appendingPathComponent("bin/crew") }
@@ -80,14 +109,38 @@ final class CrewRuns {
     func start(_ task: String, project: String) -> String? {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "The task is empty." }
-        guard running == nil else { return Self.busy }
-        guard FileManager.default.isExecutableFile(atPath: shim.path) else { return Self.notInstalled }
+        if let refusal = refusal() { return refusal }
         if let waiting = pending {
             begin(waiting, answer: text)
         } else {
             begin(Run(task: text, project: project), answer: nil)
         }
         return nil
+    }
+
+    /// Approve a task that waits on its plan and that this app did not start, for example
+    /// one from a terminal. `goal` is the plan's Goal, which stands for the task text. Nil
+    /// when it went, else why not.
+    func approveExisting(taskID: String, project: String, goal: String, answer: String? = nil) -> String? {
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "The task is empty." }
+        if let refusal = refusal() { return refusal }
+        let note = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        begin(Run(task: text, project: project, taskID: taskID), answer: note?.isEmpty == false ? note : nil)
+        return nil
+    }
+
+    /// Stop the run in flight: SIGINT to `crew run`, which ends it as stopped and writes its
+    /// row. The run is over at once for the app, reports nothing and speaks nothing.
+    func cancel() {
+        guard let run = running else { return }
+        token += 1
+        running = nil
+        runningSince = nil
+        lastResult = Self.stopped
+        lastTaskID = run.taskID
+        if let interrupt { interrupt() } else { child.interrupt() }
+        onEnd?()
     }
 
     /// Answer the card, on the notch or in the Coding tab. An empty selection is Skip:
@@ -115,6 +168,11 @@ final class CrewRuns {
         }
     }
 
+    func seedForSnapshot(running run: Run) {
+        running = run
+        runningSince = Date()
+    }
+
     func seedForSnapshot(waiting: Run, question: String, lastResult: String) {
         pending = waiting
         card = Self.card(for: waiting, question: question, from: "Crew")
@@ -129,26 +187,38 @@ final class CrewRuns {
         card = nil
         running = run
         runningSince = Date()
+        lastStartedAt = runningSince
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("crew-task-\(UUID().uuidString).txt")
         let text = Self.taskText(run, answer: answer)
         do {
             try text.write(to: file, atomically: true, encoding: .utf8)
         } catch {
-            finish(run, Output(status: -1, stdout: "", stderr: "crew: cannot write the task file"))
+            finish(run, Output(status: -1, stdout: "", stderr: "crew: cannot write the task file"), token: token)
             return
         }
-        let arguments = Self.arguments(shim: shim.path, taskFile: file.path, taskID: run.taskID)
+        let arguments = Self.arguments(shim: shim.path, taskFile: file.path, taskID: run.taskID, depth: depth)
         let environment = Self.environment(home: home, claude: ConnectedTool.locate(.claudeCode, home: home))
         let launch = self.launch
+        let child = RunChild()
+        self.child = child
+        token += 1
+        let mine = token
         job = Task { [weak self] in
-            let output = await launch(arguments, run.project, environment)
+            let output = await launch(arguments, run.project, environment, child)
             try? FileManager.default.removeItem(at: file)
-            self?.finish(run, output)
+            self?.finish(run, output, token: mine)
         }
     }
 
-    private func finish(_ run: Run, _ output: Output) {
+    private func refusal() -> String? {
+        if running != nil { return Self.busy }
+        return FileManager.default.isExecutableFile(atPath: shim.path) ? nil : Self.notInstalled
+    }
+
+    private func finish(_ run: Run, _ output: Output, token: Int) {
+        guard token == self.token else { return }  // cancelled, or a newer run began
+        defer { onEnd?() }
         running = nil
         runningSince = nil
         let result = CrewResult(output: output.stdout)
@@ -168,6 +238,7 @@ final class CrewRuns {
         }
         let text = result.text.isEmpty ? Self.failureLine(output) : result.text
         lastResult = text
+        lastTaskID = result.taskID ?? run.taskID
         onResult?(run.task, text, from)
     }
 
@@ -182,8 +253,10 @@ final class CrewRuns {
         return text
     }
 
-    nonisolated static func arguments(shim: String, taskFile: String, taskID: String?) -> [String] {
-        var arguments = [shim, "run", "--quiet", "--file", taskFile]
+    nonisolated static func arguments(shim: String, taskFile: String, taskID: String?,
+                                      depth: CrewDepth = .standard) -> [String] {
+        var arguments = [shim, "run", "--quiet"] + (taskID == nil ? depth.flags : depth.continuedFlags)
+        arguments += ["--file", taskFile]
         if let taskID { arguments += ["--task-id", taskID, "--approved"] }
         return arguments
     }
@@ -272,7 +345,7 @@ final class CrewRuns {
     /// Run `crew run` to its end. Both pipes are read to the end before the wait, or
     /// a full pipe would block the child.
     nonisolated static func runProcess(_ arguments: [String], _ folder: String,
-                                       _ environment: [String: String]) async -> Output {
+                                       _ environment: [String: String], child: RunChild) async -> Output {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
@@ -287,19 +360,54 @@ final class CrewRuns {
                 do {
                     try process.run()
                 } catch {
+                    child.clear()
                     continuation.resume(returning: Output(
                         status: -1, stdout: "", stderr: "crew: \(error.localizedDescription)"))
                     return
                 }
+                child.set(process)
                 let errData = PipeReader(err.fileHandleForReading)
                 let outData = out.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
+                child.clear()
                 continuation.resume(returning: Output(
                     status: process.terminationStatus,
                     stdout: String(decoding: outData, as: UTF8.self),
                     stderr: String(decoding: errData.wait(), as: UTF8.self)))
             }
         }
+    }
+}
+
+/// The child of the run in flight, so `cancel()` on the main actor can reach it. A signal that
+/// comes before the child exists is kept and sent when it does.
+final class RunChild: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var interrupted = false
+
+    func set(_ process: Process) {
+        lock.lock()
+        self.process = process
+        let early = interrupted
+        lock.unlock()
+        if early { process.interrupt() }
+    }
+
+    func clear() {
+        lock.lock()
+        process = nil
+        interrupted = false
+        lock.unlock()
+    }
+
+    /// SIGINT to the shim, which `exec`s the runner: it stops its child and ends as `stopped`.
+    func interrupt() {
+        lock.lock()
+        interrupted = true
+        let process = self.process
+        lock.unlock()
+        if process?.isRunning == true { process?.interrupt() }
     }
 }
 

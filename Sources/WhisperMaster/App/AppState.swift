@@ -853,6 +853,10 @@ final class AppState {
         didSet { UserDefaults.standard.set(crewFacesEnabled, forKey: Self.crewFacesDefaultsKey) }
     }
 
+    /// The Crew console (the Coding tab's Crew page) is on screen. It is not saved. It keeps
+    /// the Crew reader running while "Show Crew faces" is off (`AppDelegate.reconcileCrewRail`).
+    var crewConsoleOpen = false
+
     /// Keep the lead face on screen after a run ends.
     var crewFacesAlwaysShow: Bool = false {
         didSet { UserDefaults.standard.set(crewFacesAlwaysShow, forKey: Self.crewFacesAlwaysShowDefaultsKey) }
@@ -962,6 +966,8 @@ final class AppState {
         crewFacesEnabled = UserDefaults.standard.object(forKey: Self.crewFacesDefaultsKey) as? Bool ?? false
         crewFacesAlwaysShow =
             UserDefaults.standard.object(forKey: Self.crewFacesAlwaysShowDefaultsKey) as? Bool ?? false
+        agents.crewConsole.handOffAllowed = crewHandOffAllowed
+        agents.crewConsole.onOpen = { [weak self] open in self?.crewConsoleOpen = open }
         // Opt-out: on unless the user has explicitly turned it off.
         holdToTalkEnabled = UserDefaults.standard.object(forKey: Self.holdToTalkDefaultsKey) as? Bool ?? true
         pauseMediaWhileListening =

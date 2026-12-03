@@ -23,7 +23,7 @@ struct CrewHandOffRow: View {
             AgentEndpointConsentSheet(
                 host: "the Crew",
                 intro: "When you hold fn + control, the assistant can start a Crew task with "
-                    + "crew run, in the Crew project the faces show. The Crew runs Claude Code, "
+                    + "crew run, in the Crew project you chose on the Coding page. The Crew runs Claude Code, "
                     + "which sends the task to Anthropic under your own account, and Anthropic's "
                     + "terms and retention apply. What the agents read in that project while they "
                     + "work goes there too.",
@@ -45,9 +45,8 @@ struct CrewHandOffRow: View {
     }
 
     private var subtitle: String {
-        guard state.crewFacesEnabled else { return "Turn on Show Crew faces first. The task goes to that crew." }
         guard let project = state.agents.crew.project else {
-            return "No Crew project yet. Run one crew task in a project once."
+            return "No Crew project yet. Choose the project folder first."
         }
         return state.crewHandOffAllowed
             ? "With fn + control, the assistant can start a task in \(AgentSession.repoName(fromPath: project)). "

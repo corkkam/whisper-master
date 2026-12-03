@@ -41,7 +41,7 @@ struct InsightsSettingsView: View {
         StatTile(value: "\(usage.recentWpm)",
                  label: "words per minute",
                  valueColor: Theme.accent2) {
-            GaugeArc(progress: min(1, Double(usage.recentWpm) / 200))
+            ArcGauge(progress: min(1, Double(usage.recentWpm) / 200))
                 .frame(width: 76, height: 34)
         }
         .frame(maxHeight: .infinity)
@@ -219,42 +219,6 @@ struct InsightsSettingsView: View {
         .frame(maxWidth: .infinity)
         .padding(44)
         .card()
-    }
-}
-
-// MARK: - Gauge arc
-
-/// A flat-bottomed half-circle gauge. The faint track is a full semicircle; the
-/// accent stroke fills the left→right sweep in proportion to `progress` (0…1).
-private struct GaugeArc: View {
-    let progress: Double
-
-    var body: some View {
-        ZStack {
-            ArcShape(progress: 1)
-                .stroke(Theme.surfaceSunken, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-            ArcShape(progress: max(0, min(1, progress)))
-                .stroke(Theme.accent2, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private struct ArcShape: Shape {
-        let progress: Double
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            // Center on the bottom edge so the arc bulges upward. In SwiftUI's
-            // y-down space, sweeping 180°→360° traces left → top → right.
-            let radius = min(rect.width / 2, rect.height) - 4
-            let center = CGPoint(x: rect.midX, y: rect.maxY - 2)
-            path.addArc(
-                center: center,
-                radius: max(1, radius),
-                startAngle: .degrees(180),
-                endAngle: .degrees(180 + 180 * progress),
-                clockwise: false)
-            return path
-        }
     }
 }
 

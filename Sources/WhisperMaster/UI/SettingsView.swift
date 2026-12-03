@@ -523,9 +523,10 @@ struct SettingsView: View {
     /// reminders squeezed beside it, so the notes page gets a wider measure. The
     /// window is 80% of the screen (`applyDefaultWindowFrame`), so the room exists.
     /// The lab joins notes at the wider measure for the same reason: it is a
-    /// table of models beside a rail of cases, not a reading column.
+    /// table of models beside a rail of cases, not a reading column. The Crew console
+    /// is a stage beside a task list, so it takes the wide measure too.
     private var contentMaxWidth: CGFloat {
-        selection == .notes || selection == .lab ? 1180 : 780
+        selection == .notes || selection == .lab || (selection == .coding && showsCrewPage) ? 1180 : 780
     }
 
     private func header(_ section: SettingsSection) -> some View {
@@ -604,7 +605,7 @@ struct SettingsView: View {
         case .coding:
             // Shed's page is drawn by `detail` without the scrolling column.
             if showsCrewPage {
-                CrewCodingView(state: state, openAgentSettings: { selection = .agents })
+                CrewConsoleView(state: state, console: state.agents.crewConsole)
             } else {
                 ShedCodingView(state: state)
             }

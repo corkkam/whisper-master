@@ -580,13 +580,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reconcileCrewRail() {
         let state = viewModel.state
         let crew = state.agents.crew
-        let want = FeatureFlags.crewAvailable && state.crewFacesEnabled && !appSurfacesHidden && onboardingWindow == nil
+        // The reader also runs while the console is on screen, so the page works with the
+        // faces off. A closed or minimised window keeps its page in memory, so its `onDisappear`
+        // may not fire: the window decides.
+        let consoleOpen = state.crewConsoleOpen && window?.isVisible == true
+        let want = FeatureFlags.crewAvailable && (state.crewFacesEnabled || consoleOpen)
+            && !appSurfacesHidden && onboardingWindow == nil
         if want != appliedCrewRunning {
             if want { crew.start() } else { crew.stop() }
             appliedCrewRunning = want
         }
         if crew.showLeadWhenIdle != state.crewFacesAlwaysShow { crew.showLeadWhenIdle = state.crewFacesAlwaysShow }
-        let items = want ? crew.items : []
+        // The rail shows faces only when the person asked for them.
+        let items = want && state.crewFacesEnabled ? crew.items : []
         guard items != appliedCrewItems else { return }
         if crewRail == nil && !items.isEmpty {
             // A click on a face shows the question that waits, else the last result.

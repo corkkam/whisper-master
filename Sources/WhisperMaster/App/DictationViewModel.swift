@@ -1960,9 +1960,9 @@ final class DictationViewModel {
             coding: .live(agents: state.agents, folderSetting: state.agentDefaultDirectory,
                           consented: FeatureFlags.agentEndpointAvailable && state.deskHandOffAllowed,
                           staysLocal: keptLocal,
-                          // The Crew project comes from the rail's feed, so the faces must be on.
-                          crewConsented: FeatureFlags.crewAvailable && state.crewFacesEnabled
-                            && state.crewHandOffAllowed))
+                          // The Crew project is the one the console saved (`pinnedProject`), else
+                          // the newest in the events, so the faces need not be on.
+                          crewConsented: FeatureFlags.crewAvailable && state.crewHandOffAllowed))
         // The orb shows the thinking figure while the loop runs — the paste is
         // suppressed, so without it the notch sits silent through a multi-second
         // tool call and reads as having dropped the command. `isPolishing` is what
