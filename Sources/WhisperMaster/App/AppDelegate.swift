@@ -476,6 +476,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let key = userID ?? ""
         guard updateCheckedFor != key else { return }
         updateCheckedFor = key
+        // No identity in the line: anything on this Mac can read the unified log.
+        Log.auth.notice("Session resolved: \(userID == nil ? "signed out" : "signed in", privacy: .public)")
+        // `Scripts/dev-install.sh` deletes the feed, and a check without one only
+        // logs Sparkle's configuration error.
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
         updaterController.updater.checkForUpdateInformation()
     }
 
