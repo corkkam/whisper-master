@@ -176,8 +176,8 @@ final class AppState {
     }
 
     /// Offer to take notes when a call app (Slack huddle, Teams, Zoom, a Meet tab)
-    /// takes the mic. On by default where the feature is built in: the offer is
-    /// the feature, and it asks before recording anything.
+    /// takes the mic. On by default, on every channel: the offer is the feature,
+    /// and it asks before recording anything.
     var meetingDetectionEnabled: Bool = true {
         didSet { UserDefaults.standard.set(meetingDetectionEnabled, forKey: Self.meetingDetectionDefaultsKey) }
     }

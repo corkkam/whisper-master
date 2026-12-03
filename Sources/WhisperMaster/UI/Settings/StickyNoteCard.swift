@@ -93,11 +93,15 @@ struct StickyNoteCard: View {
         }
     }
 
+    /// A meeting note is written in Markdown, so it shows without its marks: it opens
+    /// with "Summary", not "## Summary". Any other note shows as typed, because a line
+    /// that starts with "# " or holds "*" is the person's own text. It stays one `Text`,
+    /// so the five-line cap keeps the card short.
     @ViewBuilder
     private var bodyText: some View {
         let trimmed = note.body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            Text(trimmed)
+            (MeetingsSettingsView.isMeetingNote(note) ? Text(NoteMarkdown.attributed(trimmed)) : Text(trimmed))
                 .font(Typography.subheadline)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(5)

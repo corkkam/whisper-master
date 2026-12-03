@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import EventKit
 import Foundation
 import Observation
 
@@ -36,13 +38,25 @@ final class MeetingController {
 
     @ObservationIgnored private weak var state: AppState?
     @ObservationIgnored private var detector = CallDetector()
+    /// True after a `.started` that could not be offered, because a meeting was
+    /// running or detection was off. The detector still follows that call, so it
+    /// does not fire again during the meeting. `apply` resets the detector once the
+    /// meeting is over, and the call is offered if it is still on the mic.
+    @ObservationIgnored private var droppedStart = false
+    /// The last mic line and call line written to the log. A line is written only
+    /// when it changes, so the poll leaves no trace per tick.
+    @ObservationIgnored private var loggedMic: String?
+    @ObservationIgnored private var loggedWatch: String?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var polling = false
+    /// The account that was signed in when the running meeting started. A sign-out
+    /// can empty `notesStore` before the meeting ends, and the note still belongs here.
+    @ObservationIgnored private var sessionUserID: String?
     @ObservationIgnored private lazy var window = MeetingLiveWindow(controller: self)
-    /// What the Start buttons (the live window, the notch offer) call. The App
-    /// layer sets it to its gated start, the tray's path: sign-in, then setup's
-    /// capture gate, then `takeNotes()`. Until it is set it does nothing, so a
-    /// button cannot start a recording past the gate.
+    /// What every Start button calls: the live window, the notch offer, the
+    /// Meetings page and Today. The App layer sets it to its gated start, the
+    /// tray's path: sign-in, then setup's capture gate, then `takeNotes()`. Until
+    /// it is set it does nothing, so a button cannot start a recording past the gate.
     @ObservationIgnored var requestNotes: () -> Void = {}
 
     var isRecording: Bool { session != nil }
@@ -70,6 +84,26 @@ final class MeetingController {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        // Three inputs decide what a call can show: the setting, the Accessibility
+        // grant (browser tab titles) and Calendar access (the calendar fallback).
+        // A missing input explains a call that left no trace.
+        let enabled = state.meetingDetectionEnabled
+        let accessibility = AXIsProcessTrusted()
+        let calendar = Self.calendarAccessName()
+        Log.meetings.notice("detection started enabled=\(enabled) accessibility=\(accessibility) calendar=\(calendar, privacy: .public)")
+    }
+
+    /// The Calendar permission as a word, for the log only.
+    nonisolated private static func calendarAccessName() -> String {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        switch status {
+        case .notDetermined: return "notDetermined"
+        case .restricted: return "restricted"
+        case .denied: return "denied"
+        case .fullAccess: return "fullAccess"
+        case .writeOnly: return "writeOnly"
+        default: return "status \(status.rawValue)"
+        }
     }
 
     /// The quit gate for `applicationShouldTerminate`. A meeting in progress is
@@ -112,6 +146,19 @@ final class MeetingController {
         }
     }
 
+    /// Sign-out: stop watching for calls and drop the offer. A running meeting is
+    /// left alone, as `stop()` would cancel it. The person ends it from the tray,
+    /// Today or the live window. `start(state:)` begins the poll again on sign-in.
+    // shortcut: with the poll stopped, a call ending no longer stops a meeting that
+    // was left running through a sign-out. Upgrade if people sign out mid-meeting.
+    func stopDetection() {
+        timer?.invalidate()
+        timer = nil
+        forgetCall()
+        dismissPrompt()
+        Log.meetings.notice("detection stopped")
+    }
+
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -148,8 +195,12 @@ final class MeetingController {
         if prompt != nil, !showsPrompt, session == nil { dismissPrompt() }
         guard let state, !polling else { return }
         // Off: still watch an active recording so it can stop by itself, but
-        // offer nothing new.
-        guard state.meetingDetectionEnabled || session != nil else { return }
+        // offer nothing new. A call followed from before is forgotten, so turning
+        // detection on again offers a call that is still on the mic.
+        guard state.meetingDetectionEnabled || session != nil else {
+            forgetCall()
+            return
+        }
         polling = true
         let calendarTitle = Self.calendarMeetingTitle(in: state.now.events, at: Date())
         Task.detached(priority: .utility) { [weak self] in
@@ -165,10 +216,13 @@ final class MeetingController {
             guard let family = MeetingAppCatalog.family(of: id), titles[family] == nil else { continue }
             titles[family] = BrowserMeetingProbe.windowTitles(family: family)
         }
-        // A second process-list read, paid only when an app that records voice
-        // messages is on the mic and the detector needs to tell the two apart.
+        // A second process-list read, paid only when it can change the answer: an
+        // app that records voice messages is on the mic (a call plays the other
+        // side, a message does not), or a browser is on the mic (a tab title may
+        // not name the call, but sound from the browser does).
         let needsOutput = ids.contains {
-            MeetingAppCatalog.family(of: $0).map(MeetingAppCatalog.voiceMessageApps.contains) ?? false
+            MeetingAppCatalog.isBrowser($0)
+                || (MeetingAppCatalog.family(of: $0).map(MeetingAppCatalog.voiceMessageApps.contains) ?? false)
         }
         return CallEvidence(
             micBundleIDs: ids, browserTitles: titles, calendarTitle: calendarTitle,
@@ -177,15 +231,37 @@ final class MeetingController {
 
     private func apply(_ evidence: CallEvidence) {
         polling = false
-        guard let state else { return }
+        // A sign-out can stop detection while the evidence is being read.
+        guard let state, timer != nil else { return }
+        let busy = session != nil
+        // A call that began during a meeting was dropped. The meeting is over, so
+        // follow the call again: the next `.started` offers it if it is still on
+        // the mic.
+        if droppedStart, !busy {
+            detector.reset()
+            droppedStart = false
+        }
         let ignored = Set(state.meetingIgnoredApps)
-        switch detector.update(evidence, ignoring: ignored, now: Date()) {
+        let wasActive = detector.active
+        let event = detector.update(evidence, ignoring: ignored, now: Date())
+        logChanges(evidence)
+        switch event {
         case .started(let call):
-            guard session == nil, state.meetingDetectionEnabled else { return }
+            // Logged before the guard: a call that is dropped must leave a trace.
+            // No call is merged into a meeting that was started by hand.
+            let enabled = state.meetingDetectionEnabled
+            Log.meetings.notice("call event started name=\(call.name, privacy: .public) family=\(call.bundleFamily, privacy: .public) session=\(busy) enabled=\(enabled)")
+            guard !busy, enabled else {
+                droppedStart = true
+                return
+            }
             Log.meetings.notice("call detected: \(call.name, privacy: .public)")
             prompt = call
             promptAt = Date()
         case .ended:
+            let enabled = state.meetingDetectionEnabled
+            Log.meetings.notice("call event ended name=\(wasActive?.name ?? "unknown", privacy: .public) family=\(wasActive?.bundleFamily ?? "unknown", privacy: .public) session=\(busy) enabled=\(enabled)")
+            droppedStart = false
             prompt = nil
             promptAt = nil
             // Only a meeting that started from detection ends from detection. One
@@ -196,6 +272,35 @@ final class MeetingController {
         case nil:
             break
         }
+    }
+
+    /// Writes the mic holders and the call state, each only when it differs from
+    /// the last line. Window titles are never written: they can hold private text.
+    private func logChanges(_ evidence: CallEvidence) {
+        let mic = Set(evidence.micBundleIDs.map { $0.isEmpty ? "(no bundle)" : $0 })
+            .sorted().joined(separator: ", ")
+        if mic != loggedMic {
+            loggedMic = mic
+            let shown = mic.isEmpty ? "none" : mic
+            Log.meetings.notice("mic holders: \(shown, privacy: .public)")
+        }
+        let active = detector.active?.name ?? "none"
+        let candidate = detector.candidate?.name ?? "none"
+        let skipped = detector.notes.joined(separator: "; ")
+        let watch = "active=\(active) candidate=\(candidate) skipped=[\(skipped)]"
+        if watch != loggedWatch {
+            loggedWatch = watch
+            Log.meetings.notice("call watch \(watch, privacy: .public)")
+        }
+    }
+
+    /// Stop following any call, and write the next log lines even if they match the
+    /// last ones.
+    private func forgetCall() {
+        detector.reset()
+        droppedStart = false
+        loggedMic = nil
+        loggedWatch = nil
     }
 
     /// The calendar event happening now, latest-started first — a standup inside
@@ -234,6 +339,7 @@ final class MeetingController {
         lastError = nil
         let session = MeetingSession(call: call)
         self.session = session
+        sessionUserID = state.notesStore.currentUserID
         window.show()
         Task {
             do {
@@ -259,6 +365,7 @@ final class MeetingController {
         self.session = nil
         notesInFlight += 1
         let store = state.notesStore
+        let ownerID = sessionUserID
         let noteID = UUID()
         let title = Self.noteTitle(for: session.call, startedAt: session.startedAt)
         return Task {
@@ -270,26 +377,50 @@ final class MeetingController {
                 return
             }
             // File the note first, so a crash during the notes pass loses nothing.
+            // A transcript below the word minimum gets its final body at once: a
+            // small model invents notes to fill the sections, so the model does not run.
             let hasModel = CleanupModel.General.isInstalled
+            let tooShort = !transcript.isEmpty && !MeetingNotesGenerator.hasEnoughSpeech(transcript)
             var note = Note(
                 id: noteID, title: title,
-                body: Self.placeholderBody(hasModel: hasModel, transcriptEmpty: transcript.isEmpty, ownNotes: ownNotes),
+                body: tooShort
+                    ? MeetingNotesGenerator.shortTranscriptBody(ownNotes: ownNotes, hasAudio: audio != nil)
+                    : Self.placeholderBody(hasModel: hasModel, transcriptEmpty: transcript.isEmpty, ownNotes: ownNotes),
                 transcript: transcript.isEmpty ? nil : transcript,
                 audio: audio)
-            store.upsertNote(note)
+            Self.notesStore(for: ownerID, live: store).upsertNote(note)
 
-            if hasModel, !transcript.isEmpty {
+            if hasModel, !transcript.isEmpty, !tooShort {
                 await MlxCleanupService.prepareGeneralIfInstalled()
-                if let body = await MeetingNotesGenerator.live.finalNotes(
-                    transcript: transcript, ownNotes: ownNotes) {
-                    note.body = body
-                    note.updatedAt = Date()
-                    store.upsertNote(note)
+                // Every outcome replaces "Writing notes...", which must not stay forever.
+                // The warning goes on all three: it is most of the reason for an empty result.
+                let warning = MeetingNotesGenerator.lowConfidenceWarning(meanConfidence: session.meanConfidence)
+                switch await MeetingNotesGenerator.live.finalNotes(transcript: transcript, ownNotes: ownNotes) {
+                case .notes(let notes):
+                    note.body = MeetingNotesGenerator.finalBody(notes: notes, warning: warning)
+                case .nothingClear:
+                    note.body = MeetingNotesGenerator.nothingClearBody(
+                        ownNotes: ownNotes, warning: warning, hasAudio: audio != nil)
+                case .failed:
+                    note.body = MeetingNotesGenerator.notesFailedBody(
+                        ownNotes: ownNotes, warning: warning, hasAudio: audio != nil)
                 }
+                note.updatedAt = Date()
+                Self.notesStore(for: ownerID, live: store).upsertNote(note)
             }
             readyNoteTitle = title
             readyAt = Date()
         }
+    }
+
+    /// Where a finished meeting's note goes. Normally the live store. After a
+    /// sign-out that store holds no account, and a note filed there would never
+    /// load again, so write to the owner's own file. `activate(userID:)` loads it
+    /// at the next sign-in. Chosen at each write, so a sign-in between the
+    /// placeholder and the written notes moves the second write to the live store.
+    static func notesStore(for ownerID: String?, live: NotesStore) -> NotesStore {
+        guard let ownerID, live.currentUserID != ownerID else { return live }
+        return NotesStore(fileURL: NotesStore.fileURL(forUserID: ownerID))
     }
 
     func showLiveWindow() {

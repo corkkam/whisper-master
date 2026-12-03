@@ -95,7 +95,8 @@ extension FluidAudioStreamingTranscriber: LocalStreamingTranscriber {
                     partialText: volatile,
                     confirmedText: confirmed,
                     latestText: update.text,
-                    isConfirmed: update.isConfirmed
+                    isConfirmed: update.isConfirmed,
+                    confidence: update.confidence
                 )
                 updateHandler(snapshot)
             }

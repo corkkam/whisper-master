@@ -33,7 +33,8 @@ never audio, can leave the Mac
 model's arguments for each call the user approves on the card. Audio is
 captured to memory, transcribed, and discarded — it is never written to a socket
 and never written to disk on the normal dictation path. **Meeting notes are the
-one deliberate exception** (`Meetings/`, dev builds only): after the user taps
+one deliberate exception** (`Meetings/`, on every channel since 2026-12-03, and not
+yet tried on a real call): after the user taps
 "Take notes", both sides of the call are written to disk and kept as the note's
 recording. The audio and the transcript stay on this Mac. The written notes (title
 and summary) sync like any other note unless the user turns sync off. **That property is the
