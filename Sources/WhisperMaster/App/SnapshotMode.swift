@@ -1454,6 +1454,22 @@ enum SnapshotMode {
                 .background(WarmBackground()),
                 to: dir.appendingPathComponent("panel-crew-\(name).png"))
         }
+        // A stable or beta build with no Shed: the set-up page, never Shed's dead end.
+        render(
+            VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 7) {
+                    KickerLabel(SettingsSection.coding.kicker)
+                    Text(SettingsSection.coding.title).font(Typography.largeTitle)
+                        .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
+                    Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
+                }
+                CodingSetupView(state: AppState(), openAgentSettings: {})
+            }
+            .frame(width: 700, alignment: .leading)
+            .padding(.horizontal, 44)
+            .padding(.vertical, 40)
+            .background(WarmBackground()),
+            to: dir.appendingPathComponent("panel-coding-setup.png"))
     }
 
     private enum CrewShot {
