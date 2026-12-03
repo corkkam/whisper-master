@@ -7,6 +7,9 @@ struct StreamingTranscriptUpdate: Sendable {
     let confirmedText: String
     let latestText: String
     let isConfirmed: Bool
+    /// The engine's score for the window behind `latestText`, 0 to 1. Dictation
+    /// ignores it. Meetings read it to warn about a poor transcript.
+    let confidence: Float
 }
 
 protocol LocalStreamingTranscriber: Sendable {

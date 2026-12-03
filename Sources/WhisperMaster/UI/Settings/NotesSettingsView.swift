@@ -854,11 +854,15 @@ private struct ReminderEditor: View {
 
 private struct NoteEditor: View {
     @State private var draft: Note
+    /// What was said, read-only. Fixed when the sheet opens, so editing the body never
+    /// makes it appear or vanish. Same rule as the card: nil when the body repeats it.
+    private let heard: String?
     let onSave: (Note) -> Void
     let onCancel: () -> Void
 
     init(note: Note, onSave: @escaping (Note) -> Void, onCancel: @escaping () -> Void) {
         _draft = State(initialValue: note)
+        heard = note.distinctTranscript
         self.onSave = onSave
         self.onCancel = onCancel
     }
@@ -876,6 +880,8 @@ private struct NoteEditor: View {
                 .padding(6)
                 .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
 
+            if let heard { heardSection(heard) }
+
             HStack {
                 Spacer()
                 SecondaryButton(title: "Cancel", action: onCancel)
@@ -885,7 +891,29 @@ private struct NoteEditor: View {
             }
         }
         .padding(Theme.Space.xl)
-        .frame(width: 460, height: 380)
+        .frame(width: 460, height: heard == nil ? 380 : 560)
         .background(WarmBackground())
+    }
+
+    /// The whole transcript, as it was stored: line breaks kept, nothing cut. A meeting
+    /// note's transcript runs for pages, so it scrolls in a fixed box. The fixed height
+    /// also keeps `ImageRenderer` from collapsing the scroll view. Not editable: the
+    /// words are the record of what the microphone heard.
+    private func heardSection(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionLabel("What I heard")
+            ScrollView {
+                // shortcut: one Text lays out the whole transcript at once, so a very long
+                // meeting may lag on open. Move to a lazy list if a real one does.
+                Text(text)
+                    .font(Typography.sans(12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .frame(height: 130)
+            .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
+        }
     }
 }

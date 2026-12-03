@@ -1339,6 +1339,17 @@ enum SnapshotMode {
             .frame(width: 720, height: 480)
         render(view, to: dir.appendingPathComponent("meeting-live.png"))
         session.discardForTermination()  // removes the temp folder its recorder made
+
+        // The first seconds of a call: nothing said yet, the call tap not yet heard.
+        let quiet = MeetingSession(
+            call: DetectedCall(name: "Slack huddle", bundleFamily: "com.tinyspeck.slackmacgap",
+                               calendarTitle: nil),
+            now: Date().addingTimeInterval(-20))
+        let quietController = MeetingController()
+        quietController.seedSessionForSnapshot(quiet)
+        render(MeetingLiveView(controller: quietController).frame(width: 720, height: 480),
+               to: dir.appendingPathComponent("meeting-live-waiting.png"))
+        quiet.discardForTermination()
     }
 
     /// The endpoint section before and after consent, and the consent sheet. Drawn from
@@ -1981,7 +1992,8 @@ enum SnapshotMode {
         // The `.m4a` name is what `MeetingsSettingsView.isMeetingNote` reads.
         store.upsertNote(Note(
             title: "Design review",
-            body: "- Beta at 212 active installs, up from 180\n- Pricing page launch moves to Friday",
+            // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.
+            body: "## Summary\n- Beta at 212 active installs\n- Pricing moves to Friday\n## Action items\n- [ ] Priya sends the copy",
             transcript: "Me 0:31 Sounds good. Beta first.",
             audio: NoteAudio(fileName: "mock-meeting.m4a", durationMs: 1_860_000),
             colorIndex: 1))

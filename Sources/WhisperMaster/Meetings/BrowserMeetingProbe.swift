@@ -5,18 +5,26 @@ import ApplicationServices
 /// as "Google Meet" rather than a voice search.
 ///
 /// Uses the Accessibility grant the app already holds for pasting; without it
-/// this returns nothing and only native call apps are detected. A browser exposes
-/// the **front tab** of each window as its title, so a Meet tab behind another
-/// tab is missed — the calendar fallback in `CallDetector` covers most of that.
+/// this returns nothing. A browser exposes the **front tab** of each window as its
+/// title, so a Meet tab behind another tab is missed. `CallDetector` then falls
+/// back to a calendar meeting, or to sound playing from the browser.
 /// Read-only, and only called for browsers already on the mic, never on a timer
 /// of its own.
 enum BrowserMeetingProbe {
+    /// The app that owns the windows of a browser family. Safari plays its sound
+    /// from `com.apple.WebKit.GPU`, so its family is `com.apple.WebKit`. That
+    /// process has no windows. Safari itself does.
+    static func windowOwner(ofFamily family: String) -> String {
+        family == "com.apple.WebKit" ? "com.apple.Safari" : family
+    }
+
     /// Window titles for every running app in `family` (a bundle prefix).
     static func windowTitles(family: String) -> [String] {
         guard AXIsProcessTrusted() else { return [] }
+        let owner = windowOwner(ofFamily: family)
         let apps = NSWorkspace.shared.runningApplications.filter {
             guard let id = $0.bundleIdentifier else { return false }
-            return id == family || id.hasPrefix(family + ".") && !id.contains("helper")
+            return id == owner || id.hasPrefix(owner + ".") && !id.contains("helper")
         }
         return apps.flatMap { titles(pid: $0.processIdentifier) }
     }
