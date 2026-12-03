@@ -28,10 +28,14 @@ HANDLERS = {
     "memory": ("control", "run_memory"),
     "check-public": ("control", "run_check_public"),
     "autonomy": ("control", "run_autonomy"),
+    "config": ("control", "run_config"),
     "hook event": ("hooks", "run_hook_event"),
     "hook guard": ("guard", "run_hook_guard"),
     "hook session-start": ("hooks", "run_hook_session_start"),
 }
+
+
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 
 def _pos_float(text):
@@ -83,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--paths", help="Comma list of path patterns (default: <dir>/).")
     c.add_argument("--name", help="Display name (default: the ID title-cased).")
     c.add_argument("--model")
-    c.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    c.add_argument("--effort", choices=EFFORTS)
     c.add_argument("--consult-on", help="Comma list of gate tags.")
     c.add_argument("--dry-run", action="store_true")
 
@@ -117,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--approved", action="store_true")
     c.add_argument("--auto", action="store_true", help="Autonomous run.")
     c.add_argument("--max-usd", type=_pos_float, help="Lower the cap only.")
+    c.add_argument("--model", choices=["opus", "sonnet", "haiku"], help="Model of this run only.")
+    c.add_argument("--effort", choices=EFFORTS, help="Effort of this run only.")
     c.add_argument("--quiet", action="store_true")
     c.add_argument("--dry-run", action="store_true")
     c.add_argument("--json", action="store_true")
@@ -157,6 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
     c = cmd("autonomy", "Set the autonomy level (a person only).")
     c.add_argument("level", metavar="LEVEL", choices=["L0", "L1", "L2", "L3", "L4", "L5"])
     c.add_argument("--days", type=int, help="Days until expiry (required for L5, at most 7).")
+
+    c = cmd("config", "Read or set a crew setting (set is for a person).")
+    c.add_argument("action", metavar="ACTION", choices=["get", "set"])
+    c.add_argument("key", metavar="KEY", nargs="?", help="task_cap_usd")
+    c.add_argument("value", metavar="VALUE", nargs="?")
+    c.add_argument("--json", action="store_true")
 
     c = cmd("emit", "Write one huddle event.")
     c.add_argument("event", metavar="EVENT", help="huddle.start, huddle.round or huddle.end.")

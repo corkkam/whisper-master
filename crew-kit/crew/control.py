@@ -1,4 +1,4 @@
-"""Crew control commands: stop, resume, emit, status, memory, check-public, autonomy."""
+"""Crew control commands: stop, resume, emit, status, memory, check-public, autonomy, config."""
 from __future__ import annotations
 
 import json
@@ -23,8 +23,18 @@ def _project(need: bool = True):
     return project
 
 
+# Set in a run and in a Claude Code session. A pty wrapper gives an agent a TTY, so the TTY alone proves nothing.
+# shortcut: `env -u` strips these, so this raises the bar and does not close it; a nonce that only the
+# owner's terminal holds would close it, if agents start to do that.
+AGENT_ENV = ("CREW_AGENT", "CREW_RUN_ID", "CREW_TASK_ID", "CLAUDECODE")
+
+
 def _person(cmd: str) -> bool:
     """Only a person at a terminal may run this command. The Bash tool of an agent has no TTY."""
+    for name in AGENT_ENV:
+        if os.environ.get(name):
+            _err("crew: %s needs a person, and %s says an agent session runs this" % (cmd, name))
+            return False
     try:
         if sys.stdin.isatty():
             return True
@@ -254,6 +264,9 @@ def run_autonomy(args) -> int:
     project = _project()
     if project is None:
         return 8
+    if config.run_in_flight(project):  # a crew.json change during a run is a breach (runner.py hashes it)
+        _err("crew: a run is in flight; change the level after it ends")
+        return 10
     path = os.path.join(project, ".crew", "crew.json")
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -267,11 +280,84 @@ def run_autonomy(args) -> int:
     auto["level"] = level
     auto["set_at"] = now.isoformat(timespec="milliseconds")
     auto["expires_at"] = (now + timedelta(days=days)).isoformat(timespec="milliseconds") if days else None
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(raw, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    config.write_private(path, json.dumps(raw, indent=2) + "\n")
     config.append_ledger(project, budget.event_row("autonomy", "manual", level_from=old, level_to=level))
     print("crew: autonomy %s -> %s%s" % (old, level, ", expires " + auto["expires_at"] if days else ""))
+    return 0
+
+
+# ---------------------------------------------------------------- config
+
+TASK_CAP_MAX = 25.0
+
+
+def _task_cap(cfg: dict):
+    """(value, min, max) of task_cap_usd. The cap that binds a run is the smaller of two keys (budget.py)."""
+    lead = config.agent(cfg, cfg["lead"])
+    reserves = (cfg.get("budget") or {}).get("call_reserve_usd") or {}
+    reserve = budget._num(reserves.get(budget.agent_model(lead), reserves.get("default")), 0.3)
+    return (min(budget._bnum(cfg, "per_task_usd", 3.0), budget.agent_cap(lead)), round(reserve + 0.05, 2),
+            min(budget._bnum(cfg, "per_day_usd", 10.0), TASK_CAP_MAX))
+
+
+def run_config(args) -> int:
+    """`crew config get|set`. `set` is for a person at a terminal and never runs while a run is in flight."""
+    action, key, value = args.action, getattr(args, "key", None), getattr(args, "value", None)
+    as_json = bool(getattr(args, "json", False))
+
+    def fail(code, msg, say=True):
+        if say:
+            _err("crew: " + msg)
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}))
+        return code
+
+    if action == "set" and not _person("crew config set"):
+        return fail(2, "crew config set needs a person at a terminal", say=False)
+    if key not in (None, "task_cap_usd") or (action == "set" and key is None):
+        return fail(2, "the only key is task_cap_usd")
+    project = _project(need=False)
+    if project is None:
+        return fail(8, "not inside a crew project (no .crew/crew.json above the current folder)")
+    cfg, errors = config.load(project)
+    if errors:
+        return fail(7, "crew.json has errors: " + "; ".join(errors))
+    old, low, high = _task_cap(cfg)
+    if action == "get":
+        flight = config.run_in_flight(project)
+        if as_json:
+            print(json.dumps({"v": 1, "task_cap_usd": {"value": old, "min": low, "max": high}, "in_flight": flight}))
+        else:
+            print("task_cap_usd %.2f (%.2f to %.2f), run in flight: %s" % (old, low, high, "yes" if flight else "no"))
+        return 0
+    try:
+        new = round(float(value), 2)
+    except (TypeError, ValueError):
+        return fail(2, "task_cap_usd must be a number")
+    if not low <= new <= high:  # also rejects nan
+        return fail(2, "task_cap_usd must be from %.2f to %.2f" % (low, high))
+    if config.run_in_flight(project):
+        return fail(10, "a run is in flight; change the cap after it ends")
+    path = os.path.join(project, ".crew", "crew.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return fail(7, "cannot read crew.json: %s" % exc)
+    # Two keys in one write: a task cap above the lead's own cap would have no effect (budget.preflight).
+    raw.setdefault("budget", {})["per_task_usd"] = new
+    for a in raw["agents"]:
+        if a.get("id") == cfg["lead"]:
+            a["max_budget_usd"] = new
+    from crew import doctor
+    ctx = doctor.Ctx(project, raw, config._merge(config.DEFAULTS, raw))
+    bad = [t for level, _, t in doctor.d01(raw, []) + doctor.d19(ctx) if level == "error"]
+    if bad:
+        return fail(7, "crew.json would fail doctor: " + "; ".join(bad))
+    config.write_private(path, json.dumps(raw, indent=2) + "\n")
+    config.append_ledger(project, budget.event_row("config", "task_cap_usd"))  # the row holds no value
+    if as_json:
+        print(json.dumps({"ok": True, "key": "task_cap_usd", "old": old, "new": new}))
+    else:
+        print("crew: task_cap_usd %.2f -> %.2f" % (old, new))
     return 0

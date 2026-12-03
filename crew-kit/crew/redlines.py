@@ -80,11 +80,15 @@ PATTERNS = [
     # Nested runs and scheduling. "autonomy" is added by build-notes (only a person raises the level).
     CMD + r"(?:[^\s=]*/)?(claude|codex)\b",
     r"@anthropic-ai/claude-code\b",
-    CMD + CREW + r"(run|loop|resume|init|install|add-component|add-persona|autonomy|statusline)\b",
+    CMD + CREW + r"(run|loop|resume|init|install|add-component|add-persona|autonomy|statusline|config)\b",
     # a probe starts a nested claude -p call
     CMD + CREW + r"budget\b" + _SEG + r"--probe\b",
     r"--approved\b",
     CMD + r"(nohup|setsid|launchctl|crontab|at|batch|disown|screen|tmux)\b",
+    # script runs a command under a pty, so it gives `crew autonomy` and `crew config set` the TTY they need.
+    # This catches the plain spelling only: eval, a quoted name or a python pty get past a regex. The kit's
+    # own check (control._person) also refuses a caller whose environment says it is an agent.
+    CMD + r"(?:[^\s=]*/)?script\s",
     r"(?<![&>|])&\s*$",
     # Crew control. "crew stop --clear" is added by build-notes.
     r"\.crew/STOP",

@@ -15,13 +15,16 @@ import time
 from datetime import datetime, timedelta
 from typing import Mapping, Optional
 
-from crew import budget, config, events
+from crew import budget, config, events, route
 
 STOP_POLL_S = 2.0      # tests lower these two through the module attributes
 STOP_GRACE_S = 10.0
 DISALLOWED = "CronCreate CronDelete RemoteTrigger SendMessage SendUserFile Monitor"
 MAX_HASH_BYTES = 5 * 1024 * 1024
 SKIP_DIRS = {".build", "node_modules"}
+# The Open pull request button follows this link, and the agent wrote it. shortcut: github.com only; a GitHub
+# Enterprise host needs its own pattern here and in CrewRunRecord.
+PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+")
 RESULT_WORDS = ("changed", "no_change", "blocked", "needs_approval")
 # The run row exit_code is the exit code of crew itself, not the return code of the child.
 OUTCOME_EXIT = {"ok": 0, "error": 1, "crash": 1, "budget": 9, "stopped": 130, "window": 6}
@@ -327,19 +330,86 @@ def _handle_line(child: _Child, line: str, *, cfg, account, auto, window_pct, qu
     _progress(obj, cfg, quiet)
 
 
-def parse_crew_result(text: str) -> str:
-    """The word of the last line that starts with {"crew_result". Missing means no_change."""
-    word = "no_change"
+def _result_obj(text: str) -> dict:
+    """The last line that starts with {"crew_result" and holds a known word, as a dict. Else {}."""
+    found = {}
     for line in (text or "").splitlines():
         line = line.strip()
         if line.startswith('{"crew_result"'):
             try:
-                w = json.loads(line).get("crew_result")
+                obj = json.loads(line)
             except ValueError:
                 continue
-            if w in RESULT_WORDS:
-                word = w
-    return word
+            if obj.get("crew_result") in RESULT_WORDS:
+                found = obj
+    return found
+
+
+def parse_crew_result(text: str) -> str:
+    """The word of the last line that starts with {"crew_result". Missing means no_change."""
+    return _result_obj(text).get("crew_result", "no_change")
+
+
+# ---------------------------------------------------------------- run record file (.crew/tasks/<id>/run-<id>.json)
+
+RECORD_TASK_CHARS = 4096
+RECORD_RESULT_CHARS = 8192
+RECORD_FILES = 30
+GIT_TIMEOUT_S = 5
+
+
+def _git(project: str, *args):
+    """stdout of one git call. None outside a repo, on an error or after the timeout."""
+    try:
+        r = subprocess.run(["git"] + list(args), cwd=project, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _git_head(project: str):
+    return (_git(project, "rev-parse", "HEAD") or "").strip() or None
+
+
+def _git_changes(project: str, head):
+    """(files, untracked) of the work tree against head. (None, None) outside a repo or without a commit."""
+    # shortcut: the list stops at 30 files and has no rename pairing; raise it if the console needs more.
+    numstat = _git(project, "diff", "--numstat", "--no-renames", "--relative", head) if head else None
+    others = _git(project, "ls-files", "--others", "--exclude-standard") if head else None
+    if numstat is None or others is None:
+        return None, None
+    files = []
+    for line in numstat.splitlines()[:RECORD_FILES]:
+        a, _, rest = line.partition("\t")
+        r, _, path = rest.partition("\t")
+        if path:
+            files.append({"path": path, "added": int(a) if a.isdigit() else 0,  # a binary file shows "-"
+                          "removed": int(r) if r.isdigit() else 0})
+    return files, len(others.splitlines())
+
+
+def _write_record(project, run_id, task_id, task, text, row, head_before) -> None:
+    """Write the run record: the facts the ledger does not hold (task text, answer, branch, PR, files).
+
+    The file is mode 0600 and in a folder that .crew/.gitignore lists. Nothing is written for a bad task id.
+    """
+    if not route.TASK_ID_RE.fullmatch(str(task_id)):
+        return
+    found = _result_obj(text)
+    branch, pr = found.get("branch"), found.get("pr")
+    files, untracked = _git_changes(project, head_before)
+    rec = {"v": 1, "run_id": run_id, "task_id": task_id, "ts": config.utc_ts(), "agent": row["agent"],
+           "model": row["model"], "effort": row["effort"], "task": task[:RECORD_TASK_CHARS],
+           "result": text[:RECORD_RESULT_CHARS],
+           "truncated": len(task) > RECORD_TASK_CHARS or len(text) > RECORD_RESULT_CHARS,
+           "crew_result": row["crew_result"], "outcome": row["outcome"],
+           "branch": branch[:200] if isinstance(branch, str) and branch else None,
+           "pr": pr if isinstance(pr, str) and len(pr) <= 200 and PR_URL.fullmatch(pr) else None,
+           "files": files, "untracked": untracked}
+    folder = os.path.join(project, ".crew", "tasks", task_id)
+    os.makedirs(folder, exist_ok=True)
+    config.write_private(os.path.join(folder, "run-%s.json" % run_id), json.dumps(rec), 0o600)
 
 
 class Result:
@@ -380,6 +450,7 @@ def execute(project: str, cfg: dict, *, task: str, agent_id: str, task_id: str, 
 
     before = watched_hashes(project, cfg)
     ledger_mark = _ledger_mark(project)
+    head_before = _git_head(project)
     win_before = budget.win_summary(budget.read_snapshot(account))
     env = child_env(os.environ, {"CREW_AGENT": agent_id, "CREW_RUN_ID": run_id, "CREW_TASK_ID": task_id,
                                  "CREW_PROJECT": project, "CREW_AUTONOMOUS": "1" if auto else "0"})
@@ -398,7 +469,7 @@ def execute(project: str, cfg: dict, *, task: str, agent_id: str, task_id: str, 
                    quiet=quiet)
     with _sigint_ignored():  # a Ctrl-C must not stop the run row from being written
         return _finish(project, cfg, agent, run_id, task_id, loop_id, purpose, auto, pf, session_id, account,
-                       child, started, before, win_before, quiet, ledger_mark)
+                       child, started, before, win_before, quiet, ledger_mark, task, head_before)
 
 
 @contextlib.contextmanager
@@ -458,7 +529,7 @@ def _supervise(project, child: _Child, prompt: str, *, cfg, account, auto, windo
 
 
 def _finish(project, cfg, agent, run_id, task_id, loop_id, purpose, auto, pf, session_id, account, child,
-            started, before, win_before, quiet, ledger_mark=None) -> Result:
+            started, before, win_before, quiet, ledger_mark=None, task="", head_before=None) -> Result:
     agent_id = agent["id"]
     result = child.result if child else None
     # outcome
@@ -495,6 +566,10 @@ def _finish(project, cfg, agent, run_id, task_id, loop_id, purpose, auto, pf, se
         hash_changes=hash_changes,
         crew_result=crew_result, outcome=outcome, exit_code=exit_code)
     config.append_ledger(project, row)
+    try:
+        _write_record(project, run_id, task_id, task, text, row, head_before)
+    except Exception as exc:  # shortcut: broad catch on purpose, the record is best effort (the ledger row has the facts)
+        _err("crew: the run record was not written: %s" % exc)
     note = crew_result.replace("_", " ") if outcome == "ok" else outcome
     events.write_event(project, "run.end", agent_id, session=session_id, note=note)
 
@@ -578,6 +653,10 @@ def run_run(args) -> int:
     if agent.get("engine", "claude") != "claude":
         _err("crew: only the claude engine is supported")
         return 2
+    # config.load gave a fresh dict, so this changes this run only. A person chose it: no rank check here.
+    for key in ("model", "effort"):
+        if getattr(args, key, None):
+            agent[key] = getattr(args, key)
     res = execute(project, cfg, task=task, agent_id=agent_id,
                   task_id=getattr(args, "task_id", None) or budget.new_id("t"),
                   approved=bool(getattr(args, "approved", False)), auto=bool(getattr(args, "auto", False)),

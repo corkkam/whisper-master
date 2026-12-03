@@ -229,7 +229,9 @@ def case_base():
             p = mock.patch.dict(os.environ, env)
             p.start()
             self.addCleanup(p.stop)
-            for name in ("CLAUDE_CONFIG_DIR", "FAKE_CLAUDE_SCENARIO", "FAKE_CLAUDE_CRESULT", "FAKE_CLAUDE_COST",
+            # a run or a Claude Code session sets the first four: crew autonomy refuses a caller that has them
+            for name in ("CLAUDECODE", "CREW_AGENT", "CREW_RUN_ID", "CREW_TASK_ID",
+                         "CLAUDE_CONFIG_DIR", "FAKE_CLAUDE_SCENARIO", "FAKE_CLAUDE_CRESULT", "FAKE_CLAUDE_COST",
                          "FAKE_CLAUDE_UTIL5", "FAKE_CLAUDE_UTIL7", "FAKE_CLAUDE_TOUCH", "FAKE_CLAUDE_WAIT"):
                 os.environ.pop(name, None)
             for target, value in (("crew.budget.load_doctor", lambda: FakeDoctor),

@@ -296,6 +296,10 @@ class BashTests(GuardCase):
         self.assertEqual(self.bash("crew autonomy L5 --days 7"), "denied: red line")
         self.assertEqual(self.bash("crew resume"), "denied: red line")
         self.assertEqual(self.bash("crew stop --clear"), "denied: red line")
+        self.assertEqual(self.bash("crew config set task_cap_usd 9"), "denied: red line")
+        self.assertEqual(self.bash("crew config get --json"), "denied: red line")
+        self.assertEqual(self.bash("script -q /dev/null crew autonomy L3"), "denied: red line")
+        self.assertEqual(self.bash("/usr/bin/script -q /dev/null crew config set task_cap_usd 9"), "denied: red line")
 
     def test_extra_deny_bash(self):
         self.write_cfg(CREW, guard={"protected": [], "deny_bash": [r"\bterraform\b"]})

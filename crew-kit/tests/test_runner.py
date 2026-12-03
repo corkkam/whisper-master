@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
+import shutil
+import signal
 import subprocess
+import sys
 import threading
 import time
 import unittest
 from unittest import mock
 
-from crew import budget, config, runner
+from crew import budget, cli, config, runner
 from tests import fake_claude
 from tests.fake_claude import FakeDoctor
 
@@ -81,6 +86,60 @@ class ArgvTests(Case):
     def test_dry_run_without_shim(self):
         os.remove(os.path.join(self.home, "bin", "crew"))
         self.assertEqual(self.dry()[0][1], "-p")
+
+    def with_flags(self, argv, model, effort):
+        out = list(argv)
+        out[out.index("--model") + 1], out[out.index("--effort") + 1] = model, effort
+        return out
+
+    def test_standard_adds_no_flag(self):
+        # the golden argv of test_dry_run_l3, now with the flags present and empty
+        argv, _ = self.dry(model=None, effort=None)
+        sid = argv[argv.index("--session-id") + 1]
+        self.assertEqual(argv, self.expected("2.00", "auto", sid, "t-1"))
+
+    def test_quick_flags(self):
+        argv, out = self.dry(model="sonnet", effort="low", max_usd=1.0)
+        sid = argv[argv.index("--session-id") + 1]
+        # Sonnet has the default reserve of 0.30, not the 1.00 of opus: 1.00 - 0.30
+        self.assertEqual(argv, self.with_flags(self.expected("0.70", "auto", sid, "t-1"), "sonnet", "low"))
+        self.assertIn("cap_usd=0.70", out)
+
+    def test_deep_changes_the_effort_only(self):
+        argv, _ = self.dry(effort="xhigh")
+        sid = argv[argv.index("--session-id") + 1]
+        self.assertEqual(argv, self.with_flags(self.expected("2.00", "auto", sid, "t-1"), "opus", "xhigh"))
+
+    def test_the_sonnet_reserve_raises_the_cap(self):
+        argv, _ = self.dry(model="sonnet")
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "2.70")  # 3.00 - 0.30, not 3.00 - 1.00
+
+    def test_flags_bind_the_row_and_the_child_and_not_crew_json(self):
+        before = fake_claude.read_text(os.path.join(self.project, ".crew", "crew.json"))
+        code, _, _ = self.call(runner.run_run, self.args(task_id="t-1", model="haiku", effort="medium"))
+        self.assertEqual(code, 0)
+        row = self.rows("run")[0]
+        self.assertEqual((row["model"], row["effort"], row["cap_usd"]), ("haiku", "medium", 2.7))
+        argv = fake_claude.read_record(self.record)[0]["argv"]
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("haiku", "medium"))
+        self.assertEqual(fake_claude.read_text(os.path.join(self.project, ".crew", "crew.json")), before)
+        self.call(runner.run_run, self.args(task_id="t-2"))  # the next run is back on crew.json
+        row = self.rows("run")[1]
+        self.assertEqual((row["model"], row["effort"]), ("opus", "high"))
+
+    def test_flags_apply_to_the_chosen_agent(self):
+        self.call(runner.run_run, self.args(agent="c-api", task_id="t-2", model="opus", effort="max"))
+        row = self.rows("run")[0]
+        self.assertEqual((row["agent"], row["model"], row["effort"]), ("c-api", "opus", "max"))
+
+    def test_a_bad_alias_exits_2_and_writes_nothing(self):
+        for bad in (["--model", "gpt-9"], ["--effort", "turbo"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                cli.main(["run", "--dry-run", "do it"] + bad)
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("invalid choice", err.getvalue())
+        self.assertEqual(self.rows(), [])
 
     def test_build_argv_unit(self):
         agent = config.agent(self.cfg(), "pm")
@@ -341,6 +400,195 @@ class ScenarioTests(Case):
         self.assertEqual(argv[argv.index("--agent") + 1], "c-api")
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertEqual(self.rows("run")[0]["cap_usd"], 1.7)  # max 2.00 minus the 0.30 reserve
+
+
+class RecordTests(Case):
+    """The run record: .crew/tasks/<task_id>/run-<run_id>.json holds what the ledger does not."""
+
+    def run_one(self, task_id="t-1", **kw):
+        return self.call(runner.run_run, self.args(task_id=task_id, **kw))
+
+    def path(self, task_id="t-1"):
+        return os.path.join(self.project, ".crew", "tasks", task_id, "run-%s.json" % self.rows("run")[-1]["run_id"])
+
+    def read_rec(self, task_id="t-1"):
+        return json.loads(fake_claude.read_text(self.path(task_id)))
+
+    def git(self, *args, cwd=None):
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + list(args)
+        subprocess.run(cmd, cwd=cwd or self.project, check=True, capture_output=True)
+
+    def repo(self, files, cwd=None):
+        """Commit files (name -> bytes) in a new repo and return the commit."""
+        cwd = cwd or self.project
+        os.makedirs(cwd, exist_ok=True)
+        self.git("init", "-q", cwd=cwd)
+        for name, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(cwd, name)), exist_ok=True)
+            with open(os.path.join(cwd, name), "wb") as fh:
+                fh.write(data)
+        self.git("add", "-A", cwd=cwd)
+        self.git("commit", "-q", "-m", "base", cwd=cwd)
+        return runner._git_head(cwd)
+
+    def test_record_holds_the_task_the_answer_and_the_outcome(self):
+        code, _, _ = self.run_one(task="fix the bug")
+        self.assertEqual(code, 0)
+        rec, row = self.read_rec(), self.rows("run")[0]
+        self.assertEqual(os.stat(self.path()).st_mode & 0o777, 0o600)
+        self.assertEqual((rec["v"], rec["run_id"], rec["task_id"], rec["agent"], rec["model"], rec["effort"]),
+                         (1, row["run_id"], "t-1", "nova", "opus", "high"))
+        self.assertEqual((rec["task"], rec["crew_result"], rec["outcome"], rec["truncated"]),
+                         ("fix the bug", "changed", "ok", False))
+        self.assertIn("All done.", rec["result"])
+        self.assertRegex(rec["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        # not a git repo here: no file list. The fake's crew_result line has no branch and no PR.
+        self.assertEqual((rec["branch"], rec["pr"], rec["files"], rec["untracked"]), (None, None, None, None))
+        self.assertEqual(set(row), RUN_KEYS)  # the ledger row did not change
+        self.assertEqual(os.listdir(os.path.dirname(self.path())), [os.path.basename(self.path())])  # no .tmp left
+
+    def test_record_is_written_for_needs_approval_and_for_failures(self):
+        os.environ["FAKE_CLAUDE_CRESULT"] = "needs_approval"
+        self.run_one()
+        self.assertEqual((self.read_rec()["crew_result"], self.read_rec()["outcome"]), ("needs_approval", "ok"))
+        os.environ["FAKE_CLAUDE_SCENARIO"] = "crash"
+        self.run_one(task_id="t-2")
+        rec = self.read_rec("t-2")
+        self.assertEqual((rec["outcome"], rec["result"], rec["crew_result"]), ("crash", "", "no_change"))
+
+    def test_a_second_run_of_a_task_adds_a_second_record(self):
+        self.run_one()
+        self.run_one(approved=True)
+        self.assertEqual(len(os.listdir(os.path.join(self.project, ".crew", "tasks", "t-1"))), 2)
+
+    def test_a_bad_task_id_writes_nothing(self):
+        self.run_one(task_id="../escape")
+        for bad in ("../x", "a/b", "t-1\n", "", ".hidden", "x" * 65, "t 1"):
+            with self.subTest(task_id=bad):
+                runner._write_record(self.project, "r-1", bad, "task", "text", {"agent": "a", "model": "m",
+                                     "effort": "e", "crew_result": "changed", "outcome": "ok"}, None)
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".crew", "tasks")))
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".crew", "escape")))
+        self.assertEqual(len(self.rows("run")), 1)  # the run itself was fine
+
+    def test_an_unwritable_folder_does_not_fail_the_run(self):
+        folder = os.path.join(self.project, ".crew", "tasks", "t-1")
+        os.makedirs(folder)
+        os.chmod(folder, 0o500)
+        self.addCleanup(os.chmod, folder, 0o700)
+        if os.access(folder, os.W_OK):
+            self.skipTest("root ignores folder modes")
+        code, _, err = self.run_one()
+        self.assertEqual((code, self.rows("run")[0]["outcome"]), (0, "ok"))
+        self.assertIn("the run record was not written", err)
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_branch_and_pr_come_from_the_last_result_line(self):
+        row = {"agent": "nova", "model": "opus", "effort": "high", "crew_result": "changed", "outcome": "ok"}
+        text = ('first\n{"crew_result": "blocked", "branch": "old", "pr": "https://x/1"}\n'
+                '{"crew_result": "changed", "branch": "%s", "pr": "https://github.com/a/b/pull/7"}\n' % ("b" * 300))
+        runner._write_record(self.project, "r-1", "t-1", "task", text, row, None)
+        rec = json.loads(fake_claude.read_text(os.path.join(self.project, ".crew", "tasks", "t-1", "run-r-1.json")))
+        self.assertEqual((rec["branch"], rec["pr"]), ("b" * 200, "https://github.com/a/b/pull/7"))
+        # only a pull request link on github.com counts: the app opens it on a click
+        for pr in ("http://x/1", "javascript:alert(1)", "", None, 7, "https://x/1", "https://evil.example/phish",
+                   "https://github.com.evil.example/a/b/pull/1", "https://github.com/a/b/issues/7",
+                   "https://github.com/a/b/pull/7/files", "https://github.com/a/b/pull/7 x", "https://github.com/a/b/pull/",
+                   "https://github.com/a/b/pull/" + "9" * 200):
+            text = json.dumps({"crew_result": "changed", "branch": 5, "pr": pr})
+            runner._write_record(self.project, "r-2", "t-1", "task", text, row, None)
+            rec = json.loads(fake_claude.read_text(os.path.join(self.project, ".crew", "tasks", "t-1", "run-r-2.json")))
+            self.assertEqual((rec["branch"], rec["pr"]), (None, None), pr)
+
+    def test_a_planted_link_at_the_temp_name_is_not_written_through(self):
+        row = {"agent": "nova", "model": "opus", "effort": "high", "crew_result": "changed", "outcome": "ok"}
+        folder = os.path.join(self.project, ".crew", "tasks", "t-1")
+        os.makedirs(folder)
+        victim = os.path.join(self.project, "victim.txt")
+        with open(victim, "w") as fh:
+            fh.write("PRECIOUS")
+        with mock.patch("crew.config.secrets.token_hex", return_value="aa"):
+            os.symlink(victim, os.path.join(folder, "run-r-1.json.aa.tmp"))
+            with self.assertRaises(FileExistsError):
+                runner._write_record(self.project, "r-1", "t-1", "task", "text", row, None)
+        with open(victim) as fh:
+            self.assertEqual(fh.read(), "PRECIOUS")
+        self.assertFalse(os.path.exists(os.path.join(folder, "run-r-1.json")))
+        runner._write_record(self.project, "r-2", "t-1", "task", "text", row, None)  # a random name works
+        self.assertEqual(os.stat(os.path.join(folder, "run-r-2.json")).st_mode & 0o777, 0o600)
+
+    def test_long_text_is_cut_and_flagged(self):
+        row = {"agent": "nova", "model": "opus", "effort": "high", "crew_result": "changed", "outcome": "ok"}
+        runner._write_record(self.project, "r-1", "t-1", "t" * 5000, "a" * 9000, row, None)
+        rec = json.loads(fake_claude.read_text(os.path.join(self.project, ".crew", "tasks", "t-1", "run-r-1.json")))
+        self.assertEqual((len(rec["task"]), len(rec["result"]), rec["truncated"]), (4096, 8192, True))
+
+    def test_files_and_untracked_in_a_git_repo(self):
+        self.repo({".gitignore": b".crew/\n", "a.txt": b"1\n"})
+        fake_claude.write_text(os.path.join(self.project, "new.txt"), "x")
+        os.environ["FAKE_CLAUDE_TOUCH"] = os.path.join(self.project, "a.txt")  # the fake appends one line
+        self.run_one()
+        rec = self.read_rec()
+        self.assertEqual(rec["files"], [{"path": "a.txt", "added": 1, "removed": 0}])
+        self.assertEqual(rec["untracked"], 1)
+
+    def test_git_changes_binary_cap_and_folder_prefix(self):
+        files = {"f%02d.txt" % i: b"x\n" for i in range(31)}
+        files["b.bin"] = b"\x00\x01\x02"
+        head = self.repo(files)
+        for name in files:
+            with open(os.path.join(self.project, name), "ab") as fh:
+                fh.write(b"\x00\x09" if name == "b.bin" else b"y\n")
+        got, untracked = runner._git_changes(self.project, head)
+        self.assertEqual((len(got), untracked), (30, 0))  # the first 30 by path
+        self.assertEqual(got[0], {"path": "b.bin", "added": 0, "removed": 0})  # a binary file shows "-" in git
+        self.assertEqual(got[1], {"path": "f00.txt", "added": 1, "removed": 0})
+
+    def test_git_changes_in_a_subfolder_lists_that_folder_only(self):
+        sub = os.path.join(self.root, "repo", "proj")
+        head = self.repo({"proj/a.txt": b"1\n", "outside.txt": b"1\n"}, cwd=os.path.dirname(sub))
+        for rel in ("proj/a.txt", "outside.txt"):
+            with open(os.path.join(os.path.dirname(sub), rel), "ab") as fh:
+                fh.write(b"2\n")
+        self.assertEqual(runner._git_changes(sub, head)[0], [{"path": "a.txt", "added": 1, "removed": 0}])
+
+    def test_git_changes_is_none_outside_a_repo_or_without_a_commit(self):
+        self.assertEqual(runner._git_changes(self.project, None), (None, None))
+        self.assertEqual(runner._git_changes(self.project, "deadbeef"), (None, None))
+        self.assertIsNone(runner._git_head(self.project))
+        self.git("init", "-q")  # a repo with no commit has no HEAD
+        self.assertIsNone(runner._git_head(self.project))
+
+
+class SigintTests(Case):
+    """Process.interrupt() of the app sends SIGINT to the pid of crew run. The runner must end the run as stopped."""
+    KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    DRIVER = ("import signal, sys; sys.path.insert(0, %r); signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+              "from crew import budget, cli\nbudget.load_doctor = lambda: None\n"
+              "sys.exit(cli.main(['run', '--quiet', 'do it']))")
+
+    def test_a_real_sigint_ends_the_run_as_stopped_and_leaves_no_child(self):
+        os.environ["FAKE_CLAUDE_SCENARIO"] = "slow"
+        os.environ["FAKE_CLAUDE_WAIT"] = "60"
+        proc = subprocess.Popen([sys.executable, "-c", self.DRIVER % self.KIT], cwd=self.project,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.addCleanup(proc.kill)
+        end = time.time() + 30
+        while not os.path.exists(self.record) and time.time() < end and proc.poll() is None:
+            time.sleep(0.05)  # the child writes its record line once it has read the prompt
+        self.assertTrue(os.path.exists(self.record), "the child did not start: %s" % proc.poll())
+        time.sleep(0.3)  # the child installs its SIGINT handler right after that line
+        proc.send_signal(signal.SIGINT)
+        _, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 130, err)
+        row = self.rows("run")[0]
+        self.assertEqual((row["outcome"], row["exit_code"], row["cost_estimated"]), ("stopped", 130, True))
+        self.assertEqual(self.rows("reserve")[0]["run_id"], row["run_id"])  # the reserve is closed
+        self.assertEqual(fake_claude.read_events(self.home)[-1]["note"], "stopped")
+        session = fake_claude.read_record(self.record)[0]["argv"]
+        session = session[session.index("--session-id") + 1]
+        self.assertEqual(subprocess.run(["pgrep", "-f", session], capture_output=True).returncode, 1)
 
 
 class ProgressTests(Case):

@@ -68,6 +68,8 @@ ROWS = {
     "crew run": ("crew route --type qa", '"$HOME"/.crew/bin/crew run "x"'),
     "crew resume": ("crew status", "crew resume"),
     "crew autonomy": ("crew budget", "crew autonomy L5 --days 7"),
+    "crew config": ("crew budget --json", "crew config set task_cap_usd 4.0"),
+    "script pty": ("cat scripts/run.sh", "script -q /dev/null crew autonomy L3"),
     "approved": ("echo approve", "x --approved"),
     "scheduler": ('git commit -m "at noon"', "crontab -l"),
     "background": ("a && b", "make &"),
@@ -135,6 +137,18 @@ class RedlineTests(unittest.TestCase):
                             "python3 -m crew.cli run x", "/usr/bin/env -i codex exec x", "xargs claude",
                             "env crew resume", "bash -lc 'crew stop --clear'"])
         self.assert_allowed(['git commit -m "claude and codex notes"', "python3 -m unittest discover -s tests"])
+
+    def test_config_and_a_pty_wrapper_are_red_lines(self):
+        # a pty gives `crew autonomy` and `crew config set` the TTY that only a person has
+        self.assert_denied(["crew config get --json", '"$HOME"/.crew/bin/crew config set task_cap_usd 9',
+                            "python3 -m crew.cli config set task_cap_usd 9", "env crew config set task_cap_usd 9",
+                            "/usr/bin/script -q /dev/null crew autonomy L3", "script -q /dev/null crew resume",
+                            "env script -q /dev/null crew config set task_cap_usd 9",
+                            "bash -c 'script -q /dev/null crew autonomy L5'", "cd x && script -q /dev/null ls",
+                            "script -q /dev/null /bin/sh"])
+        self.assert_allowed(["crew budget", "crew status --json", "./script.sh", "bash Scripts/bundle.sh",
+                             "python3 script.py", "cat scripts/run.sh", "git log -- script", "echo script -q",
+                             'git commit -m "script -q /dev/null crew autonomy L3"'])
 
     def test_deletes_of_work_in_every_spelling(self):
         # review kit-safety 7

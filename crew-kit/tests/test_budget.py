@@ -45,7 +45,8 @@ class PreflightTests(Case):
         p = pre(self)
         res = self.rows("reserve")
         self.assertEqual(len(res), 1)
-        self.assertEqual(set(res[0]), {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd"})
+        self.assertEqual(set(res[0]), {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd", "pid"})
+        self.assertEqual(res[0]["pid"], os.getpid())
         self.assertEqual(res[0]["run_id"], p.run_id)
         sess = config.read_session(p.session_id)
         self.assertEqual(set(sess), {"v", "session", "agent", "project", "task_id", "run_id", "purpose",

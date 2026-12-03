@@ -43,6 +43,8 @@ Other flags: `--no-agents-block` writes the block to `.crew/agents-block.pending
 ```sh
 crew run "Add a regression test for the double-press hotkey bug"
 crew run --task-id <task_id> --approved "<task>"   # after a needs_approval stop
+crew run --model sonnet --effort low "<task>"      # the lead's model and effort for this run only
+crew config set task_cap_usd 4.0                   # the dollar stop of one task (a person at a terminal)
 claude --agent lead                                # an interactive session with the lead
 crew status
 crew budget
@@ -61,13 +63,37 @@ You can dictate the task. Hold the Typing.sucks key in the terminal, say the tas
 | `crew add-persona ID --name NAME --consult-on TAGS` | Add a persona agent |
 | `crew doctor` | Check the crew files, hooks and limits. Exit 7 on an error |
 | `crew route --type T --paths P --tags T` | Show who writes, who joins the huddle and why |
-| `crew run "TASK"` | Run the lead on one task in a fresh context |
+| `crew run "TASK" [--model M] [--effort E]` | Run the lead on one task in a fresh context. `--model` (`opus`, `sonnet`, `haiku`) and `--effort` change that run only, never `crew.json` |
 | `crew loop` | Run the lead in a loop (levels L4 and L5 only) |
 | `crew autonomy LEVEL [--days N]` | Set the autonomy level. Only a person can run it |
+| `crew config get\|set task_cap_usd [VALUE] [--json]` | Show or set the dollar stop of one task. `set` writes `budget.per_task_usd` and the lead's `max_budget_usd` together. Only a person can run `set` |
 | `crew budget`, `crew status`, `crew memory AGENT` | Show spend and windows, agent activity, and the files an agent loads |
 | `crew check-public --text-file F` | Exit 7 when the text has a word that must not go in a public repo |
 | `crew stop`, `crew resume` | Set or clear the STOP file |
 | `crew hook event`, `crew hook guard`, `crew hook session-start` | Hook commands. The hooks call them |
+
+## Run record
+
+Each `crew run` writes `.crew/tasks/<task_id>/run-<run_id>.json` after its ledger row, also for `needs_approval`. The file has mode 0600 and holds the task text (4 KiB at most), the answer (8 KiB at most), the branch, the pull request link and the changed files (30 at most, from `git diff --numstat`). The folder is in `.crew/.gitignore`. A write error never fails a run.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. For `run`, also `needs_approval` |
+| 1 | The Claude run failed (outcome `error` or `crash`) |
+| 2 | Usage error or invalid input |
+| 3 | STOP is set |
+| 4 | Autonomy level refuses |
+| 5 | A budget cap refuses |
+| 6 | The plan window is unknown or over its limit |
+| 7 | `crew doctor` found an error |
+| 8 | Not inside a project (no `.crew/crew.json` above the current folder) |
+| 9 | The run ended on its budget cap (outcome `budget`) |
+| 10 | A run is in flight: `crew autonomy` and `crew config set` refuse, because a change to `crew.json` during a run is a breach |
+| 130 | The run was stopped (SIGINT or STOP) |
+
+A run is in flight when a `reserve` row under 30 minutes old has no `run` row with its `run_id`.
 
 ## Add a persona
 

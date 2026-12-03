@@ -356,7 +356,7 @@ def preflight(project: str, cfg: dict, agent_id: str, *, purpose: str = "task", 
         if refusal is None and not dry_run:
             session_id = str(uuid.uuid4())
             append_unlocked(project, {"t": "reserve", "run_id": run_id, "task_id": task_id, "loop_id": loop_id,
-                                      "agent": agent_id, "cap_usd": cap})
+                                      "agent": agent_id, "cap_usd": cap, "pid": os.getpid()})
             config.write_session(session_id, {
                 "v": 1, "session": session_id, "agent": agent_id, "project": project, "task_id": task_id,
                 "run_id": run_id, "purpose": purpose, "autonomous": bool(autonomous),

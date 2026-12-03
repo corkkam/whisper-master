@@ -4,6 +4,8 @@ import inspect
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -283,6 +285,77 @@ class TestLedger(Base):
 
     def test_utc_ts(self):
         self.assertRegex(config.utc_ts(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+
+
+class TestRunInFlight(Base):
+    def reserve(self, run_id, minutes_ago, ts=None):
+        when = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+        config.append_ledger(self.proj, {"t": "reserve", "run_id": run_id, "cap_usd": 2.0,
+                                         "ts": ts or when.strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+
+    def test_open_reserve_under_30_minutes(self):
+        self.assertFalse(config.run_in_flight(self.proj))  # no ledger
+        self.reserve("r1", 29)
+        self.assertTrue(config.run_in_flight(self.proj))
+
+    def test_old_reserve_is_a_crashed_run(self):
+        self.reserve("r1", 31)
+        self.assertFalse(config.run_in_flight(self.proj))
+
+    def test_run_row_closes_the_reserve(self):
+        self.reserve("r1", 1)
+        config.append_ledger(self.proj, {"t": "run", "run_id": "r1", "cost_usd": 0.5})
+        self.assertFalse(config.run_in_flight(self.proj))
+        self.reserve("r2", 1)  # another run is still open
+        self.assertTrue(config.run_in_flight(self.proj))
+
+    def test_other_rows_and_unreadable_time_do_not_count(self):
+        config.append_ledger(self.proj, {"t": "event", "kind": "stop.on", "detail": "manual"})
+        self.reserve("r1", 0, ts="not a time")
+        self.assertFalse(config.run_in_flight(self.proj))
+
+    def test_now_is_a_parameter(self):
+        self.reserve("r1", 0)
+        later = datetime.now(timezone.utc) + timedelta(minutes=31)
+        self.assertFalse(config.run_in_flight(self.proj, later))
+
+    def reserve_with_pid(self, run_id, minutes_ago, pid):
+        when = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+        config.append_ledger(self.proj, {"t": "reserve", "run_id": run_id, "cap_usd": 2.0, "pid": pid,
+                                         "ts": when.strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+
+    def test_a_live_pid_keeps_a_long_run_in_flight(self):
+        self.reserve_with_pid("r1", 90, os.getpid())  # past the 30 minutes that a row with no pid gets
+        self.assertTrue(config.run_in_flight(self.proj))
+
+    def test_a_dead_pid_is_not_in_flight_at_once(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.reserve_with_pid("r1", 1, gone.pid)
+        self.assertFalse(config.run_in_flight(self.proj))
+
+    def test_a_pid_does_not_hold_a_reserve_for_ever(self):
+        self.reserve_with_pid("r1", 25 * 60, os.getpid())  # a reused pid, not a run
+        self.assertFalse(config.run_in_flight(self.proj))
+        self.reserve_with_pid("r2", 1, True)  # a bool is not a pid: the 30 minutes apply
+        self.assertTrue(config.run_in_flight(self.proj))
+
+    def test_write_private_never_writes_through_a_planted_link(self):
+        victim = os.path.join(self.proj, "victim.txt")
+        with open(victim, "w") as fh:
+            fh.write("PRECIOUS")
+        target = os.path.join(self.proj, "out.json")
+        with mock.patch("crew.config.secrets.token_hex", return_value="aa"):
+            os.symlink(victim, target + ".aa.tmp")  # the name a guess would hit
+            with self.assertRaises(FileExistsError):
+                config.write_private(target, "{}", 0o600)
+        with open(victim) as fh:
+            self.assertEqual(fh.read(), "PRECIOUS")
+        config.write_private(target, "{}")
+        self.assertEqual((os.stat(target).st_mode & 0o777, os.listdir(self.proj).count("out.json")), (0o600, 1))
+        os.chmod(target, 0o644)
+        config.write_private(target, "[]")  # keeps the mode of the file it replaces
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
 
 
 class TestSpent(unittest.TestCase):
