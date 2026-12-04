@@ -415,7 +415,7 @@ final class CrewConsoleTests: XCTestCase {
         await runs.job?.value
         guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         try "stopped\n".write(to: global, atomically: true, encoding: .utf8)
         runs.answer(choice, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.allStoppedNotice])
@@ -449,7 +449,7 @@ final class CrewConsoleTests: XCTestCase {
         try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
         XCTAssertFalse(console.inFlight, "no poll has seen the run")
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         runs.answer(choice, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.terminalRunNotice])
         XCTAssertEqual(runs.pending?.taskID, "t-9", "the plan stays beside a run from a terminal")
@@ -500,7 +500,7 @@ final class CrewConsoleTests: XCTestCase {
         try append(reserveRow("t-9", "r-2", at: "2026-12-03T11:30:00.000Z"))
         XCTAssertFalse(console.inFlight, "no poll has seen any of it")
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         runs.answer(first, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.planGone])
         XCTAssertNil(runs.pending)

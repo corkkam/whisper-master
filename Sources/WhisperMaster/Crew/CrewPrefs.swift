@@ -36,6 +36,8 @@ struct CrewPrefs: Codable, Equatable, Sendable {
     /// The folders the person added, which the events may not show.
     var projects: [String] = []
     var depth = CrewDepth.standard
+    /// How a task that you type tells you it is done. A task that you speak always answers aloud.
+    var tellMe = CrewTellMe.notch
     /// Tasks the person set aside with Not now, oldest first. The app writes nothing into the
     /// project, so the choice lives here.
     private(set) var dismissed: [String] = []
@@ -47,6 +49,7 @@ struct CrewPrefs: Codable, Equatable, Sendable {
         project = try? values.decodeIfPresent(String.self, forKey: .project)
         projects = (try? values.decodeIfPresent([String].self, forKey: .projects)) ?? []
         depth = (try? values.decodeIfPresent(String.self, forKey: .depth)).flatMap { CrewDepth(rawValue: $0) } ?? .standard
+        tellMe = (try? values.decodeIfPresent(String.self, forKey: .tellMe)).flatMap { CrewTellMe(rawValue: $0) } ?? .notch
         let saved = (try? values.decodeIfPresent([String].self, forKey: .dismissed)) ?? []
         dismissed = Array(saved.suffix(Self.dismissedLimit))
     }

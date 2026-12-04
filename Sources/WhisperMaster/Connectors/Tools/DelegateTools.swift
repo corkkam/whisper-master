@@ -98,7 +98,7 @@ struct DelegateToolRunner {
                 handOff: { [weak agents] task, folder in
                     guard let agents else { return "No coding agent is running on this Mac." }
                     return toCrew
-                        ? agents.crewRuns.start(task, project: folder)
+                        ? agents.crewRuns.start(task, project: folder, spoken: true)
                         : await agents.handToDesk(task, folder: folder)
                 },
                 sessions: { [weak agents] in agents?.heldSessions ?? [] },

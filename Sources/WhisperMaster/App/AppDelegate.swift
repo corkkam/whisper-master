@@ -1629,6 +1629,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.hotkeyGestureReset = { [weak self] in
             self?.hotkeyManager?.resetGesture()
         }
+        // The Coding page is open, the app is in front and its window is on screen: a typed Crew task that
+        // ends needs no notch card. Not `isKeyWindow`, because a notch panel can hold key focus.
+        viewModel.crewConsoleWatching = { [weak self] in
+            guard let self, let window = self.window else { return false }
+            return self.viewModel.state.crewConsoleOpen && window.isVisible && NSApp.isActive
+                && window.occlusionState.contains(.visible)
+        }
 
         // **The assistant chord: hold fn + control.** This is the single way in to
         // every agent action and connector conversation — file a note or a reminder,
