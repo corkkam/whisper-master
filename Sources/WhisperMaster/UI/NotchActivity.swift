@@ -157,6 +157,18 @@ enum NotchActivity: Equatable {
     /// - Parameter remoteMark: the remote tier the assistant's words are going to
     ///   (`AgentTier.remoteName`), or nil on this Mac. The mark leads the caption, so a
     ///   caption cut at the wing's cap loses the connector name and never the mark.
+    /// The same caption from the app's own state, for a caller that has no band to read.
+    @MainActor
+    func label(for state: AppState) -> String {
+        label(
+            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
+            commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
+            agentActivity: state.agentActivity,
+            agentTarget: state.agentCaptureArmed
+                ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
+            remoteMark: state.commandAgentTier.remoteName)
+    }
+
     func label(holdToTalk: Bool,
                commandCapture: Bool = false,
                agentActivity: AgentActivity? = nil,

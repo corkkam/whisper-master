@@ -25,6 +25,12 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   wires it to `startMeetingNotes()`, which enforces `AccountFeature.assistant` and
   shows "Sign in to take meeting notes". A new button calls `requestNotes()`. It
   never calls the session directly.
+- **`MeetingController.holdsCapture` is what the notch and the tray read, not `isRecording`.**
+  It is `session != nil || captureClosing > 0`. `stopNotes()` raises `captureClosing` in the
+  same step that clears `session` and lowers it right after `session.stop(noteID:)` returns,
+  not at the end of note filing (that runs a model for a minute with nothing recording). A
+  failed `takeNotes` leaves both clear. A new reader of "is a capture open" uses this.
+  `captureStartedAt` keeps the minutes counting through the close.
 - **A sign-out does not end a meeting, but it stops detection.** `stopAccountServices()`
   calls `MeetingController.stopDetection()`: the poll stops and the offer is dropped. A
   running session is left alone, so the person ends it from the tray, Today or the live

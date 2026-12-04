@@ -98,7 +98,8 @@ struct NotchQuickActionsView: View {
                 now: instant,
                 isChecked: { model.isChecked($0) },
                 onToggle: { model.toggle($0) },
-                onJoin: onJoin)
+                onJoin: onJoin,
+                recordingSince: model.recordingSince)
                 .frame(maxWidth: .infinity, alignment: .leading)
             column(
                 title: model.showsPinned ? "Pinned & recent" : "Recent notes",

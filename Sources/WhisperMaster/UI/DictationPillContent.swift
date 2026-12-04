@@ -165,9 +165,29 @@ struct DictationPillContent: View {
     /// already returns nil when there is nothing inside a horizon, so the common
     /// answer here is nil and the notch stays dark.
     private var nowItem: NowItem? {
-        guard state.nowSurfaceEnabled else { return nil }
+        // The capture mark replaces the day item: the leading wing holds one context.
+        guard state.nowSurfaceEnabled, !holdsCapture else { return nil }
         return state.now.item
     }
+
+    /// A capture session exists (`MeetingController.holdsCapture`). The notch shows it
+    /// whatever else it holds, and `hidePillWhenIdle` and `nowSurfaceEnabled` do not
+    /// govern it. Not in `bandIsBanner`, `notchIsOccupied` or any click path: it is a mark,
+    /// not a band, and the hover panel still opens over it.
+    private var holdsCapture: Bool { state.meetings.holdsCapture }
+
+    /// The notch at rest during a capture: the meeting mark and nothing else. A `.glyph`
+    /// row with no orb, because nothing is running that an orb could claim. Every other
+    /// state keeps its own form and the leading mark rides in its leading wing.
+    private var showCaptureOnly: Bool {
+        holdsCapture && !showShedWorking && !bandIsBanner && !isFailed && state.download == nil
+            && !hasContent && !showsReadyNotice
+    }
+
+    /// Whether the leading mark owns the leading wing of a row, so the row views leave
+    /// it empty and draw their state word as the chip. In a band form the mark sits in
+    /// the dead-zone row above the band, and the band is untouched.
+    private var leadingWingTaken: Bool { holdsCapture && isNotchRow }
 
     /// Whether the ambient row is the *only* thing on the surface — the notch at
     /// rest with a meeting coming up. Its own branch because there is no orb and
@@ -304,7 +324,7 @@ struct DictationPillContent: View {
         // The day on its own is a menu-bar row like every other "nothing to read"
         // state. Dropping a band for one line would put a slab of empty black
         // under the bezel for the ten minutes before a meeting.
-        if showAmbientOnly { return true }
+        if showAmbientOnly || showCaptureOnly { return true }
         // The notice is a sentence, too long for a wing: it drops a band.
         if showsReadyNotice { return false }
         guard bandIsDictation || isDeliveredBadge else { return false }
@@ -412,6 +432,8 @@ struct DictationPillContent: View {
         // The day is a row in the wings, so it needs the bar's width even though
         // nothing is running — at banner width the title runs under the housing.
         if showAmbientOnly || showShedWorking { return .wide }
+        // At rest the mark is one dot in a badge-wide surface.
+        if showCaptureOnly { return .glyph }
         guard bandIsDictation, !showsReadyNotice else { return .banner }
         return isDeliveredBadge ? .glyph : .wide
     }
@@ -483,13 +505,7 @@ struct DictationPillContent: View {
                 for: session, live: state.agents.log.currentActivity)
         }
         guard surfaceKind == .wide, transcriptModel.isEmpty else { return "" }
-        return activity.label(
-            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
-            commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
-            agentActivity: state.agentActivity,
-            agentTarget: state.agentCaptureArmed
-                ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
-            remoteMark: state.commandAgentTier.remoteName)
+        return activity.label(for: state)
     }
 
     /// The ambient row's text, for **measurement only**.
@@ -498,6 +514,9 @@ struct DictationPillContent: View {
     /// carries `rowLabelMaxWidth`, which is computed from the wing, which is
     /// computed from this string. Reading the slot here would close that loop.
     private var ambientLabel: String {
+        // The capture mark is measured by its fixed-digit label. It reads `holdsCapture`
+        // only, never `ambientSlot` or `rowLabelMaxWidth`: that loop crashes the renderer.
+        if holdsCapture { return NotchCaptureMarks.sizingLabel }
         guard let nowItem, isNotchRow || showAmbientOnly else { return "" }
         return NotchNowRow.sizingLabel(nowItem, now: now)
     }
@@ -533,7 +552,9 @@ struct DictationPillContent: View {
         // govern it — that switch means "do not show me the app at rest", and this
         // has its own (`AppState.nowSurfaceEnabled`). Checked before that guard
         // rather than after, or turning one off would silently disable the other.
-        if showAmbientOnly || showShedWorking { return true }
+        // The capture mark ignores `hidePillWhenIdle` for the same reason: a recording is
+        // not the dictation indicator, and hiding it would hide a live mic.
+        if showAmbientOnly || showShedWorking || showCaptureOnly { return true }
         guard hasContent else { return false }
         if state.phase == .idle && state.hidePillWhenIdle { return false }
         return true
@@ -556,6 +577,8 @@ struct DictationPillContent: View {
             topConcaveRadius: layout.topConcaveRadius,
             bottomCornerRadius: layout.bottomCornerRadius
         )
+
+        let marks = NotchCaptureMarks.marks(for: state, hasNotch: geometry.hasNotch)
 
         Group {
             if isNotchRow {
@@ -580,7 +603,18 @@ struct DictationPillContent: View {
                 }
             }
         }
+        .environment(\.notchLeadingWingTaken, leadingWingTaken)
         .frame(width: surfaceWidth, height: isExpanded ? expandedHeight : 0, alignment: .top)
+        // The capture marks, over the strip beside the housing. One overlay for every form
+        // (the row, the resting surface, the top row of a band), inside the clip below so
+        // it stays molded to the notch, and never hittable.
+        .overlay(alignment: .top) {
+            if marks.leading != nil || marks.trailing != nil {
+                NotchCaptureMarks(
+                    marks: marks, surfaceWidth: surfaceWidth, surface: surfaceKind,
+                    geometry: geometry, layout: layout, level: state.audioLevel)
+            }
+        }
         // Pitch-black fill molded to the physical notch, lit from inside by the
         // current state: ember while it's hearing you, signal while the machine
         // works, danger on a failure. The glow is *inside* the shape (drawn over
@@ -779,6 +813,10 @@ struct DictationPillContent: View {
             .padding(.horizontal, NotchTranscriptRow.horizontalPadding)
             .padding(.vertical, layout.rowVerticalPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        } else if showCaptureOnly {
+            // Nothing to draw: the mark is the overlay. The view must not be empty, or the
+            // modifiers around it (the fill, the frame) draw nothing at all.
+            Color.clear
         } else {
             DictationStatusView(
                 state: state,
