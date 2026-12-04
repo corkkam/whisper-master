@@ -222,8 +222,8 @@ final class AgentWorkingWingTests: XCTestCase {
 
     func testTheWingSnapsToAStepSoSmallTextChangesCannotMoveTheBand() {
         let layout = NotchSurfaceLayout()
-        let a = layout.wideWing(forStateLabel: "Running swift test · Working 9s")
-        let b = layout.wideWing(forStateLabel: "Running swift test · Working 10s")
+        let a = layout.wideWing(forStateLabel: "Running swift test · Working 9m")
+        let b = layout.wideWing(forStateLabel: "Running swift test · Working 10m")
         XCTAssertEqual(a, b)
     }
 }

@@ -23,6 +23,16 @@ final class NotchLookTests: XCTestCase {
 
     // MARK: - The orb tint
 
+    @MainActor
+    func testSetupDrawsEmberOnlyWhileTheMicCheckHoldsTheMic() {
+        XCTAssertEqual(NotchOnboardingView.orbTint(figure: .listening, micCheckRunning: true), .ember)
+        XCTAssertEqual(NotchOnboardingView.orbTint(figure: .listening, micCheckRunning: false), .bone,
+                       "a granted Typing beat listens to nothing")
+        XCTAssertEqual(NotchOnboardingView.orbTint(figure: .thinking, micCheckRunning: false), .bone)
+        XCTAssertEqual(NotchOnboardingView.orbTint(figure: .working, micCheckRunning: false), .signal)
+        XCTAssertEqual(NotchOnboardingView.orbTint(figure: .working, micCheckRunning: true), .signal)
+    }
+
     func testTheOrbIsEmberOnlyWhileItListens() {
         XCTAssertEqual(OrbView.defaultTint(for: .listening), .ember)
         XCTAssertEqual(OrbView.defaultTint(for: .working), .signal)
@@ -112,6 +122,16 @@ final class NotchLookTests: XCTestCase {
         XCTAssertEqual(NotchButton.ink(fill: .none, danger: true, iconOnly: true), .danger)
     }
 
+    /// The hover band's depth is its fixed parts plus the action row, so a change to the
+    /// button height fails here until the two bases move with it.
+    func testTheHoverBandChargesTheButtonHeight() {
+        let quick = NotchQuickActionsLayout()
+        XCTAssertEqual(quick.baseThickness, 116 + NotchButton.height)
+        XCTAssertEqual(quick.uncaptionedBaseThickness, 90 + NotchButton.height)
+        XCTAssertEqual(quick.thickness(rows: 1), 140)
+        XCTAssertEqual(quick.thickness(rows: 1, captioned: false), 114)
+    }
+
     // MARK: - No seconds
 
     func testARunningAgentTurnNeverShowsSeconds() {
@@ -164,6 +184,37 @@ final class NotchLookTests: XCTestCase {
         XCTAssertEqual(
             layout.surfaceWidth(for: geometry, .wide, minimumWing: 0),
             layout.surfaceWidth(for: geometry, .wide))
+    }
+
+    /// The pill view reports through these two calls, and `surfaceWidth` reads the mark back.
+    @MainActor
+    func testTheStateKeepsTheWingMarkAndTheSurfaceReadsItBack() {
+        let state = AppState()
+        let floor = layout.wideSideExtension + 24
+        state.raiseNotchWing(to: floor)
+        state.raiseNotchWing(to: layout.wideSideExtension)
+        XCTAssertEqual(state.notchWingHold.mark, floor, "a shorter caption does not lower the mark")
+        XCTAssertEqual(
+            layout.surfaceWidth(for: geometry, .wide, minimumWing: state.notchWingHold.mark),
+            layout.surfaceWidth(for: geometry, .wide, minimumWing: floor))
+        state.releaseNotchWing()
+        XCTAssertEqual(state.notchWingHold.mark, 0, "the bar closed")
+    }
+
+    /// The wiring: drawing the open bar must reach `raiseNotchWing`. A render runs the
+    /// `onChange(initial:)` the view uses, so a view that stops reporting fails here.
+    @MainActor
+    func testTheOpenBarReportsItsWingToTheState() {
+        let state = AppState()
+        state.hidePillWhenIdle = false
+        state.phase = .recording
+        let panel = layout.panelSize(for: geometry)
+        let view = DictationPillContent(state: state, geometry: geometry)
+            .frame(width: panel.width, height: panel.height, alignment: .top)
+            .environment(\.isSnapshot, true)
+        XCTAssertEqual(state.notchWingHold.mark, 0)
+        _ = ImageRenderer(content: view).nsImage
+        XCTAssertGreaterThanOrEqual(state.notchWingHold.mark, layout.wideSideExtension)
     }
 
     // MARK: - Warm colours
