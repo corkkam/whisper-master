@@ -144,6 +144,16 @@ struct NotesSettingsView: View {
         }
     }
 
+    /// A meeting note opens in the meeting view, which has its own title and "My notes" editors, and
+    /// its summary and transcript are not for the plain editor to rewrite. Any other note opens the sheet.
+    private func edit(_ note: Note) {
+        if MeetingNoteReader.isMeetingNote(note) {
+            state.requestedMeetingID = note.id
+        } else {
+            noteDraft = note
+        }
+    }
+
     /// A meeting note asks before it goes; any other note deletes at once, as before.
     private func requestDelete(_ note: Note) {
         if MeetingNoteReader.isMeetingNote(note) {
@@ -682,7 +692,8 @@ struct NotesSettingsView: View {
                 StickyNoteCard(
                     note: note,
                     player: state.noteAudioPlayer,
-                    onEdit: { noteDraft = note },
+                    onEdit: { edit(note) },
+                    onOpen: MeetingNoteReader.isMeetingNote(note) ? { state.requestedMeetingID = note.id } : nil,
                     onDelete: { requestDelete(note) },
                     onTogglePin: { store.setPinned(note.id, !note.isPinned) })
             }

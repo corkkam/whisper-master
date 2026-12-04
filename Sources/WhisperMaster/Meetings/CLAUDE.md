@@ -215,8 +215,27 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   `.m4a`, a transcript that starts with a turn header, a frozen line in the body). A transcript time is
   when the words landed, 11 to 25 s after they were said, so a seek goes `seekLead` (15 s) earlier. *shortcut:
   15 is read from the notes above and not measured; the real-call check "play 10 lines" sets it.* A turn
-  stamped within 2 s of the recording's end is the stop time and offers no seek.
-  `MeetingNoteReaderTests.testTheNoteFormatIsTheFrozenOneFiveZeroSet` locks the stored format.
+  stamped within 2 s of the recording's end is the stop time and offers no seek, and so is a turn of more than
+  120 words within 5 s of it. **The view does not seek on a click yet**: `MeetingNoteReader.timeClickSeeks` is
+  false, so a time shows as plain text. Set it to true only with the "play 10 lines" result of the real call in the
+  session record, and change `MeetingNoteViewTests.testTheTimeClickIsOffUntilTheRealCallPassesTheSeekBar` in the
+  same change. `MeetingNoteReaderTests.testTheNoteFormatIsTheFrozenOneFiveZeroSet` locks the stored format.
+- **The meeting view opens from `AppState.requestedMeetingID`** (`UI/Meetings/MeetingNoteView.swift`, see
+  `UI/CLAUDE.md`). The ready banner, a meeting card in Notes and Edit on a meeting note set it, and
+  `SettingsView` reads it once and clears it. `MeetingNoteReader.openableMeeting(id:in:)` returns a note only
+  when it is stored, not deleted and a meeting note, so a missing or deleted id opens the list. The view adds
+  no stored field.
+- **"Write summary again" is `MeetingController.rewriteSummary(noteID:)`.** It returns nil and writes nothing when
+  the note is gone, has no `Note.transcript`, has too few words (`hasEnoughSpeech`) or already has a pass
+  running. A pass runs on the same serial `SummaryQueue` as `stopNotes`, so two passes never share the model,
+  and calls `finalNotes(transcript:ownNotes: "")`. `.notes` is written through `NotesStore.updateNote`: the
+  body is `passBody` with the "## My notes" block read at that moment and the low-confidence warning of the body it
+  replaces. `.failed` and `.nothingClear` leave the body byte-identical (`updatedAt` too) and set one sentence in
+  `summaryNotice[noteID]` (`rewriteFailedNotice`, `rewriteNothingClearNotice`). The next try clears it. `inFlightIDs`
+  holds every note with a pass (`isWritingNotes` is true while any), and `summaryProgress[noteID]` holds the part
+  the view names ("Writing summary, part 3 of 7", never past the total). *shortcut: the two sentences are the
+  builder's wording in the style of the frozen notices, because the decision text gave none. Confirm them before
+  release.* `MeetingRewriteSummaryTests` locks the refusals, the write, the byte-identical body and the order.
 - **Echo:** on laptop speakers the mic hears the call. `MeetingTranscript.cleanedSegments`
   drops a mic line when a call line within 15 s carries 60% of its words.
 
@@ -236,6 +255,9 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   is not proven: the new `call watch` log line shows it (for example "Slack on mic, no
   output") on the next test.
 - Action items are Markdown checkboxes in the note; there is no one-tap reminder.
+- The meeting view's player, seek bar, speeds, VoiceOver labels, rewrite and click-on-time have not run on a real
+  call or a real recording. The check "play 10 lines" (click ten timestamps and hear the words begin 11 to 25 s
+  into the clip before the click lands) decides `seekLead` and `timeClickSeeks`. It is still open.
 - Quitting mid-meeting asks first (`MeetingController.confirmQuit`): stop and save, quit
   without saving, or cancel. A crash still loses the meeting, rather than recovering it
   into a note.
@@ -254,5 +276,5 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
 
 Tests: `CallDetectorTests`, `MeetingNoteReaderTests`, `MeetingTranscriptTests`, `MeetingNotesGeneratorTests` (in
 `MeetingTranscriptTests.swift`), `MeetingNotesPolicyTests`, `MeetingCallSideTests`,
-`MeetingAudioMixTests`, `MeetingAudioRecorderTests`. Snapshots: `pill-12-meeting-detected`,
-`pill-12b-meeting-notes-saved`, `meeting-live`.
+`MeetingAudioMixTests`, `MeetingAudioRecorderTests`, `MeetingRewriteSummaryTests`, `MeetingNoteViewTests`.
+Snapshots: `pill-12-meeting-detected`, `pill-12b-meeting-notes-saved`, `meeting-live`, `meeting-view-*`.

@@ -19,6 +19,8 @@ struct StickyNoteCard: View {
     let note: Note
     let player: NoteAudioPlayer
     var onEdit: () -> Void = {}
+    /// Set for a meeting note: a click on the card opens the meeting.
+    var onOpen: (() -> Void)?
     var onDelete: () -> Void = {}
     var onTogglePin: () -> Void = {}
 
@@ -59,10 +61,15 @@ struct StickyNoteCard: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.quick), value: isHovering)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.quick), value: showsTranscript)
         .onHover { isHovering = $0 }
+        .contentShape(Rectangle())
+        .onTapGesture { onOpen?() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(note.isPinned
             ? "Pinned note: \(note.displayTitle)"
             : "Note: \(note.displayTitle)")
+        .accessibilityActions {
+            if let onOpen { Button("Open meeting", action: onOpen) }
+        }
     }
 
     // MARK: - Pieces

@@ -64,6 +64,13 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   nothing for a missing or deleted note. The note editor saves an existing note
   through it (title and body only), and the meeting notes pass uses it for its
   second write. `upsertNote` stays for a note that has no stored row yet.
+- **`NoteAudioPlayer` plays one recording and keeps its position.** Besides `toggle` (play, stop, back to the start:
+  the sticky card), it has `togglePause` (keeps the file loaded and the position), `seek(_:to:)` (loads paused, never
+  starts playback), `play(_:from:)` and `setRate` (1, 1.5 or 2, kept for the next file). `load` sets `enableRate = true`
+  before `prepareToPlay()`, because a rate set after is ignored. A seek goes through `clamped(_:length:)`, so a time
+  past the end, a negative one, `nan` or infinity stays inside the file. The position is **not observed**: the meeting
+  view reads `position(of:)` and `length(of:)` inside a `TimelineView` (every 0.25 s), so nothing publishes while the
+  player is paused. `NoteAudioPlayerTests` writes a one-second WAV and removes it.
 - **A stored recording name is never trusted as a path.** `NoteAudioStore.url(for:)`
   keeps only the last path component, so `../../x` cannot leave the audio folder or
   make `delete` remove something else. `NoteWire` is internal so a test can lock its

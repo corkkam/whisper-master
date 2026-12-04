@@ -22,11 +22,18 @@ final class MeetingController {
     /// The meeting being recorded, if any.
     private(set) var session: MeetingSession?
     /// True while the notes pass runs after a meeting ends.
-    var isWritingNotes: Bool { notesInFlight > 0 }
-    /// Counted, not a Bool: a second meeting can end while the first is still writing.
-    private(set) var notesInFlight = 0
+    var isWritingNotes: Bool { !inFlightIDs.isEmpty }
+    /// The notes whose summary is being written on this Mac, by note id. A set, not a flag:
+    /// a second meeting can end while the first is still writing, and a rewrite adds an id.
+    private(set) var inFlightIDs: Set<UUID> = []
+    /// Where each running summary is, as the generator reports it. Gone when the pass ends.
+    private(set) var summaryProgress: [UUID: SummaryProgress] = [:]
+    /// The one sentence a rewrite that wrote nothing leaves for the view. Cleared at the next try.
+    private(set) var summaryNotice: [UUID: String] = [:]
     /// The note filed for the last meeting, announced once on the notch.
     private(set) var readyNoteTitle: String?
+    /// Its id, so a tap on the banner opens that meeting (`AppState.requestedMeetingID`).
+    private(set) var readyNoteID: UUID?
     @ObservationIgnored private(set) var readyAt: Date?
     /// Why the last start failed, shown in the live window and Settings.
     private(set) var lastError: String?
@@ -36,7 +43,12 @@ final class MeetingController {
     static let readyDuration: TimeInterval = 8
     static let pollInterval: TimeInterval = 2
 
-    @ObservationIgnored private weak var state: AppState?
+    /// Set by `start(state:)`. Tests set it to run a rewrite with no poll.
+    @ObservationIgnored weak var state: AppState?
+    /// Runs the summary: loads the model, then the map-reduce. Replaceable, so tests need no model.
+    @ObservationIgnored var summaryRunner: SummaryRunner = MeetingController.liveSummaryRunner
+    /// One summary at a time: a rewrite waits for the pass before it, so two never share the model.
+    @ObservationIgnored private let summaryQueue = SummaryQueue()
     @ObservationIgnored private var detector = CallDetector()
     /// True after a `.started` that could not be offered, because a meeting was
     /// running or detection was off. The detector still follows that call, so it
@@ -60,6 +72,26 @@ final class MeetingController {
     @ObservationIgnored var requestNotes: () -> Void = {}
 
     var isRecording: Bool { session != nil }
+
+    struct SummaryProgress: Equatable {
+        /// 0-based, as `MeetingNotesGenerator.finalNotes` reports it.
+        let index: Int
+        let total: Int
+    }
+
+    typealias SummaryRunner = @Sendable (
+        _ transcript: String, _ progress: @escaping @Sendable (Int, Int) -> Void
+    ) async -> MeetingNotesGenerator.Outcome
+
+    static let liveSummaryRunner: SummaryRunner = { transcript, progress in
+        await MlxCleanupService.prepareGeneralIfInstalled()
+        return await MeetingNotesGenerator.live.finalNotes(
+            transcript: transcript, ownNotes: "", progress: progress)
+    }
+
+    /// What the view says when a rewrite wrote nothing. The note stays as it was.
+    static let rewriteFailedNotice = "The summary could not be written, so this note is unchanged."
+    static let rewriteNothingClearNotice = "Nothing in the speech was clear enough to note, so this note is unchanged."
 
     var showsPrompt: Bool {
         guard let promptAt, prompt != nil, session == nil else { return false }
@@ -363,13 +395,13 @@ final class MeetingController {
     func stopNotes() -> Task<Void, Never>? {
         guard let session, let state else { return nil }
         self.session = nil
-        notesInFlight += 1
         let store = state.notesStore
         let ownerID = sessionUserID
         let noteID = UUID()
+        inFlightIDs.insert(noteID)
         let title = Self.noteTitle(for: session.call, startedAt: session.startedAt)
         return Task {
-            defer { notesInFlight -= 1 }
+            defer { finishSummary(noteID) }
             let (transcript, audio) = await session.stop(noteID: noteID)
             let ownNotes = session.ownNotes
             guard !transcript.isEmpty || audio != nil || !ownNotes.isEmpty else {
@@ -391,7 +423,6 @@ final class MeetingController {
             Self.notesStore(for: ownerID, live: store).upsertNote(note)
 
             if hasModel, !transcript.isEmpty, !tooShort {
-                await MlxCleanupService.prepareGeneralIfInstalled()
                 // Every outcome replaces "Writing notes...", which must not stay forever.
                 // The warning goes on all three: it is most of the reason for an empty result.
                 let warning = MeetingNotesGenerator.lowConfidenceWarning(meanConfidence: session.meanConfidence)
@@ -399,15 +430,76 @@ final class MeetingController {
                 // "## My notes", rename, pin or delete the note meanwhile. The second write
                 // changes the stored note and reads that block when it writes, and a note
                 // deleted during the pass is not brought back.
-                let outcome = await MeetingNotesGenerator.live.finalNotes(transcript: transcript, ownNotes: "")
+                let outcome = await runSummary(noteID: noteID, transcript: transcript)
                 Self.notesStore(for: ownerID, live: store).updateNote(noteID) {
                     $0.body = MeetingNotesGenerator.passBody(
                         outcome, currentBody: $0.body, warning: warning, hasAudio: audio != nil)
                 }
             }
             readyNoteTitle = title
+            readyNoteID = noteID
             readyAt = Date()
         }
+    }
+
+    // MARK: - Write the summary again
+
+    /// Write a meeting's summary again from its stored transcript, for a note whose pass was
+    /// interrupted, failed or found nothing, or whose summary the person wants redone.
+    ///
+    /// Refuses (returns nil) when the note is gone, has no transcript, has too little speech
+    /// (`hasEnoughSpeech`), or is already being written. It runs in the serial queue behind any
+    /// pass before it. It calls `finalNotes` with no own notes, and writes only on `.notes`,
+    /// through `updateNote`, so the body keeps the "## My notes" block it has when the write
+    /// lands, and a rename, a pin or a delete during the pass holds. On `.failed` or
+    /// `.nothingClear` the body is not touched, and `summaryNotice` holds the sentence the view shows.
+    @discardableResult
+    func rewriteSummary(noteID: UUID) -> Task<Void, Never>? {
+        guard let state, !inFlightIDs.contains(noteID),
+              let note = state.notesStore.notes.first(where: { $0.id == noteID && !$0.isDeleted }),
+              let transcript = note.transcript, MeetingNotesGenerator.hasEnoughSpeech(transcript)
+        else { return nil }
+        let store = state.notesStore
+        let hasAudio = note.audio != nil
+        inFlightIDs.insert(noteID)
+        summaryNotice[noteID] = nil
+        return Task {
+            defer { finishSummary(noteID) }
+            let outcome = await runSummary(noteID: noteID, transcript: transcript)
+            switch outcome {
+            case .notes:
+                store.updateNote(noteID) {
+                    // The warning of the body being replaced stays: it is about the speech.
+                    let warning = MeetingNoteReader.state(of: $0, inFlight: [], modelInstalled: true).lowConfidence
+                        ? MeetingNotesGenerator.lowConfidenceNotice : nil
+                    $0.body = MeetingNotesGenerator.passBody(
+                        outcome, currentBody: $0.body, warning: warning, hasAudio: hasAudio)
+                }
+            case .failed:
+                summaryNotice[noteID] = Self.rewriteFailedNotice
+            case .nothingClear:
+                summaryNotice[noteID] = Self.rewriteNothingClearNotice
+            }
+        }
+    }
+
+    /// The model part of a pass, in the serial queue, with its progress kept for the view.
+    private func runSummary(noteID: UUID, transcript: String) async -> MeetingNotesGenerator.Outcome {
+        let runner = summaryRunner
+        let progress: @Sendable (Int, Int) -> Void = { [weak self] index, total in
+            Task { @MainActor in self?.setProgress(noteID, index: index, total: total) }
+        }
+        return await summaryQueue.run { await runner(transcript, progress) }
+    }
+
+    private func setProgress(_ noteID: UUID, index: Int, total: Int) {
+        guard inFlightIDs.contains(noteID) else { return }
+        summaryProgress[noteID] = SummaryProgress(index: index, total: total)
+    }
+
+    private func finishSummary(_ noteID: UUID) {
+        inFlightIDs.remove(noteID)
+        summaryProgress[noteID] = nil
     }
 
     /// Where a finished meeting's note goes. Normally the live store. After a
@@ -438,9 +530,17 @@ final class MeetingController {
         promptAt = Date()
     }
 
-    func seedReadyForSnapshot(title: String) {
+    func seedReadyForSnapshot(title: String, noteID: UUID? = nil) {
         readyNoteTitle = title
+        readyNoteID = noteID
         readyAt = Date()
+    }
+
+    /// A summary that is writing (`writing` set) or that a rewrite left unwritten (`notice` set).
+    func seedSummaryForSnapshot(noteID: UUID, writing: SummaryProgress? = nil, isWriting: Bool = false, notice: String? = nil) {
+        if isWriting { inFlightIDs.insert(noteID) }
+        summaryProgress[noteID] = writing
+        summaryNotice[noteID] = notice
     }
 
     func seedSessionForSnapshot(_ session: MeetingSession) {
@@ -466,5 +566,22 @@ final class MeetingController {
             status = MeetingNotesGenerator.noModelNotice
         }
         return MeetingNotesGenerator.appendingOwnNotes(status, ownNotes)
+    }
+}
+
+/// Runs one summary at a time. Each job waits for the job before it, so a rewrite never
+/// shares the model with a pass that is still running.
+@MainActor
+final class SummaryQueue {
+    private var tail: Task<Void, Never>?
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () async -> T) async -> T {
+        let previous = tail
+        let job = Task { () -> T in
+            await previous?.value
+            return await work()
+        }
+        tail = Task { _ = await job.value }
+        return await job.value
     }
 }

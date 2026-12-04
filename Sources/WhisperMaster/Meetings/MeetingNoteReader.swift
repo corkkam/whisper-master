@@ -189,14 +189,25 @@ enum MeetingNoteReader {
     /// The real-call check "play 10 lines" sets it.
     static let seekLead: TimeInterval = 15
 
-    /// A stamp this close to the recording's end is the stop time, not a landing time.
+    /// Whether a click on a time in the transcript seeks. **Off until the real call passes the seek
+    /// bar** ("play 10 lines": the click lands on the words, with `seekLead` as it is). `seekTime`
+    /// and the stop-time rule are built and tested, and the view shows the time as plain text
+    /// until this is true.
+    static let timeClickSeeks = false
+
+    /// A stamp this close to the recording's end is the stop time, not a landing time. A turn of
+    /// more than `rowWords` words gets a wider margin: it is what a feed that never confirmed a
+    /// window files at the stop.
     private static let stopStampSlack: TimeInterval = 2
+    private static let longTurnStopStampSlack: TimeInterval = 5
 
     /// Where the player should start for `turn`, or nil. A plain turn has no time. A turn stamped
     /// at the stop time (the final text of a feed that never confirmed a window) offers no seek,
     /// because it holds the whole meeting and would send the player to the end.
     static func seekTime(for turn: Turn, duration: TimeInterval) -> TimeInterval? {
-        guard let seconds = turn.seconds, TimeInterval(seconds) < duration - stopStampSlack else { return nil }
+        guard let seconds = turn.seconds else { return nil }
+        let isLong = turn.text.split(whereSeparator: \.isWhitespace).count > rowWords
+        guard TimeInterval(seconds) < duration - (isLong ? longTurnStopStampSlack : stopStampSlack) else { return nil }
         return max(0, TimeInterval(seconds) - seekLead)
     }
 
@@ -319,6 +330,12 @@ enum MeetingNoteReader {
         let head = head(of: lines)
         if head.lowConfidence || head.notice != nil { return true }
         return footerIndex(in: lines, before: ownNotesIndex(in: lines) ?? lines.count) != nil
+    }
+
+    /// The meeting note a request for `id` opens, or nil (open the list): the note must be stored,
+    /// not deleted, and read as a meeting note.
+    static func openableMeeting(id: UUID, in notes: [Note]) -> Note? {
+        notes.first { $0.id == id && $0.deletedAt == nil && isMeetingNote($0) }
     }
 
     // MARK: - Copy
