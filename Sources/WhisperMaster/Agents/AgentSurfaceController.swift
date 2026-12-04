@@ -380,7 +380,7 @@ final class AgentSurfaceController {
         // What the sessions we are *not* watching have been doing.
         if let event = attention.update(sessions: sessions, watching: attendedSessionID) {
             nudge = event
-            nudgeAt = Date()
+            nudgeAt = AppClock.now
         }
 
         reconcileAttachment()
@@ -516,7 +516,7 @@ final class AgentSurfaceController {
     /// the user never got.
     func holdNudge() {
         guard nudge != nil else { return }
-        nudgeAt = Date()
+        nudgeAt = AppClock.now
     }
 
     func dismissNudge() {
@@ -1120,7 +1120,7 @@ final class AgentSurfaceController {
         self.sessions = sessions.rankedForGlance()
         self.isAvailable = true
         self.nudge = event
-        self.nudgeAt = Date()
+        self.nudgeAt = AppClock.now
     }
 
     func seedForSnapshot(ask: AgentAsk, sessions: [AgentSession]) {

@@ -54,7 +54,7 @@ enum NotchConnectorLinks {
 
     /// How old something is, in the fewest words: the clock time today,
     /// "Yesterday", a weekday inside the week, a date beyond it.
-    static func age(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    static func age(_ date: Date, now: Date = AppClock.now, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return NowPhrase.clock.string(from: date) }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) {

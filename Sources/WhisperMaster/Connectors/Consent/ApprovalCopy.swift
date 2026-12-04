@@ -164,7 +164,7 @@ enum ApprovalCopy {
     static func detail(tool: String,
                        arguments: [String: String],
                        calendar: Calendar = .current,
-                       now: Date = Date()) -> String {
+                       now: Date = AppClock.now) -> String {
         // Every argument goes to the server, one named `connector` too.
         if MCPToolMapping.isMCPTool(tool) { return MCPToolMapping.cardDetail(arguments) }
         // Consumed as they're rendered; whatever is left over is unrecognised and
