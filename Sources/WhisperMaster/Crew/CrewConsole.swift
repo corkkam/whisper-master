@@ -103,6 +103,8 @@ final class CrewConsole {
     var project: String? { agents.project }
     var needsYou: [CrewTask] { tasks.filter(\.needsYou) }
     var depth: CrewDepth { prefs.depth }
+    /// How a task that you type tells you it is done. The app reads it when the result lands.
+    var tellMe: CrewTellMe { prefs.tellMe }
 
     /// The projects to choose from: the one in use, the folders added, then those the events
     /// have shown.
@@ -329,6 +331,11 @@ final class CrewConsole {
         update { $0.depth = depth }
         applyDepth()
         scheduleSummary()
+    }
+
+    /// Never locked: a person may set Quiet while a run works. It changes how the next end is shown.
+    func setTellMe(_ tellMe: CrewTellMe) {
+        update { $0.tellMe = tellMe }
     }
 
     /// A kit that rejects the flags runs Standard, and the saved choice stays for when it is updated.

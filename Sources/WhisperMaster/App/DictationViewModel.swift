@@ -17,6 +17,10 @@ final class DictationViewModel {
     /// tray would otherwise leave the next single tap reading as a "stop").
     /// Settable by the App layer; no-op for headless construction.
     var hotkeyGestureReset: () -> Void = {}
+    /// The Coding page is on screen and the app is in front, so a Crew task that you typed needs no
+    /// notch card, chime or voice at its end: the Stage already says so (`CrewTellMe.route`). Read
+    /// when the result lands. `AppDelegate` sets it. A bare model, as in a test, is never watching.
+    var crewConsoleWatching: () -> Bool = { false }
     private let transcriber: FluidAudioStreamingTranscriber
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
@@ -155,9 +159,18 @@ final class DictationViewModel {
         self.textInjector = textInjector
         // The Desk's answer to a hand-off is read out like any assistant answer.
         state.agents.onDeskReply = { [weak self] raw in self?.speakDeskReply(raw) }
-        // A Crew run's final text lands like any assistant answer: notch, log, voice.
-        state.agents.crewRuns.onResult = { [weak self] task, text, from in
-            self?.presentAnswer(question: task, answer: text, provenance: from)
+        // A Crew run's final text always goes to the log. The notch and the voice follow `CrewTellMe`: a task
+        // that you spoke answers aloud, and a task that you typed does what Tell me says.
+        state.agents.crewRuns.onResult = { [weak self] task, text, from, spoken in
+            guard let self else { return }
+            let route = CrewTellMe.route(
+                spoken: spoken, pref: self.state.agents.crewConsole.tellMe, watching: self.crewConsoleWatching())
+            self.presentAnswer(question: task, answer: text, provenance: from,
+                               showOnNotch: route.notch, speak: route.voice)
+        }
+        // A refusal of a notch Approve, and a click on a face, always show and never speak.
+        state.agents.crewRuns.onNotice = { [weak self] task, text, from in
+            self?.presentAnswer(question: task, answer: text, provenance: from, speak: false)
         }
     }
 
@@ -2081,23 +2094,29 @@ final class DictationViewModel {
     /// Put an assistant answer on every surface that outlives the band: the notch,
     /// the answer log, and the voice. The single place answers land, whatever asked
     /// for them.
+    ///
+    /// `showOnNotch` and `speak` are for a Crew task that you typed (`CrewTellMe`): with no notch the answer
+    /// goes to the log alone, and the chime goes with the notch. Every other caller shows and speaks.
     private func presentAnswer(question: String, answer: String, provenance: String,
-                               logged: Bool = true) {
-        // The question rides along for the expanded band a long answer opens into
-        // (`AppState.shouldShowExpandedAnswer`).
-        state.activeDaySummary = DaySummary(
-            headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
-            question: question)
-        state.daySummaryAt = Date()
+                               logged: Bool = true, showOnNotch: Bool = true, speak: Bool = true) {
+        if showOnNotch {
+            // The question rides along for the expanded band a long answer opens into
+            // (`AppState.shouldShowExpandedAnswer`).
+            state.activeDaySummary = DaySummary(
+                headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
+                question: question)
+            state.daySummaryAt = Date()
+        }
         // The band's line is truncated and gone in seconds; this is where a long
         // answer stays readable.
         if logged {
             state.appendAnswer(question: question, answer: answer, provenance: provenance)
         }
+        guard showOnNotch else { return }
         Feedback.delivered(soundEnabled: state.soundEnabled)
         // No detail: provenance ("From Work Calendar") is chrome worth seeing, not
         // hearing.
-        state.daySummaryWasSpoken = speakAnswer(headline: answer, detail: nil)
+        state.daySummaryWasSpoken = speak && speakAnswer(headline: answer, detail: nil)
     }
 
     /// Clamp the assistant's line to what the band can actually show. The banner is

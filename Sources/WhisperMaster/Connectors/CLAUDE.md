@@ -677,6 +677,8 @@ session, and it never ships, starts or supervises kunai or Shed.
   because the console polls only while the Coding page shows. The same check refuses a kit below
   `CrewRuns.minKit` (0.2.0, the first with `budget.config_dir`, which pins the Claude login), read from the
   shim with no process. The child gets an allowlisted environment (`CrewRuns.environment`). `swift test --filter CrewRunsTests` is the lock.
+  The hand-off starts the run with `spoken: true`, so its final text answers aloud, also after a plan and its Approve.
+  A task typed in the Coding tab is not spoken: `CrewTellMe` decides how it ends.
 - **`list_coding_tasks`** is `.read` and lists the sessions the client already holds
   (`AgentSurfaceController.heldSessions`, kunai's and Shed's, at most 10 rows). It opens no
   socket. It sets the taint flag: titles and status come from another program.

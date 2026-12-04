@@ -20,6 +20,7 @@ final class CrewPrefsTests: XCTestCase {
         XCTAssertNil(prefs.project)
         XCTAssertEqual(prefs.projects, [])
         XCTAssertEqual(prefs.depth, .standard)
+        XCTAssertEqual(prefs.tellMe, .notch)
         XCTAssertEqual(prefs.dismissed, [])
     }
 
@@ -28,6 +29,7 @@ final class CrewPrefsTests: XCTestCase {
         prefs.project = "/a"
         prefs.projects = ["/a", "/b"]
         prefs.depth = .deep
+        prefs.tellMe = .notchAndVoice
         prefs.dismiss("t-1")
         prefs.dismiss("t-2")
         prefs.save(defaults)
@@ -46,6 +48,22 @@ final class CrewPrefsTests: XCTestCase {
         XCTAssertEqual(prefs.projects, [])
         defaults.set(Data("not json".utf8), forKey: CrewPrefs.defaultsKey)
         XCTAssertEqual(CrewPrefs.load(defaults), CrewPrefs())
+    }
+
+    /// A blob from before Tell me, and a value that no build knows, load with the default.
+    func testAnOldBlobLoadsWithTheNotchAndAnUnknownTellMeIsTheNotch() {
+        defaults.set(Data(#"{"project":"/a","depth":"deep","dismissed":["t-1"]}"#.utf8), forKey: CrewPrefs.defaultsKey)
+        var prefs = CrewPrefs.load(defaults)
+        XCTAssertEqual(prefs.tellMe, .notch)
+        XCTAssertEqual(prefs.depth, .deep)
+        XCTAssertEqual(prefs.dismissed, ["t-1"])
+        for blob in [#"{"tellMe":"shout"}"#, #"{"tellMe":7}"#, #"{"tellMe":null}"#] {
+            defaults.set(Data(blob.utf8), forKey: CrewPrefs.defaultsKey)
+            XCTAssertEqual(CrewPrefs.load(defaults).tellMe, .notch, blob)
+        }
+        prefs.tellMe = .quiet
+        prefs.save(defaults)
+        XCTAssertEqual(CrewPrefs.load(defaults).tellMe, .quiet)
     }
 
     func testDismissedKeepsTheNewestFifty() {
