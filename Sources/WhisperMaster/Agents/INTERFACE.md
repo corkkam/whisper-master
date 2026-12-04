@@ -2,7 +2,7 @@
 component: Agents
 owner: c-agents
 interface_version: 1
-last_verified: 2026-11-27
+last_verified: 2026-12-04
 verified_by: cd whisper-master && swift test --filter AgentRevealTests --filter AgentReplayGatingTests --filter AgentDeskTests --filter AgentAskTests --filter KunaiEventStreamTests --filter ShedAgentsTests
 ---
 # Agents interface
@@ -54,7 +54,7 @@ The app is a client of two coding-agent servers, kunai and Shed. This folder fin
 - `apply(_:)` is internal so tests can feed frames. Keep it callable.
 - `AgentFleet.isPushing` is true once a stream object exists, not once a frame arrives. It sets the poll cadence.
 - Shed agents stay out of `sessions`, because those rows attach to kunai sockets by id.
-- Crew sessions also stay out of `sessions`. `CrewAgents` reads `~/.crew/events.jsonl` and the `.crew/crew.json` of each project that the events name, and writes only `~/.crew/STOP`. `CrewRuns` starts `crew run` (`start`, `approveExisting`, `cancel`, `depth`) and holds its question. `CrewConsole` is the Crew page's model.
+- Crew sessions also stay out of `sessions`. `CrewAgents` reads `~/.crew/events.jsonl` and each named project's `.crew/crew.json`, and writes only `~/.crew/STOP`. `CrewRuns` starts `crew run` (`start(_:project:spoken:)`, `approveExisting`, `cancel`, `depth`) and holds its question. Final text goes to `onResult` (with `spoken`), notices to `onNotice`. `CrewConsole` is the Crew page's model. It holds `tally`, `trace` and `drafts` (`CrewDraft`: unsent text).
 - `AgentChangeSet.revert` nil means "not asked". Never show it as safe.
 
 ## Do not

@@ -1661,18 +1661,24 @@ enum SnapshotMode {
             ("idle", .idle, 1100, false, draft),
             ("idle-no-reading", .idleNoReading, 1100, false, draft),
             ("idle-old-kit", .idleOldKit, 1100, false, draft),
-            ("running", .running, 1100, false, "Fix the chord latency on cold start"),
+            ("running", .running, 1100, false, "Then add a test for the warm start"),
+            ("running-full", .runningFull, 1100, false, "Then add a test for the warm start"),
+            ("running-narrow", .runningFull, 700, false, "Then add a test for the warm start"),
             ("external", .external, 1100, false, ""),
             ("deciding", .deciding, 1100, false, ""),
             ("deciding-open", .deciding, 1100, true, ""),
+            ("deciding-multi", .decidingMulti, 1100, false, ""),
+            ("deciding-held", .decidingHeld, 1100, false, ""),
             ("finished-changed", .finishedChanged, 1100, false, ""),
             ("finished-failed", .finishedFailed, 1100, false, ""),
             ("stopped", .stopped, 1100, false, draft),
             ("narrow", .idle, 700, false, draft),
+            ("tasks-long", .tasksLong, 1100, false, draft),
         ]
         for (name, shot, width, open, text) in shots {
             let state = AppState()
             seedCrewConsole(state, shot)
+            state.agents.crewConsole.drafts.draft = text
             render(
                 VStack(alignment: .leading, spacing: 26) {
                     VStack(alignment: .leading, spacing: 7) {
@@ -1681,8 +1687,7 @@ enum SnapshotMode {
                             .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
                         Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
                     }
-                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open,
-                                    initialDraft: text)
+                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open)
                 }
                 .frame(width: width, alignment: .leading)
                 .padding(.horizontal, 44)
@@ -1710,8 +1715,8 @@ enum SnapshotMode {
     }
 
     private enum CrewShot {
-        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, external, deciding
-        case finishedChanged, finishedFailed, stopped
+        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, runningFull, external, deciding
+        case decidingMulti, decidingHeld, finishedChanged, finishedFailed, stopped, tasksLong
     }
 
     /// One state of the console: the team, the run, the history and the limits it would read.
@@ -1722,10 +1727,19 @@ enum SnapshotMode {
         let runs = state.agents.crewRuns
         let day: TimeInterval = 86_400
         func face(_ name: String, _ role: AgentFaceRole, _ face: AgentFaceState,
-                  group: String? = nil) -> AgentRailItem {
+                  group: String? = nil, detail: String? = nil) -> AgentRailItem {
             AgentRailItem(id: project + "/" + name.lowercased(),
                           identity: AgentFaceIdentity(name: name, role: role), state: face,
-                          discussionGroup: group)
+                          detail: detail, discussionGroup: group)
+        }
+        // A trace from marks: an agent, a kind, and the seconds after the start that it began and ended.
+        func trace(from begin: Date, startKnown: Bool = true,
+                   _ marks: [(String, CrewTrace.Kind, TimeInterval, TimeInterval?)]) -> CrewTrace {
+            // In time order, as the events arrive, so a lane is ordered by its first mark.
+            CrewTrace(start: startKnown ? begin : nil, marks: marks.sorted { $0.2 < $1.2 }.map {
+                CrewTrace.Mark(agent: $0.0, kind: $0.1, at: begin.addingTimeInterval($0.2),
+                               to: begin.addingTimeInterval($0.3 ?? $0.2))
+            })
         }
         func team(lead: AgentFaceState, _ others: [AgentFaceState] = [.idle, .idle, .idle, .idle],
                   group: String? = nil) -> [AgentRailItem] {
@@ -1766,15 +1780,38 @@ enum SnapshotMode {
             model: "opus", effort: "high",
             record: record(["task": "Rename the settings tab",
                             "result": "The run ended with an error before it wrote a plan."]))
-        let tasks = [
-            changed,
-            CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
-                     at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan),
-            CrewTask(id: "t-20261127-2117-0226", project: project, title: "Fix appcast text", state: .waiting,
-                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true),
-            CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
-                     at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1),
-        ]
+        // A plan that a terminal asked, so this app does not hold it: the second plan of the pager.
+        let terminalPlanID = "t-20261127-2117-0226"
+        let terminalPlan = CrewPlan(
+            title: "Fix appcast text", goal: "Correct the release note text in the appcast for 1.4.1.",
+            files: ["Resources/appcast.xml"], steps: ["Edit the text", "Run the release checks"],
+            question: "Should the note name the fix or the feature?", gates: [], advisers: ["Maya"])
+        func terminalTask(plan: CrewPlan?) -> CrewTask {
+            CrewTask(id: terminalPlanID, project: project, title: "Fix appcast text", state: .waiting,
+                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true, plan: plan)
+        }
+        let waiting = CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
+                               at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan)
+        let explained = CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
+                                 at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1)
+        var tasks = [changed, waiting, terminalTask(plan: shot == .decidingHeld ? terminalPlan : nil), explained]
+        // One plan waits: no pager.
+        if shot == .deciding { tasks.removeAll { $0.id == terminalPlanID } }
+        if shot == .tasksLong {
+            // A month of work: the list scrolls past 420 pt, and the 40 rows of `CrewHistory.rowLimit` stay inside the card.
+            let titles = ["Fix chord latency", "Rename the settings tab", "Explain the rail", "Add retry to sync",
+                          "Cut the model load time", "Write the sync tests", "Fix appcast text", "Tidy the meeting list"]
+            var older: [CrewTask] = []
+            for index in 0..<26 {
+                let age: TimeInterval = Double(index + 1) * 0.9 * day
+                let cost: Double = 0.4 + Double(index % 7) * 0.31
+                let state: CrewTask.State = index % 5 == 3 ? .noChange : .changed
+                older.append(CrewTask(
+                    id: "t-202611-\(index)", project: project, title: titles[index % titles.count], state: state,
+                    at: now.addingTimeInterval(-age), costUSD: cost, runCount: 1))
+            }
+            tasks = [changed, waiting, terminalTask(plan: nil)] + older
+        }
         func budget(known: Bool) -> CrewBudget? {
             let reading = known
                 ? "\"unknown\":false,\"age_s\":7200"
@@ -1794,26 +1831,70 @@ enum SnapshotMode {
         var members: [AgentRailItem] = []
         var picked: String?
         var tally = CrewRunTally()
+        var drawn = CrewTrace()
+        let task = "Fix the chord latency on cold start"
         switch shot {
         case .setup, .setupOldKit: break
-        case .idle, .idleNoReading, .idleOldKit: members = team(lead: .idle)
+        case .idle, .idleNoReading, .idleOldKit, .tasksLong: members = team(lead: .idle)
         case .running:
             members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
+            members[0].detail = "editing"
             tally = CrewRunTally(edits: 2, tests: 1, huddles: 1, blocked: 0)
-            runs.seedForSnapshot(running: CrewRuns.Run(
-                task: "Fix the chord latency on cold start", project: project, taskID: nil))
-        case .external: members = team(lead: .working, [.idle, .working, .idle, .idle])
-        case .deciding:
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            // The strip shows a run that began at or after the app's start of it, here the same moment.
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 5, 14), ("atlas", .huddle, 22, 31), ("maya", .huddle, 22, 31),
+                ("quinn", .huddle, 22, 31), ("maya", .read, 35, 50), ("atlas", .edit, 58, nil),
+                ("atlas", .edit, 66, nil), ("quinn", .test, 92, nil), ("atlas", .test, 104, nil),
+            ])
+        case .runningFull:
+            // Eleven agents, seven busy besides the lead: the ring is full, three wait, the strip has six lanes.
+            members = [
+                face("Atlas", .lead, .working, detail: "delegating"),
+                face("Maya", .pm, .discussing, group: "huddle"),
+                face("Theo", .architect, .discussing, group: "huddle"),
+                face("Quinn", .qa, .working, detail: "tests"),
+                face("Iris", .design, .working, detail: "editing"),
+                face("Pixel", .component, .working, detail: "editing"),
+                face("Scribe", .component, .working, detail: "reading"),
+                face("Tapper", .component, .thinking),
+                face("Juno", .user, .idle), face("Nova", .marketing, .idle), face("Herald", .component, .idle),
+            ]
+            tally = CrewRunTally(edits: 11, tests: 5, huddles: 1, blocked: 1)
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 4, 18), ("scribe", .read, 8, 30), ("atlas", .huddle, 24, 36),
+                ("maya", .huddle, 24, 36), ("theo", .huddle, 24, 36), ("theo", .read, 38, 60),
+                ("scribe", .edit, 44, nil), ("maya", .read, 40, 52), ("scribe", .edit, 52, nil),
+                ("scribe", .edit, 58, nil), ("iris", .edit, 60, nil), ("pixel", .edit, 66, nil),
+                ("atlas", .edit, 70, nil), ("iris", .edit, 72, nil), ("atlas", .edit, 76, nil),
+                ("quinn", .test, 30, nil), ("pixel", .edit, 80, nil), ("iris", .edit, 88, nil),
+                ("scribe", .read, 90, 110), ("tapper", .read, 95, 120), ("maya", .edit, 100, 101),
+                ("pixel", .test, 102, nil), ("quinn", .test, 118, nil), ("atlas", .test, 120, nil),
+                ("quinn", .blocked, 130, nil), ("iris", .edit, 140, nil), ("quinn", .test, 150, nil),
+            ])
+        case .external:
+            members = team(lead: .working, [.idle, .working, .idle, .idle])
+            members[0].detail = "reading"
+            // A run that a terminal started: no run.start was read, so the axis begins at the first mark.
+            drawn = trace(from: now.addingTimeInterval(-170), startKnown: false, [
+                ("atlas", .read, 0, 14), ("atlas", .edit, 36, nil), ("quinn", .test, 74, nil),
+                ("atlas", .edit, 90, nil), ("quinn", .test, 128, nil), ("atlas", .read, 150, 162),
+            ])
+        case .deciding, .decidingMulti, .decidingHeld:
             members = team(lead: .waiting)
             runs.seedForSnapshot(
                 waiting: CrewRuns.Run(task: "Add retry to sync", project: project, taskID: planID),
                 question: "Should a 429 retry, or only a 5xx?", lastResult: "Plan ready.")
+            // The held plan is the first of the pager; the other came from a terminal and is not this app's.
+            if shot == .decidingHeld { picked = terminalPlanID }
         case .finishedChanged: members = team(lead: .done); picked = changed.id
         case .finishedFailed: members = team(lead: .error); picked = failed.id
         case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
         }
         if !settingUp {
-            state.agents.crew.seedTeamForSnapshot(project: project, team: members, stopped: shot == .stopped, tally: tally)
+            state.agents.crew.seedTeamForSnapshot(
+                project: project, team: members, stopped: shot == .stopped, tally: tally, trace: drawn)
         }
         console.seedForSnapshot(
             // A kit below `CrewRuns.minKit`: the setup page says so and the app starts nothing on it.
@@ -1822,7 +1903,7 @@ enum SnapshotMode {
             inFlight: shot == .external,
             budget: settingUp ? nil : budget(known: shot != .idleNoReading),
             taskCap: shot == .idleOldKit || settingUp ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
-            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} stops at $2.00",
+            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} this run stops at $2.00",
             kitOutdated: shot == .idleOldKit, selectedTaskID: picked)
     }
 

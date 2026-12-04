@@ -13,13 +13,28 @@ struct CrewStageView: View {
     let since: Date?
     /// The question a waiting run asks, for a plan whose file is not read yet.
     var question: String?
-    @Binding var note: String
-    var planOpenAtStart = false
-    /// Puts a task's text back in the composer.
+    /// Where the typing goes. The note takes it while a plan waits.
+    let field: FocusState<CrewFocus?>.Binding
+    /// Puts a task's text in the composer, for the person to edit.
     var runAgain: (String) -> Void = { _ in }
+    /// The whole plan shows or not. A plan drawn open at the start is what the snapshot renderer asks for.
+    @State private var open: Bool
 
     @Environment(\.isSnapshot) private var isSnapshot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(console: CrewConsole, team: [AgentRailItem], running: CrewRuns.Run?, since: Date?, question: String? = nil,
+         field: FocusState<CrewFocus?>.Binding, planOpenAtStart: Bool = false,
+         runAgain: @escaping (String) -> Void = { _ in }) {
+        self.console = console
+        self.team = team
+        self.running = running
+        self.since = since
+        self.question = question
+        self.field = field
+        self.runAgain = runAgain
+        _open = State(initialValue: planOpenAtStart)
+    }
 
     private var lead: String? { team.first { $0.identity.role == .lead }?.identity.name }
     private var leadName: String { lead ?? "The Crew" }
@@ -258,6 +273,7 @@ struct CrewStageView: View {
                         elapsed
                         Button("Stop this run") { console.stopRun() }
                             .secondaryButton()
+                            .keyboardShortcut(".", modifiers: .command)
                             .overlay(Capsule(style: .continuous).strokeBorder(CrewInk.danger.opacity(0.55), lineWidth: 1)
                                 .allowsHitTesting(false))
                     }
@@ -271,9 +287,14 @@ struct CrewStageView: View {
                 }
             }
             CrewConstellation(items: team, running: true)
-            Text("Now: \(leadName) \(CrewConstellationLayout.now(team))")
-                .font(Typography.subheadline)
-                .foregroundStyle(CrewInk.secondary)
+            traceStrip(external: external)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Now: \(leadName) \(CrewConstellationLayout.now(team))")
+                    .font(Typography.subheadline)
+                    .foregroundStyle(CrewInk.secondary)
+                Spacer(minLength: 0)
+                lastEvent
+            }
             tallyStrip(known: !external)
             if !external, let line = console.depthSummary {
                 Text(line).font(Typography.monoSmall).tracking(1).textCase(.uppercase)
@@ -287,9 +308,38 @@ struct CrewStageView: View {
             if isSnapshot {
                 readout("2:41")
             } else {
-                Text(since, style: .relative)
+                Text(since, style: .timer)
                     .font(Typography.monoSmall).monospacedDigit().foregroundStyle(CrewInk.tertiary)
+                    .fixedSize()
             }
+        }
+    }
+
+    /// What the run did, in time. A run that this app started shows its own trace only: until its
+    /// `run.start` is read, the trace is the last run's, so it stays hidden.
+    @ViewBuilder private func traceStrip(external: Bool) -> some View {
+        let trace = console.trace
+        let mine = external || since.map { trace.belongs(toRunStartedAt: $0) } ?? false
+        if mine, trace.axis != nil {
+            CrewTraceStrip(trace: trace, team: team, external: external)
+        }
+    }
+
+    /// How long ago the newest event of the project came. It states a fact and never says "hung": a long
+    /// turn of thinking writes no event.
+    @ViewBuilder private var lastEvent: some View {
+        if let last = console.trace.lastAt {
+            HStack(spacing: 6) {
+                Text("Last event").monoLabel().foregroundStyle(CrewInk.tertiary)
+                if isSnapshot {
+                    readout("0:07")
+                } else {
+                    Text(last, style: .timer)
+                        .font(Typography.monoSmall).monospacedDigit().foregroundStyle(CrewInk.tertiary)
+                        .fixedSize()
+                }
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -302,7 +352,7 @@ struct CrewStageView: View {
         return HStack(alignment: .top, spacing: 0) {
             ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
                 if index > 0 { Rectangle().fill(CrewInk.hairline).frame(width: 1, height: 38) }
-                count(cell.label, cell.count, alert: cell.alert, unread: unread)
+                count(cell.label, cell.count, alert: cell.alert, kind: cell.kind, unread: unread)
                     .padding(.leading, index > 0 ? 16 : 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -313,27 +363,35 @@ struct CrewStageView: View {
     }
 
     /// The four counts with a label that agrees with each number: "1 Test", "2 Tests". Blocked stays as it is.
-    static func tallyCells(_ tally: CrewRunTally) -> [(label: String, count: Int, alert: Bool)] {
-        func cell(_ one: String, _ many: String, _ count: Int, alert: Bool = false) -> (label: String, count: Int, alert: Bool) {
-            (count == 1 ? one : many, count, alert)
+    /// Each carries the shape of its mark in the strip, so the counters are its legend.
+    static func tallyCells(_ tally: CrewRunTally) -> [(label: String, count: Int, alert: Bool, kind: CrewTrace.Kind)] {
+        func cell(_ one: String, _ many: String, _ count: Int, _ kind: CrewTrace.Kind,
+                  alert: Bool = false) -> (label: String, count: Int, alert: Bool, kind: CrewTrace.Kind) {
+            (count == 1 ? one : many, count, alert, kind)
         }
-        return [cell("Edit", "Edits", tally.edits), cell("Test", "Tests", tally.tests),
-                cell("Huddle", "Huddles", tally.huddles), cell("Blocked", "Blocked", tally.blocked, alert: true)]
+        return [cell("Edit", "Edits", tally.edits, .edit), cell("Test", "Tests", tally.tests, .test),
+                cell("Huddle", "Huddles", tally.huddles, .huddle),
+                cell("Blocked", "Blocked", tally.blocked, .blocked, alert: true)]
     }
 
-    private func count(_ label: String, _ value: Int, alert: Bool, unread: Bool) -> some View {
+    private func count(_ label: String, _ value: Int, alert: Bool, kind: CrewTrace.Kind, unread: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(unread ? "\u{2014}" : "\(value)")
                 .font(Typography.metric)
                 .tracking(Typography.metricTracking)
                 .monospacedDigit()
-                .foregroundStyle(value == 0 || unread ? CrewInk.tertiary : (alert ? CrewInk.warning : CrewInk.text))
-            Text(label).monoLabel().foregroundStyle(CrewInk.tertiary)
+                .foregroundStyle(value == 0 || unread ? CrewInk.tertiary : (alert ? CrewInk.danger : CrewInk.text))
+            HStack(spacing: 6) {
+                CrewMarkGlyph(kind: kind)
+                Text(label).monoLabel().foregroundStyle(CrewInk.tertiary)
+            }
         }
     }
 
     // MARK: Waiting for a decision
 
+    /// The order is the order of the decision: the plan in rows, the question, the note, the two buttons, and
+    /// only then the whole plan. Nothing above the buttons grows when the plan opens.
     private func deciding(_ task: CrewTask) -> some View {
         let days = Int(Date().timeIntervalSince(task.at) / 86400)
         let cap = console.taskCap?.value
@@ -342,12 +400,18 @@ struct CrewStageView: View {
             : ""
         let old = days >= 1 ? "The plan is \(days) day\(days == 1 ? "" : "s") old. " : ""
         let noPlan = task.plan == nil && question == nil
+        let blocked = CrewConsole.approveBlocked(held: console.heldPlanID, shown: task.id)
+        let pager = CrewConsole.pager(needsYou: console.needsYou, shown: task.id)
         return VStack(alignment: .leading, spacing: 16) {
             header(.waiting, word: "Asks", title: "\(leadName) has a plan") {
-                readout("waiting " + CrewInk.age(Date().timeIntervalSince(task.at)))
+                HStack(spacing: 12) {
+                    if let pager { pagerControls(pager) }
+                    readout("waiting " + CrewInk.age(Date().timeIntervalSince(task.at)))
+                }
             }
             CrewConstellation(items: team, compact: true, advisers: task.plan?.advisers ?? [])
-            CrewPlanSummary(plan: task.plan, title: task.title, question: question, startsOpen: planOpenAtStart)
+            CrewPlanSummary(plan: task.plan, title: task.title, question: question, expanded: open)
+            noteField(task)
             Text(spent + old + "Approve starts a second run.")
                 .font(Typography.caption)
                 .foregroundStyle(CrewInk.tertiary)
@@ -357,27 +421,79 @@ struct CrewStageView: View {
             }
             HStack(spacing: 12) {
                 Button("Approve and continue") {
-                    console.approve(note: note, taskID: task.id)
-                    if console.notice == nil { note = "" }
+                    console.approve(note: console.drafts.note(for: task.id), taskID: task.id)
                 }
                 .primaryButton()
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(noPlan)
+                .disabled(noPlan || blocked)
                 Button("Not now") { console.notNow() }.textButton()
-                if noPlan {
+                if blocked {
+                    Text(CrewConsole.approveHeldFirst).font(Typography.caption).foregroundStyle(CrewInk.warning)
+                } else if noPlan {
                     Text(CrewConsole.noPlan).font(Typography.caption).foregroundStyle(CrewInk.tertiary)
                 }
             }
+            if let plan = task.plan { CrewPlanDetails(plan: plan, open: $open) }
+        }
+    }
+
+    /// "1 of 2" and two chevrons that put the other plans that wait on the Stage.
+    private func pagerControls(_ pager: CrewConsole.Pager) -> some View {
+        HStack(spacing: 4) {
+            Button { if let id = pager.previous { console.selectedTaskID = id } } label: {
+                Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+            }
+            .iconButton(size: 24, tooltip: "Previous plan")
+            .disabled(pager.previous == nil)
+            .accessibilityLabel("Previous plan")
+            readout(pager.words)
+            Button { if let id = pager.next { console.selectedTaskID = id } } label: {
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+            }
+            .iconButton(size: 24, tooltip: "Next plan")
+            .disabled(pager.next == nil)
+            .accessibilityLabel("Next plan")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Plan " + pager.words)
+    }
+
+    /// The note that goes with Approve. It is focused when the plan appears and its note is empty, and Command-Return
+    /// there approves. It answers this plan only (`CrewDraft.note(for:)`): another plan shows an empty note.
+    private func noteField(_ task: CrewTask) -> some View {
+        let placeholder = "Add a note that goes with your approval."
+        let note = Binding(get: { console.drafts.note(for: task.id) }, set: { console.drafts.setNote($0, for: task.id) })
+        return CrewPlanSummary.row("Note") {
+            Group {
+                if isSnapshot {
+                    Text(note.wrappedValue.isEmpty ? placeholder : note.wrappedValue)
+                        .foregroundStyle(note.wrappedValue.isEmpty ? CrewInk.tertiary : CrewInk.text)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                } else {
+                    TextField("", text: note, prompt: Text(placeholder).foregroundStyle(CrewInk.tertiary), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...3)
+                        .foregroundStyle(CrewInk.text)
+                        .tint(CrewInk.person)
+                        .focused(field, equals: .note)
+                        .accessibilityLabel("Note for the plan")
+                }
+            }
+            .padding(.horizontal, Theme.Space.md)
+            .padding(.vertical, Theme.Space.sm)
+            .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(CrewInk.control))
         }
     }
 
     // MARK: Done
 
     /// The word and the headline of a task that is over. A run that a guard cut at its cap is not a
-    /// failure, and does not read as one.
+    /// failure, and does not read as one. A change names its files only when the record lists some.
     static func words(_ task: CrewTask) -> (word: String, headline: String) {
         switch task.state {
-        case .changed: return ("Done", "Changed")
+        case .changed:
+            let count = task.record?.files?.count ?? 0
+            return ("Done", count > 0 ? "Changed \(count) file\(count == 1 ? "" : "s")" : "Changed")
         case .noChange: return ("Done", "No change")
         case .blocked: return ("Blocked", "The run is blocked")
         case .stopped:
@@ -388,44 +504,68 @@ struct CrewStageView: View {
         }
     }
 
+    /// The answer as the card reads it: the first sentence is the headline, as on the notch, and the rest is the
+    /// body. A first sentence that is not one plain line, or that is longer than `headlineLimit`, is no
+    /// headline: a slab of title type is not one, so the whole answer is the body.
+    static func verdict(_ answer: String) -> (headline: String?, body: String?) {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return (nil, nil) }
+        let (lead, rest) = AgentReplyDocument.firstSentence(text)
+        guard lead.count <= headlineLimit, !lead.contains("\n") else { return (nil, text) }
+        return (lead, rest)
+    }
+
+    static let headlineLimit = 200
+
     private func finished(_ task: CrewTask) -> some View {
         let words = Self.words(task)
         let kind = CrewStateGlyph.kind(for: task.state)
         let answer = console.answerText(for: task)
-        let again = task.state != .changed && task.state != .noChange
+        let verdict = answer.map(Self.verdict) ?? (nil, nil)
+        let ended = task.state == .changed || task.state == .noChange
         return VStack(alignment: .leading, spacing: 14) {
             header(kind, word: words.word, title: words.headline) { meta(task) }
             Text(task.title)
-                .font(Typography.body)
+                .font(Typography.subheadline)
                 .foregroundStyle(CrewInk.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .truncationMode(.tail)
             CrewConstellation(items: team, compact: true)
-            if let answer, !answer.isEmpty {
-                Text(answer)
-                    .font(Typography.body)
-                    .foregroundStyle(CrewInk.text)
-                    .lineLimit(6)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 14)
-                    .overlay(alignment: .leading) { Rectangle().fill(CrewInk.machine.opacity(0.5)).frame(width: 2) }
+            if verdict.0 != nil || verdict.1 != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let headline = verdict.0 {
+                        Text(headline)
+                            .font(Typography.title)
+                            .tracking(Typography.titleTracking)
+                            .foregroundStyle(CrewInk.text)
+                            .lineLimit(3)
+                    }
+                    if let body = verdict.1 {
+                        Text(body).font(Typography.body).foregroundStyle(CrewInk.text).lineLimit(4)
+                    }
+                }
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) { Rectangle().fill(CrewInk.machine.opacity(0.5)).frame(width: 2) }
             } else {
                 Text("No record of this run is on disk.").font(Typography.subheadline).foregroundStyle(CrewInk.tertiary)
             }
             if task.record?.branch != nil || task.record?.pr != nil {
                 HStack(spacing: 8) {
-                    if let branch = task.record?.branch { OnInkChip(branch) }
+                    if let branch = task.record?.branch { CopyChip(branch) }
                     if let link = task.record?.pr { OnInkChip(CrewInk.pullNumber(link).map { "PR #" + $0 } ?? "PR", tint: CrewInk.machine) }
+                    Spacer(minLength: 0)
                 }
             }
             if let files = task.record?.files, !files.isEmpty { fileList(files, untracked: task.record?.untracked ?? 0) }
             HStack(spacing: 8) {
-                if again { Button("Run again") { runAgain(task.record?.task ?? task.title) }.outlinedButton() }
+                if !ended { Button("Run again") { runAgain(task.record?.task ?? task.title) }.outlinedButton() }
                 if let link = task.record?.pr, CrewRunRecord.isPullRequest(link), let url = URL(string: link) {
                     Button("Open pull request") { NSWorkspace.shared.open(url) }.outlinedButton()
                         .nativeTooltip(url.host)
                 }
+                if ended { Button("Follow up") { runAgain(CrewDraft.followUp(for: task)) }.textButton() }
                 if let answer, !answer.isEmpty {
                     Button("Copy answer") {
                         NSPasteboard.general.clearContents()
@@ -516,5 +656,40 @@ private struct CrewStageShell<Content: View>: View {
             .overlay { shape.strokeBorder(CrewInk.hairline, lineWidth: 1) }
             .shadow(color: Theme.shadowCard.color, radius: Theme.shadowCard.radius, x: 0, y: Theme.shadowCard.y)
             .onDarkSurface()
+    }
+}
+
+/// A branch name on ink. A click copies it and the chip says so for a moment. The name was checked when the
+/// record was read (`CrewRunRecord.safeBranch`), so it is safe to paste into a shell.
+private struct CopyChip: View {
+    let name: String
+    @State private var copied = false
+
+    init(_ name: String) { self.name = name }
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(name, forType: .string)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 9, weight: .semibold))
+                Text(copied ? "Copied" : name).lineLimit(1)
+            }
+            .font(Typography.monoSmall)
+            .foregroundStyle(copied ? CrewInk.good : CrewInk.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule(style: .continuous).fill(CrewInk.control))
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .nativeTooltip("Copy branch name")
+        .accessibilityLabel("Copy branch name \(name)")
     }
 }
