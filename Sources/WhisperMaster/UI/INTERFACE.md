@@ -3,7 +3,7 @@ component: UI
 owner: c-ui
 interface_version: 1
 last_verified: 2026-12-04
-verified_by: cd whisper-master && swift test --filter NotchHoverGestureTests --filter "NotchSurfaceLayoutTests|NotchQuickActions|ApprovalCopyTests|NotchAgentPanelTests|OnboardingCopyTests|ReleaseChannelTests|NotchCaptureMarksTests"
+verified_by: cd whisper-master && swift test --filter NotchHoverGestureTests --filter "NotchSurfaceLayoutTests|NotchQuickActions|ApprovalCopyTests|NotchAgentPanelTests|OnboardingCopyTests|ReleaseChannelTests|NotchCaptureMarksTests|NotchBandTests"
 ---
 # UI interface
 
@@ -16,7 +16,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 ## Entry points
 
 - Tokens: `Theme` (colors, `Space`, `Shadow`, `Motion`, `Notch`, `Sticky`), `Typography`, `BrandFont.registerAll()`, `BrandAsset`, `BrandLogo`. Surface modifiers: `.glassCard()`, `.glassTile()`, `.glassPanel()`, `.card()`.
-- Dictation notch: `DictationPillWindow` (`show()`, `hide()`, `setInteractive(_:)`), `DictationPillContent`, `DictationStatusView`, `NotchActivity.resolve(from:)`, `NotchGeometry`, `NotchSurfaceWidth`, `NotchSurfaceLayout`, `NotchBannerRow`, `NotchCaptureMarks`, `NotchApprovalBanner.thickness(for:banner:)`, `PointerScreen.current()`.
+- Dictation notch: `DictationPillWindow` (`show()`, `hide()`, `setInteractive(_:)`), `DictationPillContent`, `DictationStatusView`, `NotchActivity.resolve(from:)`, `NotchBand`, `NotchGeometry`, `NotchSurfaceWidth`, `NotchSurfaceLayout`, `NotchBannerRow`, `NotchCaptureMarks`, `NotchApprovalBanner.thickness(for:banner:)`, `PointerScreen.current()`.
 - `Components/`: the button ladder `.primaryButton()` to `.destructiveButton()`, `.iconButton()`, `.onDarkSurface()`. Cursor bridges `.pointerCursor()`, `.iBeamCursor()`, `.nativeTooltip()`. Also `SecretField`.
 - `Settings/`: `SettingsView` and `SettingsSection` host each `*SettingsView` page. Shared pieces: `SettingsCard`, `SettingsRow`, `StatTile`, `Chip`, `RowTag`, `ThemeToggle`.
 - `QuickActions/`: `NotchQuickActionsWindow` (`start()`, `stop()`, `suspend()`, `resume()`, `dismiss()`), `NotchQuickActionsModel`, `NotchConnectorLinks.isOpenable(_:)`.
@@ -35,7 +35,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 
 - `NotchActivity.resolve` keeps the branch order of `DictationStatusView`.
 - The panel is sized once. A new banner height feeds `maxBandThickness`.
-- An interactive banner must join `allowsHitTesting` and `setInteractive`. Passive parts and a `NotchTapTarget.none` band take no click.
+- A band is one `NotchBand` case and one row. Passive parts and a `NotchTapTarget.none` band take no click.
 - `extraWing` must not read `ambientSlot` (stack overflow).
 - A capture session always shows on the notch. Marks take no clicks.
 - The hover band shows only while open. Hover is polled at 0.06 s. Tabs switch on click only.
@@ -43,7 +43,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 - Onboarding strings live in `OnboardingCopy`.
 - `Theme.Sticky` order is append-only, because `Note.colorIndex` is stored.
 - Every `NSViewRepresentable` overlay needs the `\.isSnapshot` gate, because `ImageRenderer` cannot draw it.
-- A tick that writes a frame every time is a permanent cost. Guard each AppKit write by change.
+- Guard each AppKit write on a tick by change. An unguarded write is a permanent cost.
 
 ## Architecture
 

@@ -144,10 +144,6 @@ final class AppState {
     /// `daySummaryDuration`: the user asked, and is reading a sentence rather than
     /// checking a checkmark.
     static let commandAnswerDuration: TimeInterval = 10
-    /// How long the interactive "when should this reminder be?" prompt stays down
-    /// awaiting a tap. Generous, but bounded — if the user walks away it retracts
-    /// (and no reminder is created, since none of the times were chosen).
-    static let reminderTimePromptDuration: TimeInterval = 30
     /// How long a "what's my day" answer stays down in the notch. Longer than the
     /// other hints — the user asked for it and is reading a few facts.
     static let daySummaryDuration: TimeInterval = 12
@@ -266,11 +262,6 @@ final class AppState {
     /// reminder rolls it to its next occurrence instead of completing it — the box
     /// has to stay checked either way, or the tick reads as having done nothing.
     var dueReminderCompleted: Bool = false
-    /// A spoken reminder that named no time — surfaced as an interactive notch
-    /// quick-prompt ("when?"). Transient; set by the view model when a reminder
-    /// command lands without a time, cleared once the user picks or it expires.
-    var pendingReminderPrompt: PendingReminderPrompt?
-    var pendingReminderPromptAt: Date?
     /// A brief "note saved" / "reminder set" line shown in the notch right after a
     /// voice command routes into Notes & Reminders (the paste is suppressed, so
     /// this is the only feedback). Transient; auto-expired by the refresh loop.
@@ -1084,28 +1075,16 @@ final class AppState {
         }
     }
 
-    /// Show the interactive "when should this reminder be?" quick-prompt. Highest
-    /// priority band — it's the immediate, actionable consequence of the command
-    /// the user just spoke, and it needs a tap. Time-bounded so it can't linger.
-    var shouldShowReminderTimePrompt: Bool {
-        guard let at = pendingReminderPromptAt, pendingReminderPrompt != nil else { return false }
-        return AppClock.now.timeIntervalSince(at) < Self.reminderTimePromptDuration
-            && phase == .idle
-            && download == nil
-            && preparingEngine == nil
-    }
-
     /// Whether the surface is free to *carry* a due reminder — the display gate
     /// below minus its time window. Split out because the announcement's clock
     /// only runs while it's actually visible: a dictation started mid-window hides
     /// the band, and an alert the user never saw must not expire behind it. The
     /// AppDelegate refresh loop reads this to hold the window open.
-    /// The three bands it defers to each either await a tap (the approval card,
-    /// the "when?" quick-prompt) or hold something the user can't get back from
-    /// anywhere else on screen (the undelivered hint's Copy button). Because the
-    /// clock pauses rather than running behind them, both alerts get their turn
-    /// instead of one eating the other. Nothing below them outranks a reminder
-    /// the user scheduled.
+    /// The bands it defers to each either await a tap (the approval card) or hold
+    /// something the user can't get back from anywhere else on screen (the undelivered
+    /// hint's Copy button). Because the clock pauses rather than running behind them,
+    /// both alerts get their turn instead of one eating the other. Nothing below them
+    /// outranks a reminder the user scheduled.
     var canShowDueReminderBanner: Bool {
         phase == .idle
             && download == nil
@@ -1113,15 +1092,13 @@ final class AppState {
             && approvals.pending == nil
             && !shouldShowAgentAsk
             && !shouldShowAgentDraft
-            && !shouldShowReminderTimePrompt
             && !shouldShowUndeliveredBanner
     }
 
     /// Show a reminder that has come due. It outranks every passive hint below —
     /// it's a scheduled alert the user set for themselves, and it replaced a
     /// system notification, so it can't be the thing that gets buried. It still
-    /// yields to a pending write approval and the "when?" quick-prompt, both of
-    /// which are waiting on a tap.
+    /// yields to a pending write approval, which is waiting on a tap.
     var shouldShowDueReminderBanner: Bool {
         guard let at = dueReminderAt, dueReminder != nil, canShowDueReminderBanner else { return false }
         return AppClock.now.timeIntervalSince(at) < dueReminderWindow
@@ -1143,27 +1120,24 @@ final class AppState {
         daySummaryWasSpoken ? Self.spokenAnswerTailHold : Self.daySummaryDuration
     }
 
-    /// Show the brief "note saved / reminder set" confirmation. Sits just under
-    /// the quick-prompt (the two never coincide for one command).
+    /// Show the brief "note saved / reminder set" confirmation.
     var shouldShowCommandConfirmation: Bool {
         guard let at = commandConfirmationAt, commandConfirmation != nil else { return false }
         return AppClock.now.timeIntervalSince(at) < commandConfirmationWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
-            && !shouldShowReminderTimePrompt
             && !shouldShowDueReminderBanner
     }
 
     /// Show the "what's my day" answer. High priority — the user just asked for
-    /// it — but yields to the quick-prompt/command confirmation which need a tap.
+    /// it — but yields to the command confirmation, which needs a tap.
     var shouldShowDaySummary: Bool {
         guard let at = daySummaryAt, activeDaySummary != nil else { return false }
         return AppClock.now.timeIntervalSince(at) < daySummaryWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
-            && !shouldShowReminderTimePrompt
             && !shouldShowCommandConfirmation
             && !shouldShowDueReminderBanner
     }
@@ -1197,7 +1171,7 @@ final class AppState {
     /// recording) and the user hasn't dismissed it.
     var shouldShowBluetoothBanner: Bool {
         bluetoothInputActive && !bluetoothBannerDismissed && phase == .idle
-            && !shouldShowReminderTimePrompt && !shouldShowCommandConfirmation
+            && !shouldShowCommandConfirmation
             && !shouldShowDaySummary
             && !shouldShowDueReminderBanner
     }
@@ -1352,25 +1326,7 @@ final class AppState {
     /// doubt the *dictation* surface wins, because it's the one reporting something
     /// the user is doing right now.
     var notchIsOccupied: Bool {
-        if phase != .idle { return true }
-        if download != nil || preparingEngine != nil { return true }
-        if approvals.pending != nil || shouldShowAgentDraft { return true }
-        if shouldShowAgentAsk || shouldShowAgentGlance || shouldShowAgentWorking
-            || shouldShowAgentReply { return true }
-        return shouldShowReminderTimePrompt
-            || shouldShowDueReminderBanner
-            || shouldShowCommandConfirmation
-            || shouldShowDaySummary
-            || shouldShowBluetoothBanner
-            || shouldShowMeetingBanner
-            || shouldShowUndeliveredBanner
-            || shouldShowAgentNudge
-            || shouldShowLearnedBanner
-            || shouldShowCleanupReadyBanner
-            || shouldShowReminder
-            || shouldShowDeliveredBeat
-            || shouldShowLiveTranscript
-            || shouldShowPolishedBeat
+        notchBand.blocksHover(in: self)
     }
 
     func resetTranscript() {
