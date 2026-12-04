@@ -29,7 +29,6 @@ struct CrewHandOffRow: View {
                     + "work goes there too.",
                 sentItems: [
                     "The task, as the assistant wrote it from what you said.",
-                    "Your answer to a Crew question, when you speak one.",
                 ],
                 neverSentItems: AgentEndpointConsentSheet.neverSent
                     + ["Your sign-in. The app never reads Claude Code's login."],

@@ -1,6 +1,15 @@
 """Red lines (spec section 10.2) and the tool allowlist (section 14.3 step 5).
 
 This file is protected. Only the owner changes it.
+
+The regex red lines are a bar, not a fence. They stop the plain spellings and they keep the log of a refusal
+readable. Indirection (eval, "sh -c" strings, a pipe into sh), quoting tricks (`cr''ew`, `"crew" resume`, a variable
+that holds the name) and other pty makers (expect, python pty, ssh -t, Terminal through osascript) get past them, and
+a regex cannot close that. The stronger bar for the person-only commands (`crew autonomy`, `crew resume`,
+`crew config set`) is the process check in control._person: it refuses when a parent process is claude, codex or a
+node process that runs one, whatever the environment, the TTY or the spelling of the command. It is not a full fence
+either: a process that double-forks (orphaned to launchd) or a command started through Terminal leaves the chain.
+The guard's STOP check and the owner's review stay the last line.
 """
 from __future__ import annotations
 
@@ -20,10 +29,12 @@ _WRAP = (r"(?:(?:[^\s=]*/)?(?:(?:" + _WORDS + r")\s+(?:" + _OPT + r")*"
          r"|timeout\s+(?:" + _OPT + r")*\S+\s+)(?:" + _VAR + r")*)*")
 # a shell that runs a string: "bash -c 'crew autonomy L5'", "sh -lc \"claude -p hi\"".
 _SHELL = r"(?:(?:[^\s=]*/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*['\"]?\s*(?:" + _VAR + r")*" + _WRAP + r")?"
-# command position: line start, after a separator, a subshell opener, a "{" or "!" word or a shell keyword, after
+# command position: line start, after a separator or a subshell opener, then any shell keyword, "{" or "!" word, then
 # optional VAR=value words, wrapper words and one "sh -c" string. It keeps words inside commit messages from matching.
-_KEYWORDS = r"(?:(?:if|then|do|else|elif|while|until)\s+)*"
-CMD = r"(?:^|[;&|(\n]|\$\(|`|(?<!\S)[{!](?=\s))\s*" + _KEYWORDS + r"(?:" + _VAR + r")*" + _WRAP + _SHELL
+# A keyword is lower case only (shell keywords are case-sensitive), so the prose "Then script runs" or "If script fails"
+# is not a command. A "{" or "!" counts only at a command position, so "wow ! script is gone" is not one either.
+_KEYWORDS = r"(?:(?:(?-i:if|then|do|else|elif|while|until|select)|[{!])\s+)*"
+CMD = r"(?:^|[;&|(\n]|\$\(|`)\s*" + _KEYWORDS + r"(?:" + _VAR + r")*" + _WRAP + _SHELL
 # git and gh with global options before the subcommand ("git -C . reset", "gh -R a/b pr merge").
 # The alternatives are disjoint, so a run of "-C" tokens cannot backtrack exponentially.
 GIT = (r"\bgit\b(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|(?![\"'-])\S+)"
@@ -95,9 +106,10 @@ PATTERNS = [
     r"--approved\b",
     CMD + r"(nohup|setsid|launchctl|crontab|at|batch|disown|screen|tmux)\b",
     # script runs a command under a pty, so it gives `crew autonomy` and `crew config set` the TTY they need.
-    # This is a bar, not a fence: eval, a quoted name or a python pty get past a regex. The kit's
-    # own check (control._person) also refuses a caller whose environment says it is an agent.
-    CMD + r"(?:[^\s=]*/)?script(?![\w./-])",
+    # Only the lower-case word as a bare command, or the path /usr/bin/script in any case. Not "./script", "bin/script",
+    # the prose "Script now exits", a python name ("script = 1") or a closing quote ("rg 'a|script ' src").
+    # See the module docstring: this is a bar, and control._person is the fence.
+    CMD + r"(?:/usr/bin/script|(?-i:script))(?![\w./-])(?!\s*(?:[=\[(,:]|[-+*/%]=))(?!\s*['\"](?:\s|$))",
     r"(?<![&>|])&\s*$",
     # Crew control. "crew stop --clear" is added by build-notes.
     r"\.crew/STOP",

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -406,16 +407,197 @@ class InFlightAutonomyTests(Case):
         self.assertEqual(self.call(control.run_autonomy, self.args(level="L2", days=None))[0], 0)
 
 
+class AgentAncestorTests(Case):
+    """control._person refuses a caller that has an agent above it in the process tree. It is the fence for the
+    person-only commands: an unset variable and a pty wrapper do not get past it."""
+
+    def agent_above(self, value):
+        p = mock.patch.object(control, "_agent_ancestor", return_value=value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def person_commands(self):
+        return {"resume": lambda: self.call(control.run_resume, self.args(global_=False)),
+                "autonomy": lambda: self.call(control.run_autonomy, self.args(level="L2", days=None)),
+                "config set": lambda: self.call(control.run_config, self.args(action="set", key="task_cap_usd",
+                                                                              value="4.0", json=True))}
+
+    def test_an_agent_ancestor_refuses_all_three_commands_with_a_tty_and_no_variable(self):
+        self.call(control.run_stop, self.args(global_=False, reason=None))
+        cfg_path = os.path.join(self.project, ".crew", "crew.json")
+        before = fake_claude.read_text(cfg_path)
+        self.agent_above(True)
+        for name, run in self.person_commands().items():
+            with self.subTest(command=name):
+                code, _, err = run()
+                self.assertEqual(code, 2)
+                self.assertIn("an agent session", err)
+                for word in control.AGENT_ENV + ("claude", "codex", "ancestor", "parent", "process"):
+                    self.assertNotIn(word.lower(), err.lower(), "the refusal must not hint at the check")
+        self.assertTrue(config.stop_set(self.project))
+        self.assertEqual(fake_claude.read_text(cfg_path), before)
+
+    def test_no_agent_ancestor_and_a_tty_is_a_person(self):
+        self.agent_above(False)
+        for name, run in self.person_commands().items():
+            with self.subTest(command=name):
+                self.assertEqual(run()[0], 0)
+
+    def test_the_text_is_the_same_for_the_variable_and_the_ancestor(self):
+        self.agent_above(True)
+        _, _, by_ancestor = self.person_commands()["autonomy"]()
+        self.agent_above(False)
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            _, _, by_variable = self.person_commands()["autonomy"]()
+        self.assertEqual(by_ancestor, by_variable)
+
+    def test_a_failed_ps_is_closed_for_an_agent_environment_and_open_without_one(self):
+        self.agent_above(None)
+        with mock.patch.dict(os.environ, {"CREW_AGENT": "lead"}):
+            self.assertEqual(self.person_commands()["autonomy"]()[0], 2)
+        self.assertEqual(self.person_commands()["autonomy"]()[0], 0)  # no variable, a TTY: the TTY test decides
+        self.no_tty()
+        code, _, err = self.person_commands()["resume"]()
+        self.assertEqual(code, 2)
+        self.assertIn("TTY", err)
+
+
+class AncestorWalkTests(unittest.TestCase):
+    """_agent_ancestor on a table of fake processes: pid -> (ppid, comm, args)."""
+
+    APP = "/Applications/Typing.sucks Dev.app/Contents/MacOS/WhisperMasterDev"
+
+    def walk(self, table, start):
+        calls = []
+
+        def fake_ps(*args):
+            calls.append(args)
+            row = table.get(int(args[-1]))
+            if row is None:
+                return None
+            return ("%d %s" % (row[0], row[1])) if args[1] == "ppid=,comm=" else row[2]
+
+        with mock.patch.object(control, "_ps", fake_ps), mock.patch("crew.control.os.getppid", return_value=start):
+            return control._agent_ancestor(), calls
+
+    def test_the_app_chain_is_a_person_and_script_is_not_an_agent(self):
+        table = {300: (200, "/usr/bin/script", ""), 200: (100, self.APP, ""), 100: (1, "/sbin/launchd", "")}
+        result, calls = self.walk(table, 300)
+        self.assertIs(result, False)
+        self.assertEqual([c[-1] for c in calls], ["300", "200", "100"])  # it stops at pid 1 and never asks for it
+
+    def test_a_terminal_chain_is_a_person(self):
+        table = {30: (20, "-/bin/zsh", ""), 20: (10, "/usr/bin/login", ""), 10: (1, "/Applications/cmux.app/x/cmux", "")}
+        self.assertIs(self.walk(table, 30)[0], False)
+
+    def test_a_parent_of_pid_1_has_no_calls(self):
+        self.assertEqual(self.walk({}, 1), (False, []))
+
+    def test_claude_or_codex_anywhere_above_is_an_agent(self):
+        for comm in ("/Users/me/.local/bin/claude", "./claude", "claude", "/opt/x/Claude", "/Users/me/.local/bin/codex",
+                     "/x/CODEX"):
+            with self.subTest(comm=comm):
+                table = {300: (250, "/usr/bin/script", ""), 250: (200, "/bin/zsh", ""), 200: (100, comm, ""),
+                         100: (1, "/sbin/launchd", "")}
+                self.assertIs(self.walk(table, 300)[0], True)
+
+    def test_a_name_that_only_contains_the_word_is_not_an_agent(self):
+        for comm in ("/x/claude-notes", "/x/codex-helper", "/x/not-claude", "/Users/me/claude/tool"):
+            with self.subTest(comm=comm):
+                self.assertIs(self.walk({300: (100, comm, ""), 100: (1, "/sbin/launchd", "")}, 300)[0], False)
+
+    def test_a_node_process_is_an_agent_only_when_its_command_line_runs_one(self):
+        runs = ["node /Users/me/.nvm/versions/node/v24/bin/claude -p hi",
+                "node /Users/me/.nvm/versions/node/v24/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                "node /Users/me/.nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex.js exec x",
+                "node /x/bin/codex", "node --no-warnings /x/bin/claude"]
+        other = ["node /srv/app/server.js", "node /Users/me/.claude-shob/hooks/log.js", "node /x/claude-notes/build.js",
+                 "node /x/npm-cli.js run build", "node"]
+        for args, want in [(a, True) for a in runs] + [(a, False) for a in other]:
+            with self.subTest(args=args):
+                table = {300: (200, "/usr/bin/script", ""), 200: (100, "/opt/homebrew/bin/node", args),
+                         100: (1, "/sbin/launchd", "")}
+                result, calls = self.walk(table, 300)
+                self.assertIs(result, want)
+                self.assertEqual([c[1] for c in calls if c[1] == "args="], ["args="])  # the command line of node only
+
+    def test_the_command_line_is_read_for_node_and_for_no_other_process(self):
+        table = {300: (200, "/bin/zsh", "zsh -c claude"), 200: (100, "/usr/bin/python3", "python3 claude.py"),
+                 100: (1, "/sbin/launchd", "")}
+        result, calls = self.walk(table, 300)
+        self.assertIs(result, False)
+        self.assertTrue(all(c[1] == "ppid=,comm=" for c in calls))
+
+    def test_the_walk_ends_after_64_steps_and_a_chain_that_deep_counts_as_an_agent(self):
+        table = {pid: (pid + 1, "/bin/sh", "") for pid in range(2, 200)}
+        result, calls = self.walk(table, 2)
+        self.assertIs(result, True)  # nesting must not push a real claude out of the walk
+        self.assertEqual(len(calls), control.MAX_ANCESTORS)
+        table = {pid: (pid + 1, "/bin/sh", "") for pid in range(2, 2 + control.MAX_ANCESTORS - 1)}
+        table[2 + control.MAX_ANCESTORS - 1] = (1, "/bin/sh", "")
+        self.assertIs(self.walk(table, 2)[0], False)  # exactly 64 levels that end at pid 1 are fine
+
+    def test_a_failure_of_ps_is_none(self):
+        self.assertIsNone(self.walk({300: (100, "/bin/sh", "")}, 400)[0])  # no such process
+        with mock.patch.object(control, "_ps", return_value="not-a-pid /bin/sh"), \
+                mock.patch("crew.control.os.getppid", return_value=5):
+            self.assertIsNone(control._agent_ancestor())
+        node = {300: (100, "/opt/homebrew/bin/node", None), 100: (1, "/sbin/launchd", "")}
+        self.assertIsNone(self.walk(node, 300)[0])  # the command line of a node process is missing
+
+    def test_ps_runs_by_absolute_path_with_a_timeout(self):
+        with mock.patch("crew.control.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="  12 /bin/zsh\n")
+            self.assertEqual(control._ps("-o", "ppid=,comm=", "-p", "5"), "12 /bin/zsh")
+        self.assertEqual(run.call_args.args[0], ["/bin/ps", "-o", "ppid=,comm=", "-p", "5"])  # not found through PATH
+        self.assertEqual(run.call_args.kwargs["timeout"], control.PS_TIMEOUT_S)
+
+    def test_ps_is_none_on_every_failure(self):
+        for effect in (OSError("no ps"), subprocess.TimeoutExpired("ps", 3)):
+            with self.subTest(effect=type(effect).__name__), mock.patch("crew.control.subprocess.run", side_effect=effect):
+                self.assertIsNone(control._ps("-p", "5"))
+        for result in (mock.Mock(returncode=1, stdout=""), mock.Mock(returncode=0, stdout="  \n")):
+            with self.subTest(returncode=result.returncode), mock.patch("crew.control.subprocess.run", return_value=result):
+                self.assertIsNone(control._ps("-p", "5"))
+
+    @unittest.skipUnless(os.access("/bin/ps", os.X_OK), "needs /bin/ps")
+    def test_the_real_ps_gives_the_parent_and_the_name_of_this_process(self):
+        parts = control._ps("-o", "ppid=,comm=", "-p", str(os.getpid())).split(None, 1)
+        self.assertEqual((int(parts[0]), os.path.basename(parts[1]).lower().startswith("python")),
+                         (os.getppid(), True))
+        self.assertIn(control._agent_ancestor(), (True, False))  # the answer depends on who runs the tests
+
+
 @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/script", os.X_OK), "needs /usr/bin/script of macOS")
 class PtyTests(Base):
     """The app runs the person-only commands under `script -q /dev/null`. Prove that gives the child a TTY."""
     BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "crew")
     SCRIPT = ["/usr/bin/script", "-q", "/dev/null"]
 
+    # Forks and exits, so the child has launchd as its parent, as the app's child has: no claude that runs these tests is
+    # an ancestor of it. The child writes its exit code and output to a file.
+    ORPHAN = ("import json, os, subprocess, sys\n"
+              "out, cwd, argv = sys.argv[1], sys.argv[2], sys.argv[3:]\n"
+              "if os.fork():\n"
+              "    os._exit(0)\n"
+              "r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=cwd)\n"
+              "with open(out + '.tmp', 'w') as fh:\n"
+              "    json.dump([r.returncode, r.stdout], fh)\n"
+              "os.rename(out + '.tmp', out)\n")
+
     def run_cmd(self, argv, env=None):
         # stdin is /dev/null, as it is for the app
         return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
                               cwd=self.project, env=env)
+
+    def run_orphaned(self, argv):
+        out = os.path.join(self.root, "orphan-%d.json" % time.monotonic_ns())
+        subprocess.run([sys.executable, "-c", self.ORPHAN, out, self.project] + argv, check=True, timeout=30)
+        deadline = time.monotonic() + 60
+        while not os.path.exists(out) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        code, stdout = json.loads(fake_claude.read_text(out))
+        return subprocess.CompletedProcess(argv, code, stdout, "")
 
     def last_json(self, out):
         # script echoes the EOF key of its closed stdin first: the line starts with "^D" and two backspaces
@@ -435,14 +617,32 @@ class PtyTests(Base):
         r = self.run_cmd(set_cap)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(fake_claude.read_text(cfg_path), before)
-        r = self.run_cmd(self.SCRIPT + set_cap)
+        # launchd is the parent, as for the app: a claude that runs these tests would be an ancestor otherwise
+        r = self.run_orphaned(self.SCRIPT + set_cap)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(self.last_json(r.stdout), {"ok": True, "key": "task_cap_usd", "old": 3.0, "new": 4.0})
-        r = self.run_cmd(self.SCRIPT + [sys.executable, self.BIN, "autonomy", "L2"])
+        r = self.run_orphaned(self.SCRIPT + [sys.executable, self.BIN, "autonomy", "L2"])
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(json.loads(fake_claude.read_text(cfg_path))["autonomy"]["level"], "L2")
-        r = self.run_cmd(self.SCRIPT + set_cap[:5] + ["10.01", "--json"])  # above per_day_usd: the exit code comes back
+        r = self.run_orphaned(self.SCRIPT + set_cap[:5] + ["10.01", "--json"])  # above per_day_usd: the exit code comes back
         self.assertEqual((r.returncode, self.last_json(r.stdout)["ok"]), (2, False))
+
+    def test_a_claude_above_script_refuses_with_no_variable_set(self):
+        # an executable that is named claude, and a pty and no variable: only the process check can refuse this
+        cfg_path = os.path.join(self.project, ".crew", "crew.json")
+        before = fake_claude.read_text(cfg_path)
+        fake = os.path.join(self.root, "agent-bin", "claude")
+        os.makedirs(os.path.dirname(fake))
+        os.symlink(sys.executable, fake)
+        if self.run_cmd([fake, "-c", "pass"]).returncode != 0:
+            self.skipTest("this python does not start through a symlink")
+        run = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))"
+        for command in (["autonomy", "L2"], ["config", "set", "task_cap_usd", "3.5"], ["resume"]):
+            with self.subTest(command=command[0]):
+                r = self.run_cmd([fake, "-c", run] + self.SCRIPT + [sys.executable, self.BIN] + command)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn("an agent session", r.stdout)
+                self.assertEqual(fake_claude.read_text(cfg_path), before)
 
     def test_a_pty_wrapper_does_not_get_an_agent_past_the_check(self):
         cfg_path = os.path.join(self.project, ".crew", "crew.json")

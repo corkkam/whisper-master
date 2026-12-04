@@ -211,9 +211,11 @@ final class CrewConsole {
         agents.pinnedProject = saved.project
         runs.depth = saved.depth
         runs.onEnd = { [weak self] in self?.runEnded() }
-        // The facts that `CrewRuns.refusal()` needs, so the voice hand-off and the notch card are refused too.
-        runs.allStopped = { [weak self] in self?.isStopped ?? false }
-        runs.terminalRun = { [weak self] in self?.external ?? false }
+        // `CrewRuns.refusal()` reads STOP and the ledger itself at each click, because this page's poll
+        // runs only while it shows. It needs only what the page alone knows.
+        runs.settling = { [weak self] in self?.settling ?? false }
+        runs.currentProject = { [weak self] in self?.project }
+        runs.clock = now
     }
 
     // MARK: Lifecycle
@@ -235,6 +237,9 @@ final class CrewConsole {
         poll = nil
         summaryJob?.cancel()
         summaryJob = nil
+        // The poll that keeps this true is over: a run from a terminal that ends now would leave it stale.
+        // `CrewRuns.refusal()` reads the ledger itself, and the next `start()` reads it again.
+        inFlight = false
         onOpen?(false)
     }
 

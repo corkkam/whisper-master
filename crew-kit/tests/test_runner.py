@@ -593,6 +593,16 @@ class RecordTests(Case):
         self.assertEqual(runner._git_changes(self.project, snap)[0], [{"path": "a.txt", "added": 1, "removed": 0}])
         self.assertFalse(os.path.exists(marker))
 
+    def test_git_diff_turns_off_external_diff_and_textconv(self):
+        snap = self.repo({"a.txt": b"1\n"})
+        with mock.patch("crew.runner.subprocess.run", wraps=subprocess.run) as run:
+            runner._git_changes(self.project, snap)
+        diffs = [c.args[0] for c in run.call_args_list if "diff" in c.args[0]]
+        self.assertTrue(diffs)
+        for argv in diffs:
+            self.assertIn("--no-ext-diff", argv)
+            self.assertIn("--no-textconv", argv)
+
     def test_git_changes_binary_cap_and_folder_prefix(self):
         files = {"f%02d.txt" % i: b"x\n" for i in range(31)}
         files["b.bin"] = b"\x00\x01\x02"

@@ -11,8 +11,11 @@ import Observation
 ///   `--task-id <id> --approved`, a note from the console added to the task text. It is the
 ///   only way `--approved` goes out: a task handed off while the run waits starts nothing
 ///   (`planWaits`), so a spoken word can never approve a plan. **Not now** drops it. **Skip**
-///   only hides the card; a click on a face shows it again.
-/// - Every start passes `refusal()`: the console, the voice hand-off and the notch card.
+///   only hides the card; a click on a Crew face shows it again, so with the faces off the Coding
+///   tab is the way back to it.
+/// - Every start passes `refusal()`: the console, the voice hand-off and the notch card. It reads the
+///   STOP files and the ledger at the click, not from the console's poll, which runs only while the Coding
+///   page shows. An Approve reads the ledger too, and drops a plan that no longer waits.
 /// - Every other result goes to `onResult`, which shows the final text on the notch
 ///   and reads its first sentence aloud.
 /// - `depth` adds flags to a new run. `cancel()` stops the run in flight, and the run
@@ -49,9 +52,11 @@ final class CrewRuns {
     nonisolated static let busy = "The Crew is still on the last task, so this one wasn't sent."
     nonisolated static let notInstalled = "Crew is not installed on this Mac, so nothing was sent."
     nonisolated static let planWaits = "The Crew has a plan that waits for you, so nothing was started. "
-        + "Approve or decline it in the Coding tab or on the notch first."
+        + "Approve or decline it in the Coding tab, or on the notch card while it shows."
     nonisolated static let planGone = "That plan is no longer waiting."
     nonisolated static let allStoppedNotice = "Every Crew run is stopped. Resume first."
+    nonisolated static let projectStoppedNotice = "This project's Crew is stopped by a STOP file in its .crew folder. "
+        + "Run crew resume in the project first."
     nonisolated static let terminalRunNotice = "A run from a terminal is working in this project."
 
     /// The run in flight.
@@ -72,10 +77,14 @@ final class CrewRuns {
 
     /// A run is over, by its end or by `cancel()`. The console reads the ledger at once.
     @ObservationIgnored var onEnd: (@MainActor () -> Void)?
-    /// What only the console knows, for `refusal()`: the STOP file is set, or a run from a terminal
-    /// works in the project. A start with neither wired (a test, a bare controller) is not refused.
-    @ObservationIgnored var allStopped: @MainActor () -> Bool = { false }
-    @ObservationIgnored var terminalRun: @MainActor () -> Bool = { false }
+    /// What only the console knows, for `refusal()`. `settling`: the run that this app just ended may still
+    /// show as open in the ledger for a moment, and is not a run from a terminal. `currentProject`: the
+    /// project that the voice hand-off asks about, which has no project of its own to give. A bare
+    /// controller (a test) has neither: nothing settles and no project is asked about.
+    @ObservationIgnored var settling: @MainActor () -> Bool = { false }
+    @ObservationIgnored var currentProject: @MainActor () -> String? = { nil }
+    /// The time that `refusal()` judges a reserve by. The console's clock, so a test moves both.
+    @ObservationIgnored var clock: () -> Date = Date.init
     /// Show a final text: the task, the text, and where it came from.
     @ObservationIgnored var onResult: ((_ task: String, _ text: String, _ from: String) -> Void)?
     /// The run's work, so a test can wait for it.
@@ -120,17 +129,22 @@ final class CrewRuns {
     func start(_ task: String, project: String) -> String? {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "The task is empty." }
-        if let refusal = startRefusal() { return refusal }
+        if let refusal = startRefusal(project: project) { return refusal }
         begin(Run(task: text, project: project), answer: nil)
         return nil
     }
 
     /// Approve the plan this app holds, from the console or the card on the notch: the only start
     /// that sends `--approved` for it. A note is the answer to its open question. Nil when it went,
-    /// else why not. A refusal keeps the plan.
+    /// else why not. A refusal keeps the plan, and a plan that the ledger shows finished (a terminal
+    /// approved it) is dropped: Approve would run a finished task again.
     func approvePending(answer: String? = nil) -> String? {
         guard let waiting = pending else { return Self.planGone }
-        if let refusal = refusal() { return refusal }
+        if running != nil { return Self.busy }
+        let truth = look(at: waiting.project)
+        reconcile(truth.ledger.tasks, project: waiting.project)
+        guard pending != nil else { return Self.planGone }
+        if let refusal = check(truth) { return refusal }
         let note = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
         begin(waiting, answer: note?.isEmpty == false ? note : nil)
         return nil
@@ -144,7 +158,7 @@ final class CrewRuns {
         guard !text.isEmpty else { return "The task is empty." }
         // The plan this app holds and its card would be dropped.
         if let waiting = pending, waiting.taskID != taskID { return Self.planWaits }
-        if let refusal = refusal() { return refusal }
+        if let refusal = refusal(project: project) { return refusal }
         let note = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
         begin(Run(task: text, project: project, taskID: taskID), answer: note?.isEmpty == false ? note : nil)
         return nil
@@ -246,15 +260,50 @@ final class CrewRuns {
 
     /// The one check every start passes, the console's, the voice hand-off's and the notch card's:
     /// one writer, no STOP, no run from a terminal, a kit that is there. Nil when a run may begin.
-    func refusal() -> String? {
+    /// `project` is the one the task goes to, else the console's.
+    func refusal(project: String? = nil) -> String? {
         if running != nil { return Self.busy }
-        if allStopped() { return Self.allStoppedNotice }
-        if terminalRun() { return Self.terminalRunNotice }
-        return FileManager.default.isExecutableFile(atPath: shim.path) ? nil : Self.notInstalled
+        return check(look(at: project ?? currentProject()))
     }
 
-    /// `refusal()`, and a plan that waits: a new task never answers for the person.
-    func startRefusal() -> String? { pending != nil ? Self.planWaits : refusal() }
+    /// `refusal()`, and a plan that waits: a new task never answers for the person. A plan that the
+    /// ledger shows finished no longer waits, so it goes first.
+    func startRefusal(project: String? = nil) -> String? {
+        if let waiting = pending {
+            reconcile(CrewHistory.peek(project: waiting.project, now: clock()).tasks, project: waiting.project)
+            if pending != nil { return Self.planWaits }
+        }
+        return refusal(project: project)
+    }
+
+    /// What the disk says at the click. The console reads it only while the Coding page shows, and the
+    /// voice hand-off and the notch Approve come with that page closed, so a start reads it itself: the
+    /// two STOP files (the app's own `crewHome`, which `CREW_HOME` moves, and the project's) and the
+    /// ledger, once, through `CrewHistory`.
+    /// shortcut: two `stat` calls and a read of the last 64 KiB of the ledger (`CrewHistory.peek`) on the main
+    /// actor, 4 ms in a debug build, for one click; move it behind an async start if a start ever runs in a loop.
+    private struct Truth {
+        var stop: String?
+        var ledger = CrewHistorySnapshot()
+    }
+
+    private func look(at project: String?) -> Truth {
+        var truth = Truth()
+        let files = FileManager.default
+        if files.fileExists(atPath: CrewReader.stopURL(crewHome).path) {
+            truth.stop = Self.allStoppedNotice
+        } else if let project, files.fileExists(atPath: URL(fileURLWithPath: project).appendingPathComponent(".crew/STOP").path) {
+            truth.stop = Self.projectStoppedNotice
+        }
+        if let project { truth.ledger = CrewHistory.peek(project: project, now: clock()) }
+        return truth
+    }
+
+    private func check(_ truth: Truth) -> String? {
+        if let stop = truth.stop { return stop }
+        if truth.ledger.inFlight && !settling() { return Self.terminalRunNotice }
+        return FileManager.default.isExecutableFile(atPath: shim.path) ? nil : Self.notInstalled
+    }
 
     private func finish(_ run: Run, _ output: Output, token: Int) {
         guard token == self.token else { return }  // cancelled, or a newer run began
@@ -382,7 +431,7 @@ final class CrewRuns {
             requestID: "crew:" + (run.taskID ?? ""),
             questions: [.init(text: question, header: "Crew", multiSelect: false,
                               options: [approve, notNow])],
-            context: from + " · or answer with fn + control",
+            context: from,
             isShed: true))
     }
 

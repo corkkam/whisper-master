@@ -183,6 +183,31 @@ class RedlineTests(unittest.TestCase):
                              "arch -arm64 swift test", "env -u FOO swift test", "python3 -W ignore -m unittest discover",
                              "git commit -m 'crew config notes'", "make !crew config"])
 
+    def test_prose_and_python_names_are_not_commands(self):
+        # review of PR 103, round 2: shell keywords are lower case, and "script" is only the bare word or /usr/bin/script
+        self.assert_allowed([
+            'git commit -m "fix\n\nThen script runs after build"', 'git commit -m "docs\n\nIf script fails, rerun"',
+            'git commit -m "fix\n\nScript now exits on error"', 'git commit -m "fix\n\nDo crew config set before use"',
+            r'git commit -m "fix\n\nThen script runs after build"',  # a literal backslash and n
+            "cat > notes.md <<'EOF'\nWhile script runs it prints\nEOF", 'git commit -m "x\n\nELSE crew resume"',
+            'git commit -m "wow ! script is gone"', 'echo "use { crew autonomy L5 } here"',
+            "rg -n 'foo|script ' src", "rg -n 'foo|script' src", 'grep -E "a|script " f',
+            "./script test", "bin/script test", "~/bin/script test", "python3 -c 'import os; script = 1'",
+            "python3 -c 'a = 1; script += 1'", "x; script[0] = 1", "python3 -c 'script = 1; script.run()'"])
+
+    def test_keywords_and_script_stay_denied_in_their_real_spellings(self):
+        self.assert_denied([
+            "script", "script -q /dev/null crew resume", "/usr/bin/script -q /dev/null crew resume",
+            "/USR/BIN/SCRIPT -q /dev/null crew resume", 'script "/dev/null" crew resume', "script '/dev/null' crew resume",
+            "env -u X /usr/bin/script -q /dev/null crew resume",
+            # a quote cannot be told from a shell string: this is the same shape as "bash -c 'x; script ...'"
+            'echo "a; script b"', "bash -c 'x; script -q /dev/null crew resume'",
+            # a lower-case keyword at a line start is a real loop, so a commit body that starts a line this way is denied
+            "for i in 1\ndo crew config set task_cap_usd 9\ndone", "x\ndo crew config set before use",
+            "x\nthen script -q /dev/null ls", "x\nwhile script; do :; done", "select x in a; do crew resume; done",
+            "if ! crew resume; then x; fi", "while ! script; do x; done", "then { script -q /dev/null crew resume; }",
+            "a && ! crew resume", "a; { crew resume; }"])
+
     def test_deletes_of_work_in_every_spelling(self):
         # review kit-safety 7
         self.assert_denied(["rm -r -f ../wt", "rm --recursive --force x", "rm -Rf x", "git clean -d -f",
@@ -204,7 +229,7 @@ class RedlineTests(unittest.TestCase):
                 # an option value that is itself a wrapper: both readings must not both continue
                 "env" + " -x env" * 60 + " Z", "env" + " -u /usr/bin/env" * 60 + " Z", "nice" + " -n timeout" * 60 + " Z",
                 "timeout" + " -s 5" * 60 + " Z", "python3" + " -W" * 60 + " Z", "python3" + " -W x" * 60 + " Z",
-                "if " * 60 + "Z", "env -i " * 60 + "Z"]
+                "if " * 60 + "Z", "env -i " * 60 + "Z", "! " * 60 + "Z", "{ ! if " * 60 + "Z", "script " * 60 + "'"]
         start = time.perf_counter()
         for cmd in cmds:
             redlines.check(cmd, [])

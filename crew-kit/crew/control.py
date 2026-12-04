@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta
 
@@ -24,16 +25,61 @@ def _project(need: bool = True):
 
 
 # Set in a run and in a Claude Code session. A pty wrapper gives an agent a TTY, so the TTY alone proves nothing.
-# shortcut: `env -u` strips these, so this raises the bar and does not close it (the red line in redlines.py denies
-# the plain spellings); a nonce that only the owner's terminal holds would close it, if agents start to do that.
+# shortcut: `env -u` strips these, so this raises the bar and does not close it. The fence is the process check below.
 AGENT_ENV = ("CREW_AGENT", "CREW_RUN_ID", "CREW_TASK_ID", "CLAUDECODE")
+MAX_ANCESTORS = 64
+PS_TIMEOUT_S = 3
+AGENT_PROGRAMS = ("claude", "codex")
+# A node process runs claude or codex as a script: "node /x/bin/claude", ".../@anthropic-ai/claude-code/cli.js".
+_NODE_AGENT = re.compile(r"(?:^|[\s/])(?:claude|codex)(?:-code)?(?:\.[cm]?js)?(?=\s|$)"
+                         r"|@anthropic-ai/claude-code|@openai/codex")
+
+
+def _ps(*args):
+    """The trimmed stdout of one ps call. None on any failure. The path is absolute: an agent controls PATH."""
+    try:
+        r = subprocess.run(["/bin/ps"] + list(args), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace", timeout=PS_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _agent_ancestor():
+    """True when a parent process is claude, codex or a node process that runs one. None when ps fails.
+
+    The app runs person-only commands as: the app -> /usr/bin/script -> python crew, started by launchd, so `script`
+    itself is not an agent. The walk goes up to pid 1 and stops after MAX_ANCESTORS steps. A chain that deep is not a
+    terminal, so it counts as an agent: deep nesting must not push a real `claude` out of the walk.
+    shortcut: a process that double-forks leaves the chain at pid 1, so an agent that orphans `script` is not seen here.
+    """
+    pid = os.getppid()
+    for _ in range(MAX_ANCESTORS):
+        if pid <= 1:
+            return False
+        parts = (_ps("-o", "ppid=,comm=", "-p", str(pid)) or "").split(None, 1)
+        if not parts or not parts[0].isdigit():
+            return None
+        name = os.path.basename(parts[1]).lower() if len(parts) > 1 else ""
+        if name in AGENT_PROGRAMS:
+            return True
+        if name == "node":  # only node: its comm hides which program it runs
+            args = _ps("-o", "args=", "-p", str(pid))
+            if args is None:
+                return None
+            if _NODE_AGENT.search(args.lower()):
+                return True
+        pid = int(parts[0])
+    return pid > 1
 
 
 def _person(cmd: str) -> bool:
     """Only a person at a terminal may run this command. The Bash tool of an agent has no TTY."""
-    if any(os.environ.get(name) for name in AGENT_ENV):
-        # The text must not name the variable: that tells an agent what to unset.
-        _err("crew: %s needs a person, and the environment says an agent session runs this" % cmd)
+    # One text for both findings: it must not name a variable or a process, because that tells an agent what to unset
+    # or to hide. If ps fails, the agent-environment test has already refused (closed) and, without that environment,
+    # None is falsy and only the TTY test is left (open): a Mac without a working ps can still run these commands.
+    if any(os.environ.get(name) for name in AGENT_ENV) or _agent_ancestor():
+        _err("crew: %s needs a person, and this looks like an agent session" % cmd)
         return False
     try:
         if sys.stdin.isatty():

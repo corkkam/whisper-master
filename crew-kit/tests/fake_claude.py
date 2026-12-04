@@ -234,7 +234,9 @@ def case_base():
                          "CLAUDE_CONFIG_DIR", "FAKE_CLAUDE_SCENARIO", "FAKE_CLAUDE_CRESULT", "FAKE_CLAUDE_COST",
                          "FAKE_CLAUDE_UTIL5", "FAKE_CLAUDE_UTIL7", "FAKE_CLAUDE_TOUCH", "FAKE_CLAUDE_WAIT"):
                 os.environ.pop(name, None)
+            # no agent above the test run: the host's process tree must not decide what a test sees
             for target, value in (("crew.budget.load_doctor", lambda: FakeDoctor),
+                                  ("crew.control._agent_ancestor", lambda: False),
                                   ("crew.runner._kit_dir", lambda: self.kit),
                                   ("crew.runner.STOP_POLL_S", 0.05), ("crew.runner.STOP_GRACE_S", 3.0)):
                 q = mock.patch(target, value)

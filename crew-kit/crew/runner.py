@@ -358,7 +358,8 @@ RECORD_RESULT_CHARS = 8192
 RECORD_FILES = 30
 GIT_TIMEOUT_S = 5
 # A repo can name commands that git runs by itself: a file system monitor, hooks. The kit runs git on the agent's
-# work tree after the run, outside the guard, so it turns both off.
+# work tree after the run, outside the guard, so it turns both off. The diff also gets --no-ext-diff and --no-textconv.
+# shortcut: a repo's clean or smudge filter can still run; the agent already has Bash, so closing it gains little.
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
 
@@ -398,7 +399,8 @@ def _git_state(project: str, head):
 
     None outside a repo, without a commit or on a git error. The names come from git with -z, so no quoting.
     """
-    numstat = _git(project, "diff", "--numstat", "-z", "--no-renames", "--relative", head) if head else None
+    numstat = (_git(project, "diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--relative",
+                    head) if head else None)
     others = _git(project, "ls-files", "--others", "--exclude-standard", "-z") if head else None
     if numstat is None or others is None:
         return None

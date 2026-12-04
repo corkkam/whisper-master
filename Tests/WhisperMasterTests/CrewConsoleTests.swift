@@ -370,6 +370,136 @@ final class CrewConsoleTests: XCTestCase {
         XCTAssertEqual(Array(try XCTUnwrap(run.calls.last).arguments.suffix(3)), ["--task-id", "t-9", "--approved"])
     }
 
+    // MARK: The Coding page is closed
+
+    /// `start()` was never called, so nothing polls: `isStopped`, `inFlight` and the ledger are as old as the
+    /// page. The voice hand-off and the notch Approve still read STOP and the ledger at the click.
+    func testWithThePageClosedStopRefusesTheVoiceHandOffAndTheNotchApprove() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}")
+        let global = crewHome.appendingPathComponent("STOP")
+        try "stopped 2026-12-03T11:00:00.000Z terminal\n".write(to: global, atomically: true, encoding: .utf8)
+        XCTAssertFalse(console.isStopped, "no poll has seen it")
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.allStoppedNotice)
+        XCTAssertEqual(runs.start("Cut the latency", project: project.path), CrewRuns.allStoppedNotice)
+        XCTAssertTrue(run.calls.isEmpty)
+        try FileManager.default.removeItem(at: global)
+
+        XCTAssertNil(runs.start("Cut the latency", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        try "stopped\n".write(to: global, atomically: true, encoding: .utf8)
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.allStoppedNotice])
+        XCTAssertEqual(runs.pending?.taskID, "t-9", "the plan stays under STOP")
+        XCTAssertNotNil(runs.card)
+        XCTAssertEqual(run.calls.count, 1)
+
+        // The project's own STOP file stops it too, and the app's Resume does not remove that one.
+        try FileManager.default.removeItem(at: global)
+        let local = project.appendingPathComponent(".crew/STOP")
+        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "stopped\n".write(to: local, atomically: true, encoding: .utf8)
+        XCTAssertEqual(runs.approvePending(), CrewRuns.projectStoppedNotice)
+        try FileManager.default.removeItem(at: local)
+        XCTAssertNil(runs.approvePending())
+        await runs.job?.value
+        XCTAssertEqual(run.calls.count, 2)
+    }
+
+    func testWithThePageClosedARunFromATerminalRefusesTheVoiceHandOffAndTheNotchApprove() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}")
+        XCTAssertNil(runs.start("Cut the latency", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
+        try append(ledgerRow("t-9", "r-1", result: "needs_approval"))
+        skew.seconds = CrewConsole.settleSeconds + 1  // the run this app ended has settled
+
+        try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
+        XCTAssertFalse(console.inFlight, "no poll has seen the run")
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.terminalRunNotice])
+        XCTAssertEqual(runs.pending?.taskID, "t-9", "the plan stays beside a run from a terminal")
+        XCTAssertEqual(run.calls.count, 1, "no second writer")
+        runs.forgetPending()
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.terminalRunNotice)
+        XCTAssertEqual(runs.start("Another task", project: project.path), CrewRuns.terminalRunNotice)
+        XCTAssertEqual(run.calls.count, 1)
+
+        try append(ledgerRow("t-term", "r-9", result: "changed", at: "2026-12-03T11:55:00.000Z"))
+        XCTAssertNil(runs.startRefusal(), "the terminal run ended")
+    }
+
+    /// The page saw a run from a terminal and closed. The run ends while it is closed: nothing may keep
+    /// refusing for it, and `inFlight` goes with the poll that fed it.
+    func testClosingThePageLeavesNoStaleTerminalRunRefusal() async throws {
+        makeConsole()
+        try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
+        await console.tick()
+        XCTAssertTrue(console.inFlight)
+        XCTAssertTrue(console.external)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.terminalRunNotice)
+
+        console.stop()
+        XCTAssertFalse(console.inFlight, "the poll is over: a run that ends now would leave it stale")
+        XCTAssertFalse(console.external)
+        try append(ledgerRow("t-term", "r-9", result: "changed", at: "2026-12-03T11:55:00.000Z"))
+        XCTAssertNil(runs.startRefusal())
+        run.answer(with: "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}")
+        XCTAssertNil(runs.start("Next task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(run.calls.count, 1)
+    }
+
+    /// The plan was approved in a terminal, as the lead's text says to do, and the page is closed. The click
+    /// drops the plan and its card, and it never runs the task again: not after the terminal's run ended, and
+    /// not beside it while it still works.
+    func testWithThePageClosedAPlanThatATerminalApprovedIsDroppedAtTheClick() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-10\"}")
+        XCTAssertNil(runs.start("Cut the latency", project: project.path))
+        await runs.job?.value
+        guard case .choice(let first)? = runs.card else { return XCTFail("no card") }
+        try append(ledgerRow("t-9", "r-1", result: "needs_approval", at: "2026-12-03T11:00:00.000Z"))
+        // The terminal's run works: the ledger has its reserve and no row for it yet.
+        try append(reserveRow("t-9", "r-2", at: "2026-12-03T11:30:00.000Z"))
+        XCTAssertFalse(console.inFlight, "no poll has seen any of it")
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.answer(first, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.planGone])
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.ask)
+        XCTAssertEqual(run.calls.count, 1, "nothing started beside the terminal's run")
+
+        // The terminal's run ends. A second plan is approved there and finished before the click.
+        try append(ledgerRow("t-9", "r-2", result: "changed", at: "2026-12-03T11:40:00.000Z"))
+        XCTAssertNil(runs.start("Second", project: project.path))
+        await runs.job?.value
+        guard case .choice(let second)? = runs.card else { return XCTFail("no second card") }
+        try append(ledgerRow("t-10", "r-3", result: "needs_approval", at: "2026-12-03T11:45:00.000Z"))
+        try append(reserveRow("t-10", "r-4", at: "2026-12-03T11:46:00.000Z"))
+        try append(ledgerRow("t-10", "r-4", result: "changed", at: "2026-12-03T11:50:00.000Z"))
+        shown.removeAll()
+        runs.answer(second, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.planGone])
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertEqual(run.calls.count, 2, "the finished task did not run again")
+    }
+
     /// The plan was approved in a terminal, as the lead's text says to do: Approve here must not run it a
     /// second time, and the notch card goes.
     func testAPlanThatATerminalApprovedIsDroppedAndApproveCannotRunItAgain() async throws {

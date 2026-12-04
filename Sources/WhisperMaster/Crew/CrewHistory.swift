@@ -139,10 +139,7 @@ actor CrewHistory {
         } else {
             entry = parse(project)
         }
-        let flags = entry.tasks.map { task in
-            task.state == .waiting && !entry.resumed.contains(task.id) && !dismissed.contains(task.id)
-                && now.timeIntervalSince(task.at) < Self.needsYouWindow
-        }
+        let flags = entry.tasks.map { Self.needsYou($0, resumed: entry.resumed, dismissed: dismissed, now: now) }
         var chosen = Set(entry.tasks.indices.filter { flags[$0] }.prefix(Self.rowLimit))
         for index in entry.tasks.indices where chosen.count < Self.rowLimit { chosen.insert(index) }
         var tasks: [CrewTask] = []
@@ -155,6 +152,30 @@ actor CrewHistory {
         cache[project] = entry
         let inFlight = entry.openReserves.contains { Self.works($0, now: now) }
         return CrewHistorySnapshot(tasks: tasks, inFlight: inFlight)
+    }
+
+    /// The ledger as it is now, with no cache, no plan and no record read, and on the calling thread: what a
+    /// start or an Approve checks at the click, which may come while no page polls. Every task of the tail is
+    /// returned, each with its state and `needsYou`, which leaves out the person's own Not now (a pref this
+    /// type does not hold) and so only ever keeps a plan.
+    /// shortcut: only the last 64 KiB (about 200 rows, a fourth of what `read` takes), parsed on the caller,
+    /// so a click costs a few ms. A smaller tail can only miss: a task it does not list keeps its plan, and a
+    /// reserve it does not reach is not seen (it is older than 200 rows, and a project has one writer). Read
+    /// more, or off the main actor, if a caller ever asks in a loop.
+    static func peek(project: String, tailBytes: Int = 64 * 1024, now: Date = Date()) -> CrewHistorySnapshot {
+        let entry = parse(project, tailBytes: tailBytes)
+        var tasks = entry.tasks
+        for index in tasks.indices {
+            tasks[index].needsYou = needsYou(tasks[index], resumed: entry.resumed, dismissed: [], now: now)
+        }
+        return CrewHistorySnapshot(tasks: tasks, inFlight: entry.openReserves.contains { works($0, now: now) })
+    }
+
+    /// A task waits for the owner: it ended on a plan, nothing came after, it is not dismissed and it is
+    /// under 14 days old.
+    private static func needsYou(_ task: CrewTask, resumed: Set<String>, dismissed: Set<String>, now: Date) -> Bool {
+        task.state == .waiting && !resumed.contains(task.id) && !dismissed.contains(task.id)
+            && now.timeIntervalSince(task.at) < needsYouWindow
     }
 
     // MARK: The ledger
@@ -175,15 +196,19 @@ actor CrewHistory {
 
     private func parse(_ project: String) -> Cached {
         parseCount += 1
+        return Self.parse(project, tailBytes: tailBytes)
+    }
+
+    private static func parse(_ project: String, tailBytes: Int) -> Cached {
         // The ledger is stamped before it is read, so a row that lands in between shows
         // as a change on the next call.
-        let ledger = Self.fileStamp(Self.ledgerPath(project))
+        let ledger = fileStamp(ledgerPath(project))
         var accs: [String: Acc] = [:]
         var reserves: [String: (at: Date, pid: Int32?)] = [:]
         var closed: Set<String> = []
         var lastReserve: [String: Int] = [:]
         var index = 0
-        for line in (tail(Self.ledgerPath(project)) ?? "").components(separatedBy: "\n") {
+        for line in (tail(ledgerPath(project), bytes: tailBytes) ?? "").components(separatedBy: "\n") {
             guard let row = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
                   let kind = row["t"] as? String,
                   let at = (row["ts"] as? String).flatMap(CrewEvent.parse)
@@ -260,7 +285,7 @@ actor CrewHistory {
     }
 
     /// The last `tailBytes` of the file, from its first whole line.
-    private func tail(_ path: String) -> String? {
+    private static func tail(_ path: String, bytes tailBytes: Int) -> String? {
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return nil }

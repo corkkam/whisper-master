@@ -668,10 +668,13 @@ session, and it never ships, starts or supervises kunai or Shed.
   `AgentEndpoint.staysLocal`).
 - **The Crew route** (owner, 2026-11-27): with no Desk route, `delegate_task` starts a Crew
   task instead (`CrewRuns.start`, `crew run --file` in the project `CrewAgents.project` names,
-  never a project in a temporary folder). It needs `FeatureFlags.crewAvailable`, Show Crew faces,
+  never a project in a temporary folder). It needs `FeatureFlags.crewAvailable`,
   its own consent (`CrewHandOffRow`, `AppState.crewHandOffAllowed`, dropped at sign-out) and a
-  capture that may leave the Mac. The card names "the Crew in <project>". While a Crew task waits
-  on a question, the next hand-off is its answer. The child gets an allowlisted environment
+  capture that may leave the Mac. The faces are not needed. The card names "the Crew in <project>".
+  **A hand-off is never an answer.** While a Crew plan waits, a hand-off starts nothing and says so
+  (`CrewRuns.planWaits`): only an Approve click, on the notch card or in the Coding tab, passes
+  `--approved`. Every start reads the STOP files and the ledger at the click (`CrewRuns.refusal()`),
+  because the console polls only while the Coding page shows. The child gets an allowlisted environment
   (`CrewRuns.environment`). `swift test --filter CrewRunsTests` is the lock.
 - **`list_coding_tasks`** is `.read` and lists the sessions the client already holds
   (`AgentSurfaceController.heldSessions`, kunai's and Shed's, at most 10 rows). It opens no

@@ -55,6 +55,29 @@ final class CrewRunsTests: XCTestCase {
             .write(to: folder.appendingPathComponent("plan.md"), atomically: true, encoding: .utf8)
     }
 
+    /// One row of the project's ledger, as the kit writes it. The time is now unless a test says otherwise.
+    private func appendRow(_ kind: String, task: String, run id: String, result: String? = nil,
+                           at date: Date = Date(), pid: Int32? = nil) throws {
+        var row: [String: Any] = ["t": kind, "v": 1, "ts": CrewEvent.format(date), "run_id": id, "task_id": task,
+                                  "purpose": "task", "agent": "lead"]
+        if let result { row["crew_result"] = result; row["outcome"] = "ok" }
+        if let pid { row["pid"] = Int(pid) }
+        let file = project.appendingPathComponent(".crew/ledger.jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let line = String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)
+        try CrewTestFiles.append(line + "\n", to: file)
+    }
+
+    private func setStop(global: Bool? = nil, project inProject: Bool? = nil) throws {
+        func set(_ on: Bool, _ file: URL) throws {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if on { try "stopped\n".write(to: file, atomically: true, encoding: .utf8) }
+            else { try? FileManager.default.removeItem(at: file) }
+        }
+        if let global { try set(global, crewHome.appendingPathComponent("STOP")) }
+        if let inProject { try set(inProject, project.appendingPathComponent(".crew/STOP")) }
+    }
+
     // MARK: Pure parts
 
     func testResultLineIsReadAndRemoved() {
@@ -186,24 +209,25 @@ final class CrewRunsTests: XCTestCase {
     func testTheSharedCheckRefusesEveryWayToStart() async throws {
         let calls = Calls()
         let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-3\"}"], calls: calls)
-        var stopped = false, terminal = false
-        runs.allStopped = { stopped }
-        runs.terminalRun = { terminal }
-        stopped = true
+        // Nothing wired, no poll: the check reads the files itself.
+        try setStop(global: true)
         XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.allStoppedNotice)
-        stopped = false
-        terminal = true
+        try setStop(global: false, project: true)
+        XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.projectStoppedNotice)
+        XCTAssertNil(runs.refusal(project: "/another/project"), "a STOP in one project does not stop another")
+        try setStop(project: false)
+        try appendRow("reserve", task: "t-term", run: "r-term")
         XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.terminalRunNotice)
         XCTAssertEqual(runs.approveExisting(taskID: "t-8", project: project.path, goal: "Other"),
                        CrewRuns.terminalRunNotice)
-        terminal = false
+        try appendRow("run", task: "t-term", run: "r-term", result: "changed")
         XCTAssertNil(runs.start("Task", project: project.path))
         await runs.job?.value
         guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
         var shown: [String] = []
         runs.onResult = { _, text, _ in shown.append(text) }
 
-        stopped = true
+        try setStop(global: true)
         runs.answer(choice, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.allStoppedNotice], "the notch says why")
         XCTAssertEqual(runs.pending?.taskID, "t-3", "a refused Approve keeps the plan")
@@ -211,11 +235,103 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertNil(runs.ask, "like Skip: the card leaves the notch and a click on a face brings it back")
         XCTAssertNil(runs.running)
         XCTAssertEqual(runs.approvePending(), CrewRuns.allStoppedNotice)
-        stopped = false
-        terminal = true
+        try setStop(global: false)
+        try appendRow("reserve", task: "t-term", run: "r-term-2")
         XCTAssertEqual(runs.approvePending(), CrewRuns.terminalRunNotice)
         let seen = await calls.seen
         XCTAssertEqual(seen.count, 1, "no second writer, no run under STOP")
+    }
+
+    /// The reserve of the run that this app just ended may still be open: the console says so with
+    /// `settling`, and it is not a run from a terminal.
+    func testTheRunThisAppJustEndedIsNotATerminalRun() async throws {
+        let runs = makeRuns(["Done."], calls: Calls())
+        try appendRow("reserve", task: "t-1", run: "r-1")
+        XCTAssertEqual(runs.refusal(project: project.path), CrewRuns.terminalRunNotice)
+        runs.settling = { true }
+        XCTAssertNil(runs.refusal(project: project.path))
+    }
+
+    /// The voice hand-off asks with no project: the console names it.
+    func testTheVoiceHandOffAsksAboutTheConsolesProject() throws {
+        let runs = makeRuns([], calls: Calls())
+        XCTAssertNil(runs.startRefusal(), "no project known: only the global STOP can refuse")
+        runs.currentProject = { self.project.path }
+        try setStop(project: true)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.projectStoppedNotice)
+        try setStop(global: true, project: false)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.allStoppedNotice)
+    }
+
+    // MARK: The ledger, read at the click
+
+    /// No console, no poll: the plan was approved in a terminal, as the lead's text says to do. The click
+    /// reads the ledger, drops the plan and its card, and does not run the finished task again.
+    func testApproveAtTheClickDropsAPlanThatATerminalApproved() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}", "Done."], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
+        try appendRow("run", task: "t-9", run: "r-1", result: "needs_approval", at: Date().addingTimeInterval(-600))
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+
+        runs.answer(choice, selected: [CrewRuns.approve])  // the plan still waits in the ledger
+        await runs.job?.value
+        var seen = await calls.seen
+        XCTAssertEqual(seen.count, 2, "a plan that still waits is approved")
+        shown.removeAll()
+
+        // The same again, but the terminal approves it before the click.
+        let again = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-10\"}"], calls: calls)
+        XCTAssertNil(again.start("Other", project: project.path))
+        await again.job?.value
+        guard case .choice(let second)? = again.ask else { return XCTFail("no card") }
+        try appendRow("run", task: "t-10", run: "r-2", result: "needs_approval", at: Date().addingTimeInterval(-300))
+        try appendRow("reserve", task: "t-10", run: "r-3", at: Date().addingTimeInterval(-200), pid: getpid())
+        try appendRow("run", task: "t-10", run: "r-3", result: "changed", at: Date().addingTimeInterval(-100))
+        again.onResult = { _, text, _ in shown.append(text) }
+        again.answer(second, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.planGone])
+        XCTAssertNil(again.pending)
+        XCTAssertNil(again.card)
+        XCTAssertNil(again.ask)
+        XCTAssertNil(again.running)
+        seen = await calls.seen
+        XCTAssertEqual(seen.count, 3, "the finished task did not run again")
+    }
+
+    /// The terminal's run still works when the click comes: the plan is just as gone, and nothing starts.
+    func testApproveAtTheClickDropsAPlanWhoseTerminalRunStillWorks() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}"], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        try appendRow("run", task: "t-9", run: "r-1", result: "needs_approval", at: Date().addingTimeInterval(-300))
+        try appendRow("reserve", task: "t-9", run: "r-2", pid: getpid())
+        XCTAssertEqual(runs.approvePending(), CrewRuns.planGone)
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1)
+    }
+
+    /// A plan that was finished elsewhere is no plan that waits: the voice hand-off is not refused for it.
+    func testAStalePlanDoesNotRefuseTheVoiceHandOff() async throws {
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}", "Done."], calls: Calls())
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.planWaits, "the ledger does not list it yet: it waits")
+        try appendRow("run", task: "t-9", run: "r-1", result: "needs_approval", at: Date().addingTimeInterval(-300))
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.planWaits, "the ledger lists it as waiting")
+        try appendRow("reserve", task: "t-9", run: "r-2", at: Date().addingTimeInterval(-200))
+        try appendRow("run", task: "t-9", run: "r-2", result: "changed", at: Date().addingTimeInterval(-100))
+        XCTAssertNil(runs.startRefusal())
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.start("Next", project: project.path))
+        await runs.job?.value
     }
 
     func testAnotherPlanIsNotApprovedWhileThisAppHoldsOne() async throws {

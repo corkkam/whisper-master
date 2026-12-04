@@ -57,6 +57,47 @@ final class CrewHistoryTests: XCTestCase {
         return url
     }
 
+    // MARK: Peek
+
+    /// What a click reads when no page polls: the ledger as it is, with no cache and no plan folder.
+    func testPeekReadsTheLedgerAsItIsAndAgreesWithRead() async throws {
+        XCTAssertEqual(CrewHistory.peek(project: project.path, now: now), CrewHistorySnapshot())
+        try write(
+            run("t-a", "r-1", result: "needs_approval"),
+            run("t-b", "r-2", result: "needs_approval"),
+            reserve("t-b", "r-3", at: "2026-12-03T11:30:00.000Z"),
+            reserve("t-c", "r-4", at: "2026-12-03T11:45:00.000Z"))
+        let peeked = CrewHistory.peek(project: project.path, now: now)
+        XCTAssertEqual(peeked.tasks.map(\.id), ["t-b", "t-a"])
+        XCTAssertEqual(peeked.tasks.map(\.needsYou), [false, true], "t-b was resumed by a reserve after its row")
+        XCTAssertTrue(peeked.inFlight, "t-c has an open reserve, 15 minutes old")
+        let read = await snapshot()
+        XCTAssertEqual(read.tasks.map(\.needsYou), peeked.tasks.map(\.needsYou))
+        XCTAssertEqual(read.inFlight, peeked.inFlight)
+
+        try append(run("t-c", "r-4"))
+        XCTAssertFalse(CrewHistory.peek(project: project.path, now: now).inFlight, "its row closed the reserve")
+        XCTAssertTrue(CrewHistory.peek(project: project.path, now: now.addingTimeInterval(15 * 24 * 3600))
+            .tasks.allSatisfy { !$0.needsYou }, "a plan older than 14 days waits for nobody")
+    }
+
+    /// The claim in `peek`'s comment: it reads only the end of a long ledger, a click's cost and not a stall,
+    /// and the newest rows are the ones it keeps.
+    func testPeekReadsOnlyTheEndOfALongLedgerInMillisecondsNotSeconds() throws {
+        var rows = ""
+        for index in 0..<900 { rows += run("t-\(index)", "r-\(index)", result: "changed") }
+        rows += run("t-last", "r-last", result: "needs_approval")
+        try write(rows)
+        XCTAssertGreaterThan(try XCTUnwrap(FileManager.default.attributesOfItem(atPath: ledger.path)[.size] as? Int), 256 * 1024)
+        let began = Date()
+        let peeked = CrewHistory.peek(project: project.path, now: now)
+        let seconds = Date().timeIntervalSince(began)
+        print("peek of a long ledger: \(Int(seconds * 1000)) ms, \(peeked.tasks.count) tasks")
+        XCTAssertEqual(peeked.tasks.first?.id, "t-last")
+        XCTAssertLessThan(peeked.tasks.count, 300, "only the end was read")
+        XCTAssertLessThan(seconds, 0.5)
+    }
+
     // MARK: The ledger
 
     func testNoLedgerGivesAnEmptySnapshot() async {
