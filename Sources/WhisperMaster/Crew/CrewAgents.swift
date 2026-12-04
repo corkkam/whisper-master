@@ -20,12 +20,33 @@ final class CrewAgents {
     private(set) var isActive = false
     /// Any agent is waiting or in error.
     private(set) var needsYou = false
+    /// The project the person chose (`pinnedProject`), else the Crew project with the
+    /// newest event, where the app starts a task (`CrewRuns`). A project in a temporary
+    /// folder is a kit test and is skipped.
+    private(set) var project: String?
+    /// Every member of `project`'s crew with its state, lead first: the Coding tab's
+    /// team list. Helpers are left out, as on the rail.
+    private(set) var team: [AgentRailItem] = []
+    /// `<crewHome>/STOP` is set, so every Crew run is stopped.
+    private(set) var stopped = false
+    /// The projects seen in events, newest first, at most 8. A project counts when it is not
+    /// a kit test and its `crew.json` has a lead. It stays after its events leave the
+    /// reducer (6 hours), so the console can offer it.
+    private(set) var knownProjects: [String] = []
+    /// What the run of `project` has done so far.
+    private(set) var tally = CrewRunTally()
+    /// The project that the console chose. It wins over the newest event and over a
+    /// restart, and its crew shows with no events at all.
+    var pinnedProject: String? {
+        didSet { if let pinned = pinnedProject, pinned != project { project = pinned } }
+    }
     /// The `crewFacesAlwaysShow` setting: keep the leads on screen after the active time.
     var showLeadWhenIdle = false {
         didSet { if oldValue != showLeadWhenIdle { publish() } }
     }
 
     static let activeHold: TimeInterval = 60
+    static let knownLimit = 8
 
     @ObservationIgnored let crewHome: URL
     @ObservationIgnored private let clock: () -> Date
@@ -35,6 +56,9 @@ final class CrewAgents {
     @ObservationIgnored private var rosters: [String: CrewRoster.Members] = [:]
     @ObservationIgnored private var reducer = CrewReducer()
     @ObservationIgnored private var all: [AgentRailItem] = []
+    /// The newest event of each project that is not a kit test, and its tally.
+    @ObservationIgnored private var seen: [String: Date] = [:]
+    @ObservationIgnored private var tallies: [String: CrewRunTally] = [:]
     @ObservationIgnored private var lastActiveAt: Date?
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -82,6 +106,13 @@ final class CrewAgents {
         isAvailable = false
         isActive = false
         needsYou = false
+        project = pinnedProject
+        team = []
+        stopped = false
+        seen = [:]
+        tallies = [:]
+        if !knownProjects.isEmpty { knownProjects = [] }
+        if tally != CrewRunTally() { tally = CrewRunTally() }
         if !items.isEmpty { items = [] }
     }
 
@@ -93,16 +124,30 @@ final class CrewAgents {
         try? line.write(to: stopURL, atomically: true, encoding: .utf8)
     }
 
+    /// Removes the global STOP file: what `crew resume --global` does.
+    func resumeAll() {
+        try? FileManager.default.removeItem(at: stopURL)
+    }
+
     // MARK: One pass
 
     /// Read the new events off the main actor, apply them, move the clock, and
     /// publish what changed.
     func step() async {
         let started = generation
-        let pass = await reader.read(projects: Set(reducer.entries.values.map(\.project)))
+        var wanted = Set(reducer.entries.values.map(\.project)).union(seen.keys)
+        if let pinnedProject { wanted.insert(pinnedProject) }
+        let pass = await reader.read(projects: wanted)
         guard started == generation else { return }  // stop() came during the read
         let now = clock()
-        for event in pass.events { reducer.apply(event) }
+        for event in pass.events {
+            reducer.apply(event)
+            // A kit test leaves a new folder each time, so only a real project or the
+            // pinned one is kept.
+            guard !Self.isScratch(event.project) || event.project == pinnedProject else { continue }
+            seen[event.project] = max(seen[event.project] ?? .distantPast, event.ts)
+            tallies[event.project, default: CrewRunTally()].apply(event)
+        }
         reducer.tick(now: now, globalStop: pass.stopped)
         rosters = pass.rosters
         all = reducer.items { [rosters] in (rosters[$0] ?? .init()).identity(agent: $1) }
@@ -115,7 +160,34 @@ final class CrewAgents {
         if active != isActive { isActive = active }
         if pass.available != isAvailable { isAvailable = pass.available }
         if needs != needsYou { needsYou = needs }
+        let newest = reducer.entries.values
+            .filter { rosters[$0.project]?.leadID != nil && !Self.isScratch($0.project) }
+            .max { $0.lastEventAt < $1.lastEventAt }?.project
+        let chosen = pinnedProject ?? newest
+        if chosen != project { project = chosen }
+        let known = seen.filter { rosters[$0.key]?.leadID != nil }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .prefix(Self.knownLimit).map(\.key)
+        if known != knownProjects { knownProjects = known }
+        let counted = chosen.flatMap { tallies[$0] } ?? CrewRunTally()
+        if counted != tally { tally = counted }
+        let members = chosen.map { project in
+            AgentRail.ordered((rosters[project] ?? .init()).byID.keys.sorted().compactMap { agent in
+                let key = CrewReducer.key(project: project, agent: agent)
+                if let item = all.first(where: { $0.id == key }) { return item }
+                return rosters[project]?.identity(agent: agent)
+                    .map { AgentRailItem(id: key, identity: $0, state: .idle) }
+            })
+        } ?? []
+        if members != team { team = members }
+        if pass.stopped != stopped { stopped = pass.stopped }
         publish()
+    }
+
+    /// shortcut: a path test for the kit's smoke projects; add a project setting if a
+    /// real crew ever lives in a temporary folder.
+    nonisolated static func isScratch(_ path: String) -> Bool {
+        ["/private/var/folders/", "/var/folders/", "/tmp/", "/private/tmp/"].contains { path.hasPrefix($0) }
     }
 
     /// Spec 12.4: each project with any key shows its lead. A lead with no key of
@@ -159,6 +231,14 @@ final class CrewAgents {
     }
 
     // MARK: Snapshots and tests
+
+    func seedTeamForSnapshot(project: String, team: [AgentRailItem],
+                             stopped: Bool = false, tally: CrewRunTally = CrewRunTally()) {
+        self.project = project
+        self.team = team
+        self.stopped = stopped
+        self.tally = tally
+    }
 
     func seedForSnapshot(_ items: [AgentRailItem]) {
         self.items = items

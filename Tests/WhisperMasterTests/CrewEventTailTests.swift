@@ -4,6 +4,12 @@ import XCTest
 
 /// Helpers that write events.jsonl in a temp folder. Shared by the Crew tests.
 enum CrewTestFiles {
+    /// A shim that names kit `version`, as `crew install` writes it, so `CrewRuns.kitVersion` reads it. The
+    /// default is the oldest kit that the app starts runs on: a fixture with no version is refused.
+    static func shim(version: String = CrewRuns.minKit) -> String {
+        "#!/bin/sh\nexec python3 -I \"$HOME/.crew/kit/\(version)/bin/crew\" \"$@\"\n"
+    }
+
     static func makeFolder() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("crew-tests-\(UUID().uuidString)", isDirectory: true)

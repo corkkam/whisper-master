@@ -65,6 +65,8 @@ final class AppState {
     // Left on disk rather than migrated away — it is never read, and deleting a key
     // buys nothing. Don't reuse the name for something else.
     static let holdToTalkDefaultsKey = "WhisperMaster.holdToTalk.v1"
+    static let autoPasteDefaultsKey = "WhisperMaster.autoPaste.v1"
+    static let soundDefaultsKey = "WhisperMaster.sound.v1"
     static let pauseMediaDefaultsKey = "WhisperMaster.pauseMediaWhileListening.v1"
     static let remindersEnabledDefaultsKey = "WhisperMaster.remindersEnabled.v1"
     static let quickActionsDefaultsKey = "WhisperMaster.quickActions.v1"
@@ -216,8 +218,13 @@ final class AppState {
     /// listening with the key released. Transient (never persisted); set by the
     /// view model, cleared whenever a recording starts or stops.
     var handsFreeActive: Bool = false
-    var autoPasteEnabled: Bool = true
-    var soundEnabled: Bool = true
+    var autoPasteEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Self.autoPasteDefaultsKey) }
+    }
+    var soundEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(soundEnabled, forKey: Self.soundDefaultsKey) }
+    }
+    /// Not persisted yet: no Settings control reaches it, and the snapshot renderer sets it.
     var hidePillWhenIdle: Bool = true
     var phase: RecordingPhase = .idle
     var download: ModelDownloadSnapshot?
@@ -819,6 +826,14 @@ final class AppState {
 
     static let deskHandOffDefaultsKey = "WhisperMaster.deskHandOff.v1"
 
+    /// The one-time consent for `delegate_task` to start a Crew task (`CrewHandOffRow`).
+    /// Off until the user agrees, and sign-out drops it, like the Desk's.
+    var crewHandOffAllowed: Bool = false {
+        didSet { UserDefaults.standard.set(crewHandOffAllowed, forKey: Self.crewHandOffDefaultsKey) }
+    }
+
+    static let crewHandOffDefaultsKey = "WhisperMaster.crewHandOff.v1"
+
     /// Show Shed's Claude Code and Codex agents in the notch. On unless turned off;
     /// with no Shed running there is simply nothing to show.
     var shedEnabled: Bool = true {
@@ -845,6 +860,10 @@ final class AppState {
     var crewFacesEnabled: Bool = false {
         didSet { UserDefaults.standard.set(crewFacesEnabled, forKey: Self.crewFacesDefaultsKey) }
     }
+
+    /// The Crew console (the Coding tab's Crew page) is on screen. It is not saved. It keeps
+    /// the Crew reader running while "Show Crew faces" is off (`AppDelegate.reconcileCrewRail`).
+    var crewConsoleOpen = false
 
     /// Keep the lead face on screen after a run ends.
     var crewFacesAlwaysShow: Bool = false {
@@ -949,13 +968,19 @@ final class AppState {
         agentNudgesEnabled =
             UserDefaults.standard.object(forKey: Self.agentNudgesDefaultsKey) as? Bool ?? true
         deskHandOffAllowed = UserDefaults.standard.bool(forKey: Self.deskHandOffDefaultsKey)
+        crewHandOffAllowed = UserDefaults.standard.bool(forKey: Self.crewHandOffDefaultsKey)
         shedEnabled = UserDefaults.standard.object(forKey: Self.shedEnabledDefaultsKey) as? Bool ?? true
         shedURL = UserDefaults.standard.string(forKey: Self.shedURLDefaultsKey) ?? ""
         crewFacesEnabled = UserDefaults.standard.object(forKey: Self.crewFacesDefaultsKey) as? Bool ?? false
         crewFacesAlwaysShow =
             UserDefaults.standard.object(forKey: Self.crewFacesAlwaysShowDefaultsKey) as? Bool ?? false
+        agents.crewConsole.handOffAllowed = crewHandOffAllowed
+        agents.crewConsole.onOpen = { [weak self] open in self?.crewConsoleOpen = open }
         // Opt-out: on unless the user has explicitly turned it off.
         holdToTalkEnabled = UserDefaults.standard.object(forKey: Self.holdToTalkDefaultsKey) as? Bool ?? true
+        // Opt-out: an absent key means on, so a launch before the first change reads true.
+        autoPasteEnabled = UserDefaults.standard.object(forKey: Self.autoPasteDefaultsKey) as? Bool ?? true
+        soundEnabled = UserDefaults.standard.object(forKey: Self.soundDefaultsKey) as? Bool ?? true
         pauseMediaWhileListening =
             UserDefaults.standard.object(forKey: Self.pauseMediaDefaultsKey) as? Bool ?? true
         meetingDetectionEnabled =

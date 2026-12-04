@@ -476,6 +476,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let key = userID ?? ""
         guard updateCheckedFor != key else { return }
         updateCheckedFor = key
+        // No identity in the line: anything on this Mac can read the unified log.
+        Log.auth.notice("Session resolved: \(userID == nil ? "signed out" : "signed in", privacy: .public)")
+        // `Scripts/dev-install.sh` deletes the feed, and a check without one only
+        // logs Sparkle's configuration error.
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
         updaterController.updater.checkForUpdateInformation()
     }
 
@@ -583,15 +588,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reconcileCrewRail() {
         let state = viewModel.state
         let crew = state.agents.crew
-        let want = FeatureFlags.crewAvailable && state.crewFacesEnabled && !appSurfacesHidden && onboardingWindow == nil
+        // The reader also runs while the console is on screen, so the page works with the
+        // faces off. A closed or minimised window keeps its page in memory, so its `onDisappear`
+        // may not fire: the window decides.
+        let consoleOpen = state.crewConsoleOpen && window?.isVisible == true
+        let want = FeatureFlags.crewAvailable && (state.crewFacesEnabled || consoleOpen)
+            && !appSurfacesHidden && onboardingWindow == nil
         if want != appliedCrewRunning {
             if want { crew.start() } else { crew.stop() }
             appliedCrewRunning = want
         }
         if crew.showLeadWhenIdle != state.crewFacesAlwaysShow { crew.showLeadWhenIdle = state.crewFacesAlwaysShow }
-        let items = want ? crew.items : []
+        // The rail shows faces only when the person asked for them.
+        let items = want && state.crewFacesEnabled ? crew.items : []
         guard items != appliedCrewItems else { return }
-        if crewRail == nil && !items.isEmpty { crewRail = AgentRailPanel() }
+        if crewRail == nil && !items.isEmpty {
+            // A click on a face shows the question that waits, else the last result.
+            crewRail = AgentRailPanel { [weak self] _ in self?.viewModel.state.agents.crewRuns.showLast() }
+        }
         crewRail?.update(items: items)
         appliedCrewItems = items
     }
