@@ -54,7 +54,8 @@ struct NotchGeometry: Equatable {
 /// notch opens as a badge, widens for a banner, and opens all the way out into
 /// the long dictation bar.
 enum NotchSurfaceWidth {
-    /// A single-glyph beat — the delivered checkmark.
+    /// A single-glyph beat — the resting meeting mark (`NotchCaptureMarks`). Not for
+    /// anything centred: the middle of this surface is the camera housing.
     case glyph
     /// A banner: icon, headline, sub-line, sometimes a button.
     case banner
@@ -68,8 +69,8 @@ enum NotchSurfaceWidth {
 ///
 /// All the tunable numbers live here so the view and window stay declarative.
 struct NotchSurfaceLayout {
-    /// Wings for a band holding nothing but the orb — a small badge hugging the
-    /// notch, so a lone orb isn't marooned in a wide empty band.
+    /// Wings for a band holding nothing but a small mark — a badge hugging the
+    /// notch, so the resting meeting dot isn't marooned in a wide empty band.
     var glyphSideExtension: CGFloat = 34
     /// Wings for a banner (the default, and what every hint is written against).
     var sideExtension: CGFloat = 96

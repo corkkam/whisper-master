@@ -136,30 +136,45 @@ final class NotchSurfaceLayoutTests: XCTestCase {
         }
     }
 
-    /// **Known failing: the delivered checkmark is behind the housing.** It is one 15pt
-    /// glyph, centred in the `.glyph` surface, and the middle of that surface is the
-    /// camera housing on every notched Mac. So `pill-3-delivered` draws a black badge
-    /// with nothing in it, and the user sees the wings light up and no check. The
-    /// expectation records that without turning the suite red; the change that moves
-    /// the check out of the housing makes this "expected failure did not occur", and
-    /// that change deletes the `XCTExpectFailure` line.
+    /// The delivered check sits in the orb's slot of the `.wide` row, so it is in the
+    /// trailing wing, outside the camera housing on every notched Mac. It used to be one
+    /// glyph centred in the `.glyph` surface, whose middle is the housing, so
+    /// `pill-3-delivered` drew a black badge with nothing in it.
     func testTheDeliveredCheckmarkClearsTheHousing() {
-        XCTExpectFailure("The checkmark is centred on the notch, so the housing covers it.")
-        let glyph: CGFloat = 16
+        let glyph = NotchTranscriptRow.checkSize
         for geometry in [
             NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512),
             NotchGeometry(notchWidth: 208, notchHeight: 37.5, screenWidth: 1710),
             NotchGeometry(notchWidth: 180, notchHeight: 32, screenWidth: 1440),
         ] {
-            let width = layout.surfaceWidth(for: geometry, .glyph)
             let rowHeight = layout.rowThickness(for: geometry)
-            let housing = CGRect(
-                x: (width - geometry.notchWidth) / 2, y: 0,
-                width: geometry.notchWidth, height: geometry.notchHeight)
+            func housing(in width: CGFloat) -> CGRect {
+                CGRect(x: (width - geometry.notchWidth) / 2, y: 0,
+                       width: geometry.notchWidth, height: geometry.notchHeight)
+            }
+            let width = layout.surfaceWidth(for: geometry, .wide)
+            let orb = layout.rowOrbDiameter(for: geometry)
+            let slot = CGRect(
+                x: width - NotchTranscriptRow.horizontalPadding - orb, y: (rowHeight - orb) / 2,
+                width: orb, height: orb)
             let check = CGRect(
-                x: (width - glyph) / 2, y: (rowHeight - glyph) / 2, width: glyph, height: glyph)
-            XCTAssertFalse(overlaps(check, housing), "check \(check) is behind the housing \(housing)")
+                x: slot.midX - glyph / 2, y: slot.midY - glyph / 2, width: glyph, height: glyph)
+            XCTAssertFalse(overlaps(check, housing(in: width)), "check \(check) is behind the housing")
+            XCTAssertLessThanOrEqual(check.maxX, width, "check \(check) is off the surface")
+            // The check can fail: the old badge, centred in the `.glyph` surface, is behind it.
+            let badgeWidth = layout.surfaceWidth(for: geometry, .glyph)
+            let badge = CGRect(
+                x: (badgeWidth - glyph) / 2, y: (rowHeight - glyph) / 2, width: glyph, height: glyph)
+            XCTAssertTrue(overlaps(badge, housing(in: badgeWidth)), "the control must hit the housing")
         }
+    }
+
+    /// The delivered light follows its check to the trailing wing. The failure line and the
+    /// Ready notice have nothing there, so they stay centred.
+    func testTheDeliveredLightSitsBehindTheCheck() {
+        XCTAssertEqual(NotchActivity.delivered.lightAnchor, .trailing)
+        XCTAssertEqual(NotchActivity.failed.lightAnchor, .center)
+        XCTAssertEqual(NotchActivity.readyNotice.lightAnchor, .center)
     }
 
     /// Whether two frames share area. Frames that only touch do not, which is how the

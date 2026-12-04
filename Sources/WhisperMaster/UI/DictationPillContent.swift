@@ -414,8 +414,9 @@ struct DictationPillContent: View {
     }
 
     /// Which of the three widths the current band wants. Dictation is the bar,
-    /// sized to the state word it carries; the delivered checkmark stays a bare
-    /// badge; every hint is written against the banner width.
+    /// sized to the state word it carries, and the delivered beat keeps that bar so its
+    /// check lands in the orb's slot, outside the housing; every hint is written against
+    /// the banner width.
     ///
     /// The approval card is the one *banner* that takes the bar: it carries three
     /// buttons alongside its two lines, and at banner width the words and the
@@ -435,12 +436,13 @@ struct DictationPillContent: View {
         // At rest the mark is one dot in a badge-wide surface.
         if showCaptureOnly { return .glyph }
         guard bandIsDictation, !showsReadyNotice else { return .banner }
-        return isDeliveredBadge ? .glyph : .wide
+        return .wide
     }
 
-    /// The delivered checkmark on its own — the one dictation state with nothing
-    /// to read and nothing running, so it doesn't earn the bar. Mirrors
-    /// `DictationStatusView`'s branch order, which puts the working states first.
+    /// The delivered beat: the one dictation state with nothing to read and nothing
+    /// running. It stays in the bar's row (`.wide`, no word), and the orb cross-fades to
+    /// a check in its own slot. A `.glyph` badge put the check behind the camera housing.
+    /// Mirrors `DictationStatusView`'s branch order, which puts the working states first.
     private var isDeliveredBadge: Bool {
         !state.shouldShowLiveTranscript
             && !state.shouldShowPolishedBeat
