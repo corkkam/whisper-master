@@ -390,10 +390,10 @@ final class AppState {
     /// "smart cleanup is ready" notch banner. Transient (never persisted),
     /// auto-expired by the AppDelegate refresh loop after `cleanupReadyBannerDuration`.
     var cleanupModelReadyAt: Date?
-    /// The widest bar wing this run has needed (`NotchWingHold`). Transient. **The one
-    /// value the pill view writes**, from `onChange`: it is layout memory with no other
-    /// reader than the view, and the view model has no label to measure.
-    var notchWingHold = NotchWingHold()
+    /// The widest bar wing this run has needed (`NotchWingHold`). Transient. The pill
+    /// view reports the wing it needs through `raiseNotchWing` and `releaseNotchWing`,
+    /// so only `AppState` writes the mark.
+    private(set) var notchWingHold = NotchWingHold()
     /// When the Ready notice went up: setup closed before the speech files were
     /// ready, and they now are. Transient (never persisted), written only by the
     /// view model and only on change. While a higher band holds the notch, the
@@ -1380,6 +1380,11 @@ final class AppState {
     func resetTranscript() {
         transcript = TranscriptSnapshot()
     }
+
+    /// The pill view's two calls for `NotchWingHold`: the wing this frame needs, and the
+    /// bar closing. Both change nothing when the mark already holds.
+    func raiseNotchWing(to wing: CGFloat) { notchWingHold.raise(to: wing) }
+    func releaseNotchWing() { notchWingHold.release() }
 
     /// Prepend a new transcript to history, returning its id so a later
     /// background refinement can update the same entry (or `nil` if the text was

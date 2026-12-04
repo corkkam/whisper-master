@@ -702,8 +702,8 @@ struct DictationPillContent: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showsReadyNotice)
         // One run, one width: the wing only grows while the bar is open, and starts over
         // when it closes.
-        .onChange(of: neededWing, initial: true) { _, wing in state.notchWingHold.raise(to: wing) }
-        .onChange(of: isExpanded) { _, open in if !open { state.notchWingHold.release() } }
+        .onChange(of: neededWing, initial: true) { _, wing in state.raiseNotchWing(to: wing) }
+        .onChange(of: isExpanded) { _, open in if !open { state.releaseNotchWing() } }
     }
 
     @ViewBuilder
