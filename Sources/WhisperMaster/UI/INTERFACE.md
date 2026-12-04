@@ -11,7 +11,7 @@ Bare file names are inside `whisper-master/Sources/WhisperMaster/UI/`. Subfolder
 
 ## Purpose
 
-All SwiftUI and AppKit views. It holds the design tokens, the main window, and the notch surfaces: the dictation band, the hover band, onboarding, the agent panels and the Crew rail. Views read `AppState` and call closures. They do not own app state.
+All SwiftUI and AppKit views. It holds the design tokens, the main window, and the notch surfaces: the dictation band, the hover band, onboarding, the agent panels and the Crew rail. Views read `AppState` and call closures. They own no app state.
 
 ## Entry points
 
@@ -28,15 +28,15 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 ## Inputs and outputs
 
 - In: `AppState` and its stores (notes, connectors, usage, agents), plus injected closures.
-- Out: window and panel state, user actions through closures, and PNG renders in snapshot mode.
-- Snapshot mode (`WM_SNAPSHOT=<dir>`, Debug only) renders every surface with no live service.
+- Out: window and panel state, user actions through closures, and PNG renders.
+- Snapshot mode (`WM_SNAPSHOT=<dir>`, Debug only) renders every surface, no live service.
 
 ## Errors and invariants
 
 - `NotchActivity.resolve` keeps the branch order of `DictationStatusView`.
 - The panel is sized once. A new banner height feeds `maxBandThickness`.
-- An interactive banner must join `allowsHitTesting` and `setInteractive`. Passive parts stay click-through.
-- `extraWing` must not read `ambientSlot`. It overflows the stack.
+- An interactive banner must join `allowsHitTesting` and `setInteractive`. Passive parts and a `NotchTapTarget.none` band take no click.
+- `extraWing` must not read `ambientSlot` (stack overflow).
 - A capture session always shows on the notch. Marks take no clicks.
 - The hover band shows only while open. Hover is polled at 0.06 s. Tabs switch on click only.
 - Pinned-tab links need `isOpenable` and a re-check before `NSWorkspace.open`.

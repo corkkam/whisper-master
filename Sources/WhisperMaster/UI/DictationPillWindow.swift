@@ -12,6 +12,10 @@ final class DictationPillWindow {
     /// Opens Settings → Notes & Reminders when the command-confirmation banner is
     /// tapped. Injected by `AppDelegate`, which owns the settings window.
     private let onOpenNotes: () -> Void
+    /// Opens the Microphone or Sound pane when the confirmation band's target says so.
+    private let onOpenSystemSettings: (NotchTapTarget) -> Void
+    /// Opens the Accessibility pane from the undelivered banner's **Open Settings**.
+    private let onOpenAccessibility: () -> Void
     /// Copies the undelivered transcript when its banner's Copy button is tapped.
     /// Injected by `AppDelegate`, which owns the view model that does the copying.
     private let onCopyUndelivered: () -> Void
@@ -36,6 +40,8 @@ final class DictationPillWindow {
     init(
         state: AppState,
         onOpenNotes: @escaping () -> Void = {},
+        onOpenSystemSettings: @escaping (NotchTapTarget) -> Void = { _ in },
+        onOpenAccessibility: @escaping () -> Void = {},
         onCopyUndelivered: @escaping () -> Void = {},
         onCopyAnswer: @escaping () -> Void = {},
         onDraft: @escaping (NotchDraftBanner.Action) -> Void = { _ in },
@@ -45,6 +51,8 @@ final class DictationPillWindow {
     ) {
         self.state = state
         self.onOpenNotes = onOpenNotes
+        self.onOpenSystemSettings = onOpenSystemSettings
+        self.onOpenAccessibility = onOpenAccessibility
         self.onCopyUndelivered = onCopyUndelivered
         self.onCopyAnswer = onCopyAnswer
         self.onDraft = onDraft
@@ -73,6 +81,8 @@ final class DictationPillWindow {
         host = NSHostingView(rootView: DictationPillContent(
             state: state,
             onOpenNotes: onOpenNotes,
+            onOpenSystemSettings: onOpenSystemSettings,
+            onOpenAccessibility: onOpenAccessibility,
             onCopyUndelivered: onCopyUndelivered,
             onCopyAnswer: onCopyAnswer,
             onDraft: onDraft,
@@ -145,6 +155,8 @@ final class DictationPillWindow {
             geometry: geometry,
             layout: layout,
             onOpenNotes: onOpenNotes,
+            onOpenSystemSettings: onOpenSystemSettings,
+            onOpenAccessibility: onOpenAccessibility,
             onCopyUndelivered: onCopyUndelivered,
             onCopyAnswer: onCopyAnswer,
             onDraft: onDraft,

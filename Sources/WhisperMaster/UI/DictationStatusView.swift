@@ -78,7 +78,8 @@ struct DictationStatusView: View {
             holdToTalk: keyIsHoldingItOpen,
             commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
             agentActivity: state.agentActivity,
-            remoteMark: state.commandAgentTier.remoteName)
+            remoteMark: state.commandAgentTier.remoteName,
+            silentInput: state.silentInputName)
     }
 
     /// "I'm ready." with the key the user chose, or the typing-off line.
