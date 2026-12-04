@@ -3,7 +3,7 @@ component: UI
 owner: c-ui
 interface_version: 1
 last_verified: 2026-12-04
-verified_by: cd whisper-master && swift test --filter NotchSurfaceLayoutTests --filter NotchQuickActions --filter NotchHoverGestureTests --filter ApprovalCopyTests --filter NotchAgentPanelTests --filter OnboardingCopyTests --filter ReleaseChannelTests --filter MeetingNoteViewTests --filter NoteAudioPlayerTests
+verified_by: cd whisper-master && swift test --filter NotchSurfaceLayoutTests --filter NotchQuickActions --filter NotchHoverGestureTests --filter ApprovalCopyTests --filter NotchAgentPanelTests --filter OnboardingCopyTests --filter ReleaseChannelTests --filter MeetingNoteViewTests --filter MeetingListModelTests --filter NoteAudioPlayerTests
 ---
 # UI interface
 
@@ -11,7 +11,7 @@ Bare file names are inside `whisper-master/Sources/WhisperMaster/UI/`. Subfolder
 
 ## Purpose
 
-All SwiftUI and AppKit views. It holds the design tokens, the main window, and the notch surfaces: the dictation band, the hover band, onboarding, the agent panels and the Crew rail. Views read `AppState` and call closures. They do not own app state.
+All SwiftUI and AppKit views: the design tokens, the main window, and the notch surfaces (the dictation band, the hover band, onboarding, the agent panels and the Crew rail). Views read `AppState` and call closures. They do not own app state.
 
 ## Entry points
 
@@ -22,14 +22,14 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 - `QuickActions/`: `NotchQuickActionsWindow` (`start()`, `stop()`, `suspend()`, `resume()`, `dismiss()`), `NotchQuickActionsModel`, `NotchConnectorLinks.isOpenable(_:)`.
 - `Onboarding/`: `NotchOnboardingWindow` (`show()`, `handOff()`, `close()`), `OnboardingFinishPlan`, `OnboardingStagePanel`.
 - `Agents/`: `NotchAgentPanel`, `NotchAgentGlance`, `NotchAgentReplyExpanded`, `AgentModeControl`.
-- `AgentFaces/`: `AgentRailPanel(onSelect:)` with `update(items:)`. It opens itself for a non-empty list and closes itself for an empty one.
-- `Meetings/`: `MeetingNoteView(noteID:state:onBack:)`. `AppState.requestedMeetingID` opens it. An unknown id opens the list.
+- `AgentFaces/`: `AgentRailPanel(onSelect:)` with `update(items:)`. It opens for a non-empty list and closes for an empty one.
+- `Meetings/`: `MeetingNoteView(noteID:state:onBack:)`, `MeetingListModel`. A row or banner sets `AppState.requestedMeetingID`. An unknown id shows Notes.
 - Other windows: `MeetingLiveWindow`, `WhatsNewWindow`. `SettingsView` hosts `ShedCodingView` (in `Agents/ShedPage.swift`).
 
 ## Inputs and outputs
 
 - In: `AppState` and its stores (notes, connectors, usage, agents), plus injected closures.
-- Out: window and panel state, user actions through closures, and PNG renders in snapshot mode.
+- Out: window and panel state, and user actions through closures.
 - Snapshot mode (`WM_SNAPSHOT=<dir>`, Debug only) renders every surface with no live service.
 
 ## Errors and invariants
@@ -52,7 +52,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 - Ember is the user. Signal is the machine. Never swap them.
 - `DictationPillContent` resolves one `NotchActivity` and one transcript wrap, and hands them down.
 - A wider banner than `panelSize` clips inside its own window.
-- The Crew rail is `AgentRailPanel`. `AppDelegate.reconcileCrewRail()` feeds it from `CrewAgents`, in dev builds only.
+- The Crew rail is `AgentRailPanel`. `AppDelegate.reconcileCrewRail()` feeds it from `CrewAgents`, dev builds only.
 
 ## Do not
 
