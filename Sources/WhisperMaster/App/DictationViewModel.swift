@@ -44,6 +44,10 @@ final class DictationViewModel {
     /// When the current recording actually started capturing, for the analytics
     /// duration bucket. `nil` between sessions.
     private var recordingStartedAt: Date?
+    /// What the person asked of the session while it was still starting: an end, a
+    /// hands-free latch. The start Task reads it after each await. Reset by every
+    /// start and when the start Task ends (`SessionIntent`).
+    private(set) var sessionIntent = SessionIntent()
     /// True when the command chord (fn + control) armed the current session — its
     /// finished transcript goes to the assistant instead of being typed.
     /// Consumed (and reset) at stop, and mirrored into `state.commandCaptureArmed`
@@ -209,6 +213,7 @@ final class DictationViewModel {
         // post-dictation is the "shows during normal dictation" bug.
         state.agents.closeGlance()
         guard state.canStart else { return }
+        sessionIntent = SessionIntent()
         // Get the speakers out of the microphone's way from the key press itself,
         // rather than waiting for the 0.5 s tick below to notice: the first words are
         // spoken immediately, and they are the ones a podcast would be mixed into.
@@ -265,13 +270,17 @@ final class DictationViewModel {
         state.statusMessage = "Getting voice engine ready..."
 
         Task {
+            // The press that opened this start is spent whichever way the Task ends.
+            defer { sessionIntent = SessionIntent() }
             do {
                 let micAllowed = await microphoneCapture.ensurePermission()
                 guard micAllowed else {
                     throw MicrophoneCaptureService.CaptureError.microphoneUnavailable
                 }
+                if await abortStartIfEndRequested() { return }
 
                 try await prepareSelectedEngineIfNeeded()
+                if await abortStartIfEndRequested() { return }
 
                 state.download = nil
                 state.statusMessage = "Voice engine ready. Starting microphone..."
@@ -288,6 +297,8 @@ final class DictationViewModel {
                     }
                 }
                 Diagnostics.shared.mark(.engineStarted)
+                // The last await before the capture comes up: nothing below suspends.
+                if await abortStartIfEndRequested() { return }
 
                 // If the audio route changes mid-recording and the capture graph
                 // can't be rebuilt on the new devices, end the session honestly
@@ -321,6 +332,7 @@ final class DictationViewModel {
                 recordingStartedAt = Date()
                 state.phase = .recording
                 state.statusMessage = "Recording with \(state.selectedEngine.displayName)..."
+                if sessionIntent.handsFreeRequested { latchHandsFree() }
                 Feedback.start(soundEnabled: state.soundEnabled)
             } catch {
                 await handleFailure(error)
@@ -603,7 +615,6 @@ final class DictationViewModel {
                 Diagnostics.shared.finish(pasteOutcome: pasteOutcome, finalText: pastedText)
                 state.statusMessage = "Finished local transcription."
             } catch {
-                Diagnostics.shared.abandon()
                 await handleFailure(error)
             }
         }
@@ -1164,9 +1175,7 @@ final class DictationViewModel {
     func handleCommandChordReleased() {
         guard commandChordOwnsSession else { return }
         commandChordOwnsSession = false
-        if state.canStop {
-            stopRecording()
-        }
+        requestEnd()
     }
 
     /// A press of the chord or the agent key with no account.
@@ -1302,7 +1311,7 @@ final class DictationViewModel {
         agentKeyDownAt = nil
 
         if heldFor < Self.agentTapMaxHold {
-            if agentKeyOwnsSession, state.canStop { cancelSession() }
+            if agentKeyOwnsSession { cancelSession() }
             agentKeyOwnsSession = false
             setAgentArmed(false)
             // A tap on an open band dismisses it and stops there; a tap on a bare
@@ -1318,7 +1327,7 @@ final class DictationViewModel {
 
         guard agentKeyOwnsSession else { return }
         agentKeyOwnsSession = false
-        if state.canStop { stopRecording() }
+        requestEnd()
     }
 
     /// Longest press still read as a tap. Matches `HotkeyGesture.tapMaxHold`, which
@@ -2276,21 +2285,84 @@ final class DictationViewModel {
         return await formatter.format(raw)
     }
 
+    /// Throw the session away: files nothing, plays no sound. Does nothing when no
+    /// session is live (`.idle`, `.failed`) or one is already finishing (`.stopping`).
     func cancelSession() {
-        microphoneCapture.stop()
-        // A cancelled session files nothing, so its arms die with it.
+        switch state.phase {
+        case .idle, .stopping, .failed:
+            return
+        case .preparingModels:
+            // The start Task owns the engine until it ends, so it does the cancel.
+            sessionIntent.requestEnd()
+        case .recording:
+            microphoneCapture.stop()
+            teardownSession()
+            Task {
+                await transcriber.cancel()
+                await MainActor.run {
+                    self.state.phase = .idle
+                    self.state.statusMessage = "Session cancelled."
+                }
+            }
+        }
+    }
+
+    /// The end of the person's press, from any source (key, chord, agent key, tray).
+    /// A live recording stops and is transcribed. A recording that has not begun is
+    /// marked, and the start Task drops it at its next await. Anything else is not a
+    /// session, so there is nothing to end.
+    func requestEnd() {
+        if state.canStop {
+            stopRecording()
+        } else if state.phase == .preparingModels {
+            sessionIntent.requestEnd()
+        }
+    }
+
+    /// The one place a session's leftovers are cleared when it ends without a
+    /// transcript: a cancel, a failure, or a start dropped before it began. (A stop
+    /// consumes the same state into the finalize instead, in `stopRecording`.)
+    private func teardownSession() {
+        // A latch must not outlive the session it latched.
+        hotkeyGestureReset()
+        state.handsFreeActive = false
         setCommandArmed(false)
+        setAgentArmed(false)
+        agentKeyOwnsSession = false
         commandChordOwnsSession = false
         holdWordsForSignIn = false
         _ = selectionCapture.take()
-        Task {
-            await transcriber.cancel()
-            await MainActor.run {
-                self.state.phase = .idle
-                self.state.audioLevel = 0
-                self.state.statusMessage = "Session cancelled."
-            }
+        noteAudioWriter = nil
+        recordingStartedAt = nil
+        state.audioLevel = 0
+        levelEnvelope.reset()
+        Diagnostics.shared.abandon()
+    }
+
+    /// Called by the start Task after each await. When the person already let go, the
+    /// Task cancels the engine, tears the session down and goes idle, with no sound.
+    /// The phase stays `.preparingModels` until here, so two starts cannot overlap.
+    /// shortcut: a press inside the few ms of `transcriber.cancel()` is not picked up,
+    /// upgrade if a field report shows a lost second press.
+    private func abortStartIfEndRequested() async -> Bool {
+        guard sessionIntent.endRequested else { return false }
+        let intent = sessionIntent
+        await transcriber.cancel()
+        teardownSession()
+        state.phase = .idle
+        state.statusMessage = "Session cancelled."
+        // A held key that did nothing needs a word. A tap or a slip does not.
+        if intent.droppedAfterDeliberateHold {
+            showCommandConfirmation(
+                "Not started", icon: "mic.slash", detail: "",
+                window: AppState.commandConfirmationDuration, chime: false)
         }
+        return true
+    }
+
+    private func latchHandsFree() {
+        state.handsFreeActive = true
+        state.statusMessage = "Hands-free — double-tap again to stop."
     }
 
     func cancelModelPreparation() {
@@ -2474,6 +2546,13 @@ final class DictationViewModel {
     /// vs. toggle is decided upstream in `HotkeyManager`, which is what knows the
     /// shape of the gesture; by here the intent is unambiguous.
     func handleHotkeyStart() {
+        // A press while a start is still in flight, after the last one let go: the new
+        // hold owns the session, and the start Task keeps going. Ahead of the engine
+        // check below, because the Task's own engine prep sets `preparingEngine`.
+        if state.phase == .preparingModels {
+            if sessionIntent.endRequested { sessionIntent = SessionIntent() }
+            return
+        }
         if state.preparingEngine != nil {
             state.statusMessage = "Voice engine is still getting ready."
             return
@@ -2484,29 +2563,33 @@ final class DictationViewModel {
     }
 
     func handleHotkeyStop() {
-        if state.canStop {
-            stopRecording()
-        }
+        requestEnd()
     }
 
     /// A double-tap latched the running dictation open — it keeps listening with
     /// the key released, until the next double-tap. Only a live recording can be
     /// latched; anything else would leave the notch claiming hands-free with
     /// nothing running. A refused latch also resets the key's gesture, or the
-    /// latch would outlive its session and the next tap would read as "stop".
+    /// latch would outlive its session and the next tap would read as "stop". A latch that
+    /// lands while the recording is still starting is kept, and applied when it begins.
     func handleHotkeyHandsFree() {
         guard state.canStop else {
-            hotkeyGestureReset()
+            if state.phase == .preparingModels {
+                sessionIntent.handsFreeRequested = true
+            } else {
+                hotkeyGestureReset()
+            }
             return
         }
-        state.handsFreeActive = true
-        state.statusMessage = "Hands-free — double-tap again to stop."
+        latchHandsFree()
     }
 
     /// Toggle mode (`holdToTalkEnabled` off): one tap of the key flips the state.
+    /// While the recording is still starting, a tap ends it, and the next tap after
+    /// that starts it again.
     func handleHotkeyToggle() {
-        if state.canStop {
-            stopRecording()
+        if state.canStop || (state.phase == .preparingModels && !sessionIntent.endRequested) {
+            requestEnd()
         } else {
             handleHotkeyStart()
         }
@@ -2596,15 +2679,10 @@ final class DictationViewModel {
         microphoneCapture.stop()
         await transcriber.cancel()
         await MainActor.run {
+            // A session that never produced a transcript can't be a command, so its
+            // arms and latch die here and the notch stops claiming one is in flight.
+            self.teardownSession()
             self.state.phase = .failed(error.localizedDescription)
-            self.state.audioLevel = 0
-            self.levelEnvelope.reset()
-            // A session that never produced a transcript can't be a command —
-            // clear the arm so the notch doesn't keep claiming one is in flight.
-            self.setCommandArmed(false)
-            self.commandChordOwnsSession = false
-            self.holdWordsForSignIn = false
-            _ = self.selectionCapture.take()
             self.state.failedAt = Date()
             self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
             self.scheduleFailedReset()

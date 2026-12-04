@@ -259,6 +259,15 @@ enum SnapshotMode {
             s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
             s.commandConfirmationAt = snapshotNow
         }
+        // A hold let go before the recording began: the one line that says nothing
+        // was recorded. No second line, no chime.
+        renderPill(dir, name: "pill-16-not-started") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Not started"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationAt = snapshotNow
+        }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
             s.failedAt = snapshotNow
