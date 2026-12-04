@@ -81,11 +81,14 @@ struct CrewComposer: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Give \(name) a task")
             SettingsCard(boxed: true, contentPadding: oneRow ? 12 : 18) {
-                if oneRow {
-                    row
-                } else {
-                    VStack(alignment: .leading, spacing: 14) {
-                        field(compact: false)
+                // The field sits in one place in the tree in both forms. A run that starts or ends changes the
+                // form, and a field that is built again drops its focus and its caret.
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: Theme.Space.md) {
+                        field(compact: oneRow)
+                        if oneRow { locked }
+                    }
+                    if !oneRow {
                         depth
                         footer
                     }
@@ -103,17 +106,15 @@ struct CrewComposer: View {
         }
     }
 
-    private var row: some View {
-        HStack(spacing: Theme.Space.md) {
-            field(compact: true)
-            Text(lockedBy ?? "")
-                .font(Typography.caption)
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(2)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 270, alignment: .trailing)
-            sendButton
-        }
+    /// The reason Send waits, and Send, at the end of the one row.
+    @ViewBuilder private var locked: some View {
+        Text(lockedBy ?? "")
+            .font(Typography.caption)
+            .foregroundStyle(Theme.textTertiary)
+            .lineLimit(2)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: 270, alignment: .trailing)
+        sendButton
     }
 
     private func field(compact: Bool) -> some View {
@@ -126,6 +127,7 @@ struct CrewComposer: View {
                     .frame(maxWidth: .infinity, minHeight: compact ? 0 : 44, alignment: .topLeading)
             } else {
                 TextField(placeholder, text: $draft, axis: .vertical)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .textFieldStyle(.plain)
                     .lineLimit(compact ? 1...3 : 2...6)
                     .tint(Theme.Ember.base)

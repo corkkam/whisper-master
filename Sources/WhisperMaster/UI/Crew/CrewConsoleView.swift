@@ -16,8 +16,9 @@ struct CrewConsoleView: View {
     @Environment(\.isSnapshot) private var isSnapshot
     /// Where the typing goes: the task box or the Stage note. The text is in `console.drafts`, which outlives
     /// this view. The focus does not: a page change, and a resize across 860 or 620 pt (`ViewThatFits` builds
-    /// `main` again), drop it. Setting it again on the new copy works, but the field then selects all its text
-    /// and the next key replaces the draft, so the page does not do that.
+    /// `main` again), drop it. The page sets it on appear and when the stage changes, and only into an empty
+    /// field (`CrewFocus.target`): a field that takes the focus from code selects all its text, and the next
+    /// key would replace the draft. So after a resize the text stays and the caret does not.
     @FocusState private var focus: CrewFocus?
 
     init(state: AppState, console: CrewConsole, planOpenAtStart: Bool = false) {
@@ -65,12 +66,13 @@ struct CrewConsoleView: View {
             console.handOffAllowed = state.crewHandOffAllowed
             if !isSnapshot {
                 console.start()
-                focus = focusTarget
+                focus = console.focusTarget()
             }
         }
-        // A plan that appears has its note focused, and a run that ends has the task box focused.
-        .onChange(of: focusTarget) { _, target in
-            if !isSnapshot, let target { focus = target }
+        // A plan that appears has its note focused, and a run that ends has the task box focused. The trigger is
+        // the stage alone, so a key press does not redraw this view. The text is read when the stage changes.
+        .onChange(of: stageFocus) { _, _ in
+            if !isSnapshot, let target = console.focusTarget() { focus = target }
         }
         .onDisappear { if !isSnapshot { console.stop() } }
         .onChange(of: state.crewHandOffAllowed) { _, allowed in console.handOffAllowed = allowed }
@@ -81,7 +83,7 @@ struct CrewConsoleView: View {
             composer
             CrewStageView(
                 console: console, team: crew.team, running: runs.running, since: runs.runningSince,
-                question: question, note: Bindable(console.drafts).note, field: $focus,
+                question: question, field: $focus,
                 planOpenAtStart: planOpenAtStart,
                 runAgain: { console.drafts.draft = $0; focus = .task })
         }
@@ -130,7 +132,7 @@ struct CrewConsoleView: View {
         }
     }
 
-    private var focusTarget: CrewFocus? { CrewFocus.target(stage: console.stage, stopped: console.isStopped) }
+    private var stageFocus: CrewFocus? { CrewFocus.target(stage: console.stage, stopped: console.isStopped) }
 
     /// One primary button for the page: Resume while stopped, Approve while a plan waits, else Send.
     private var sendIsPrimary: Bool { !console.isStopped && !isDeciding }

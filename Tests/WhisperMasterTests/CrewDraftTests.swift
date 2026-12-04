@@ -50,14 +50,14 @@ final class CrewDraftTests: XCTestCase {
     func testTheDraftAndTheNoteSurviveAStopAndAStart() {
         let console = makeConsole()
         console.drafts.draft = "Cut the latency"
-        console.drafts.note = "Warm on launch"
+        console.drafts.setNote("Warm on launch", for: "t-1")
         console.drafts.lastSent = "Earlier task"
         console.start()
         console.stop()
         console.start()
         console.stop()
         XCTAssertEqual(console.drafts.draft, "Cut the latency")
-        XCTAssertEqual(console.drafts.note, "Warm on launch")
+        XCTAssertEqual(console.drafts.note(for: "t-1"), "Warm on launch")
         XCTAssertEqual(console.drafts.lastSent, "Earlier task")
     }
 
@@ -83,7 +83,48 @@ final class CrewDraftTests: XCTestCase {
         }
         let page = try code("UI/Crew/CrewConsoleView.swift")
         XCTAssertTrue(page.contains("Bindable(console.drafts).draft"))
-        XCTAssertTrue(page.contains("Bindable(console.drafts).note"))
+        // The Stage keeps the note, because a note answers one plan and the Stage knows which.
+        let stage = try code("UI/Crew/CrewStageView.swift")
+        XCTAssertTrue(stage.contains("console.drafts.note(for: task.id)"))
+        XCTAssertTrue(stage.contains("console.drafts.setNote($0, for: task.id)"))
+    }
+
+    /// The page sets the focus only through `console.focusTarget()`, which holds back from a field that has text.
+    /// Follow up sets text and focus in one action and may set `.task`: the caret lands at the end.
+    func testThePageSetsTheFocusOnlyThroughFocusTarget() throws {
+        let page = try code("UI/Crew/CrewConsoleView.swift")
+        let assigns = page.components(separatedBy: "\n").filter { $0.contains("focus = ") && !$0.contains("///") }
+        XCTAssertEqual(assigns.count, 3, "\(assigns)")
+        for line in assigns {
+            XCTAssertTrue(line.contains("console.focusTarget()") || line.contains("focus = .task }"), line)
+        }
+    }
+
+    /// A field that is built again drops its focus. The task box is one field in one place in both forms.
+    func testTheComposerHasOneFieldInOnePlace() throws {
+        let composer = try code("UI/Crew/CrewComposer.swift")
+        XCTAssertEqual(composer.components(separatedBy: "field(compact:").count - 1, 2, "one call and its definition")
+        XCTAssertTrue(composer.contains("field(compact: oneRow)"))
+    }
+
+    func testTheNoteFieldHasAnAccessibilityLabel() throws {
+        XCTAssertTrue(try code("UI/Crew/CrewStageView.swift").contains(#".accessibilityLabel("Note for the plan")"#))
+    }
+
+    // MARK: The note answers one plan
+
+    func testANoteAnswersTheOnePlanItWasTypedOn() {
+        let drafts = CrewDraft()
+        drafts.setNote("Warm on launch", for: "t-1")
+        XCTAssertEqual(drafts.note(for: "t-1"), "Warm on launch")
+        XCTAssertEqual(drafts.note(for: "t-2"), "", "plan B does not show or send the note of plan A")
+        drafts.clearNote(for: "t-2")
+        XCTAssertEqual(drafts.note(for: "t-1"), "Warm on launch", "Approve on plan B leaves the note of plan A")
+        drafts.setNote("For B", for: "t-2")
+        XCTAssertEqual(drafts.note(for: "t-1"), "", "one note is kept: the new one replaces it")
+        drafts.clearNote(for: "t-2")
+        XCTAssertEqual(drafts.note(for: "t-2"), "")
+        XCTAssertNil(drafts.noteTaskID)
     }
 
     // MARK: Follow up
@@ -113,6 +154,29 @@ final class CrewDraftTests: XCTestCase {
     }
 
     // MARK: Focus
+
+    /// A field that takes the focus from code selects all its text, so the next key replaces it. The target is
+    /// nil for a field that holds text, and it is the same as before for an empty one.
+    func testFocusHoldsBackFromAFieldThatHoldsText() {
+        let waiting = task()
+        let steps = [CrewSetupStep(kind: .claude, done: false)]
+        // (stage, draft, note, target)
+        let table: [(CrewStage, String, String, CrewFocus?)] = [
+            (.idle, "", "", .task), (.idle, "Cut the latency", "", nil),
+            (.finished(waiting), "", "", .task), (.finished(waiting), "Cut the latency", "", nil),
+            (.deciding(waiting), "", "", .note), (.deciding(waiting), "", "Warm on launch", nil),
+            // The task box and the note are two fields: a draft does not hold the note back.
+            (.deciding(waiting), "Cut the latency", "", .note),
+            // A note without a plan on the Stage is not in a field that could take the focus.
+            (.idle, "", "Warm on launch", .task),
+            (.running, "Cut the latency", "", nil), (.external, "", "", nil), (.setup(steps), "", "", nil),
+        ]
+        for (stage, draft, note, target) in table {
+            XCTAssertEqual(CrewFocus.target(stage: stage, stopped: false, draft: draft, note: note), target,
+                           "\(stage) draft '\(draft)' note '\(note)'")
+            XCTAssertNil(CrewFocus.target(stage: stage, stopped: true, draft: draft, note: note), "stopped \(stage)")
+        }
+    }
 
     func testFocusFollowsTheStageAndNeverFightsAStopOrARun() {
         let waiting = task()

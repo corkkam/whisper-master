@@ -181,6 +181,15 @@ final class CrewConsole {
         held != nil && held != shown
     }
 
+    /// Where the page puts the focus when the stage changes, with the text that the person already typed taken
+    /// into account (`CrewFocus.target`). Read when the stage changes, never in a view body: a key press must
+    /// not redraw the page.
+    func focusTarget() -> CrewFocus? {
+        var note = ""
+        if case .deciding(let task) = stage { note = drafts.note(for: task.id) }
+        return CrewFocus.target(stage: stage, stopped: isStopped, draft: drafts.draft, note: note)
+    }
+
     /// Why Limits cannot change now. A change to `crew.json` during a run counts as a breach
     /// to the kit, so the app and the kit both refuse it.
     var lockReason: String? {
@@ -437,7 +446,7 @@ final class CrewConsole {
         }
         if let refusal { notice = refusal; return }
         update { $0.restore(task.id) }
-        drafts.note = ""
+        drafts.clearNote(for: task.id)
         selectedTaskID = nil
     }
 
@@ -446,7 +455,7 @@ final class CrewConsole {
         guard let task = focus, task.state == .waiting || task.id == runs.pending?.taskID else { return }
         if runs.pending?.taskID == task.id { runs.forgetPending() }
         update { $0.dismiss(task.id) }
-        drafts.note = ""
+        drafts.clearNote(for: task.id)
         if let index = tasks.firstIndex(where: { $0.id == task.id }), tasks[index].needsYou { tasks[index].needsYou = false }
         selectedTaskID = nil
     }

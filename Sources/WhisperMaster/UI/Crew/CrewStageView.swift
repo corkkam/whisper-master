@@ -13,8 +13,6 @@ struct CrewStageView: View {
     let since: Date?
     /// The question a waiting run asks, for a plan whose file is not read yet.
     var question: String?
-    /// The note that goes with Approve. It lives in `CrewConsole.drafts`.
-    @Binding var note: String
     /// Where the typing goes. The note takes it while a plan waits.
     let field: FocusState<CrewFocus?>.Binding
     /// Puts a task's text in the composer, for the person to edit.
@@ -26,14 +24,13 @@ struct CrewStageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(console: CrewConsole, team: [AgentRailItem], running: CrewRuns.Run?, since: Date?, question: String? = nil,
-         note: Binding<String>, field: FocusState<CrewFocus?>.Binding, planOpenAtStart: Bool = false,
+         field: FocusState<CrewFocus?>.Binding, planOpenAtStart: Bool = false,
          runAgain: @escaping (String) -> Void = { _ in }) {
         self.console = console
         self.team = team
         self.running = running
         self.since = since
         self.question = question
-        _note = note
         self.field = field
         self.runAgain = runAgain
         _open = State(initialValue: planOpenAtStart)
@@ -374,7 +371,7 @@ struct CrewStageView: View {
             }
             CrewConstellation(items: team, compact: true, advisers: task.plan?.advisers ?? [])
             CrewPlanSummary(plan: task.plan, title: task.title, question: question, expanded: open)
-            noteField
+            noteField(task)
             Text(spent + old + "Approve starts a second run.")
                 .font(Typography.caption)
                 .foregroundStyle(CrewInk.tertiary)
@@ -384,7 +381,7 @@ struct CrewStageView: View {
             }
             HStack(spacing: 12) {
                 Button("Approve and continue") {
-                    console.approve(note: note, taskID: task.id)
+                    console.approve(note: console.drafts.note(for: task.id), taskID: task.id)
                 }
                 .primaryButton()
                 .keyboardShortcut(.return, modifiers: .command)
@@ -398,8 +395,6 @@ struct CrewStageView: View {
             }
             if let plan = task.plan { CrewPlanDetails(plan: plan, open: $open) }
         }
-        // A note answers one plan. It does not go with another plan that the pager or the list puts on the Stage.
-        .onChange(of: task.id) { _, _ in note = "" }
     }
 
     /// "1 of 2" and two chevrons that put the other plans that wait on the Stage.
@@ -423,22 +418,25 @@ struct CrewStageView: View {
         .accessibilityLabel("Plan " + pager.words)
     }
 
-    /// The note that goes with Approve. It is focused when the plan appears, and Command-Return there approves.
-    private var noteField: some View {
+    /// The note that goes with Approve. It is focused when the plan appears and its note is empty, and Command-Return
+    /// there approves. It answers this plan only (`CrewDraft.note(for:)`): another plan shows an empty note.
+    private func noteField(_ task: CrewTask) -> some View {
         let placeholder = "Add a note that goes with your approval."
+        let note = Binding(get: { console.drafts.note(for: task.id) }, set: { console.drafts.setNote($0, for: task.id) })
         return CrewPlanSummary.row("Note") {
             Group {
                 if isSnapshot {
-                    Text(note.isEmpty ? placeholder : note)
-                        .foregroundStyle(note.isEmpty ? CrewInk.tertiary : CrewInk.text)
+                    Text(note.wrappedValue.isEmpty ? placeholder : note.wrappedValue)
+                        .foregroundStyle(note.wrappedValue.isEmpty ? CrewInk.tertiary : CrewInk.text)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 } else {
-                    TextField("", text: $note, prompt: Text(placeholder).foregroundStyle(CrewInk.tertiary), axis: .vertical)
+                    TextField("", text: note, prompt: Text(placeholder).foregroundStyle(CrewInk.tertiary), axis: .vertical)
                         .textFieldStyle(.plain)
                         .lineLimit(1...3)
                         .foregroundStyle(CrewInk.text)
                         .tint(CrewInk.person)
                         .focused(field, equals: .note)
+                        .accessibilityLabel("Note for the plan")
                 }
             }
             .padding(.horizontal, Theme.Space.md)

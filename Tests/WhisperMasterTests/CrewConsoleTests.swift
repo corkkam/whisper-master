@@ -662,27 +662,56 @@ final class CrewConsoleTests: XCTestCase {
         console.send("Cut the latency")
         await runs.job?.value
         XCTAssertEqual(console.heldPlanID, "t-9", "this app holds the plan of its own run")
-        console.drafts.note = "Warm on launch"
+        console.drafts.setNote("Warm on launch", for: "t-9")
         crew.stopAll()
         await crew.step()
-        console.approve(note: console.drafts.note)
+        console.approve(note: console.drafts.note(for: "t-9"))
         XCTAssertEqual(console.notice, CrewRuns.allStoppedNotice)
-        XCTAssertEqual(console.drafts.note, "Warm on launch", "a refused Approve keeps the words")
+        XCTAssertEqual(console.drafts.note(for: "t-9"), "Warm on launch", "a refused Approve keeps the words")
 
         console.resume()
         await crew.step()
-        console.approve(note: console.drafts.note)
+        console.approve(note: console.drafts.note(for: "t-9"))
         await runs.job?.value
-        XCTAssertEqual(console.drafts.note, "")
+        XCTAssertEqual(console.drafts.note(for: "t-9"), "")
         XCTAssertNil(console.heldPlanID)
 
         try writePlan("t-term")
         try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
         await console.tick()
         console.selectedTaskID = "t-term"
-        console.drafts.note = "Later"
+        console.drafts.setNote("Later", for: "t-term")
         console.notNow()
-        XCTAssertEqual(console.drafts.note, "")
+        XCTAssertEqual(console.drafts.note(for: "t-term"), "")
+    }
+
+    /// A note answers one plan. Approve or Not now on plan B must not drop the note that waits for plan A.
+    func testApprovingOrSettingAsideOnePlanKeepsTheNoteOfAnother() async throws {
+        makeConsole()
+        try writePlan("t-term")
+        try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
+        await console.tick()
+        console.selectedTaskID = "t-term"
+        console.drafts.setNote("For another plan", for: "t-other")
+        XCTAssertEqual(console.drafts.note(for: "t-term"), "", "plan B shows no note of plan A")
+        console.notNow()
+        XCTAssertEqual(console.drafts.note(for: "t-other"), "For another plan")
+    }
+
+    /// The page asks the console where the focus goes. A plan that waits has its note focused only when the note
+    /// of that plan is empty: a field that takes the focus from code selects its text, and the next key replaces it.
+    func testTheFocusTargetReadsTheNoteOfThePlanOnTheStage() async throws {
+        makeConsole()
+        try writePlan("t-term")
+        try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
+        await console.tick()
+        console.selectedTaskID = "t-term"
+        guard case .deciding = console.stage else { return XCTFail("\(console.stage)") }
+        XCTAssertEqual(console.focusTarget(), .note)
+        console.drafts.setNote("Warm on launch", for: "t-term")
+        XCTAssertNil(console.focusTarget(), "a note that came back is not selected")
+        console.drafts.setNote("Words for plan A", for: "t-other")
+        XCTAssertEqual(console.focusTarget(), .note, "the note of another plan does not hold the focus back")
     }
 
     func testTheComposerTakesTypingUnlessAPlanWaitsOrEverythingIsStopped() {
