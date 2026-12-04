@@ -423,6 +423,26 @@ enum SnapshotMode {
                     ToolDescriptor.instanceArgument: "Work",
                 ]))
         }
+        // A message past four lines: the whole text is in the scroll area, so it is
+        // never cut at the tail, and the foot fades while more is below. Once carries
+        // the one filled capsule and Always the quiet one.
+        renderPill(dir, name: "pill-9k-approval-message-scrolls") { s in
+            s.phase = .idle
+            s.approvals.seedPendingForSnapshot(PendingApproval(
+                tool: "send_message",
+                instanceID: UUID(),
+                instanceLabel: "Work",
+                target: "#eng-standup",
+                arguments: [
+                    "channel": "#eng-standup",
+                    "text": "Running about ten minutes late this morning, please start without me "
+                        + "and I'll catch up on the thread afterwards. The release notes are in "
+                        + "the doc, the rollout plan is unchanged, and Priya owns the support "
+                        + "rota until I am back. If the build goes red before eleven, page me "
+                        + "and do not wait for the standup to finish.",
+                    ToolDescriptor.instanceArgument: "Work",
+                ]))
+        }
         // The same card after the run read connector text: Once and No only, because
         // the target may come from text other people wrote, and the warning line
         // under the headline.
@@ -577,7 +597,9 @@ enum SnapshotMode {
                     AgentApproval(
                         requestID: "r1", tool: "Bash",
                         headline: "Run  rm -rf build/ && swift build -c release",
-                        detail: "whisper-master")),
+                        detail: "whisper-master",
+                        payload: "rm -rf build/ && swift build -c release",
+                        cardTitle: "Run a shell command")),
                 sessions: [
                     AgentSession(
                         id: "s1", repo: "whisper-master", state: .awaitingPermission),
@@ -586,6 +608,26 @@ enum SnapshotMode {
                         activity: "Editing loop.go",
                         turnStartedAt: Int64(AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
                     AgentSession(id: "s3", repo: "landing-page", state: .idle),
+                ])
+        }
+        // The same card for a command too long for three lines: four lines show, the
+        // rest scrolls under the fade, and the command is whole in the scroll area,
+        // never cut at the tail of a headline.
+        renderPill(dir, name: "pill-10n-agent-run-long-command") { s in
+            s.phase = .idle
+            let command = "swift build --disable-keychain 2>&1 | tail -40 && swift test --disable-keychain "
+                + "--filter \"ApprovalCopyTests|NotchAgentPanelTests|AgentAskTests\" 2>&1 | tail -60 "
+                + "&& bash eval/text-cleanup/run-eval.sh --suite polish --model Qwen3-4B-Instruct-2507-4bit "
+                + "&& git -C ../typing-sucks status --short && echo finished"
+            s.agents.seedForSnapshot(
+                ask: .approval(
+                    AgentApproval(
+                        requestID: "r1", tool: "Bash", headline: "Run  \(command)",
+                        detail: "whisper-master", payload: command,
+                        cardTitle: "Run a shell command")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .running),
                 ])
         }
         // The choice card: options are model-authored sentences, so they stack and
