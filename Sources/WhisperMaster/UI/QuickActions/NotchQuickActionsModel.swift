@@ -170,6 +170,11 @@ final class NotchQuickActionsModel {
         recentNotes.contains(where: \.isPinned)
     }
 
+    /// When the meeting capture being held began. The Today column's first line.
+    var recordingSince: Date? {
+        state.meetings.holdsCapture ? state.meetings.captureStartedAt : nil
+    }
+
     /// Whether the current page has column captions over its rows — only Today
     /// does. Sizes the band with `NotchQuickActionsLayout.thickness(rows:captioned:)`.
     var isCaptioned: Bool { currentTab == .today }
@@ -180,7 +185,10 @@ final class NotchQuickActionsModel {
     var visibleRowCount: Int {
         switch currentTab {
         case .today:
-            return max(day().rows.count, recentNotes.count)
+            // The recording line is one more row in the day column. An empty day is still
+            // one line ("Nothing on today.").
+            let day = max(1, self.day().rows.count) + (recordingSince == nil ? 0 : 1)
+            return max(day, recentNotes.count)
         case .notes:
             return max(1, notesTabNotes.count)
         case .connector(let id):

@@ -726,6 +726,13 @@ enum SnapshotMode {
             s.audioLevel = 0.4
             s.now.seed(events: mockDay())
         }
+        // The delivered beat with a meeting three minutes out: the day keeps the leading
+        // wing, and the check takes the orb's slot with no word beside it.
+        renderPill(dir, name: "pill-11e-now-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            s.now.seed(events: mockDay())
+        }
         // A coding agent mid-turn with a reminder overdue. Same swap, and the proof
         // that a running agent no longer pushes the day off the bezel.
         renderPill(dir, name: "pill-11d-now-while-agent-works") { s in
@@ -965,6 +972,112 @@ enum SnapshotMode {
             s.polishedText = "Yesterday I walked down to the harbour to watch the boats come in. The water was calm and the air smelled like salt and diesel. An old fisherman was mending his net on the dock and he nodded at me as I passed. Further along, a group of kids were dropping crab lines off the pier and shouting every time one of them caught something."
             s.polishedAt = snapshotNow
         }
+
+        // ---- A capture is always visible (`NotchCaptureMarks`) ----
+        // A meeting being recorded, nothing else going on: one ember dot in a badge-wide
+        // surface, no orb, because nothing is running that an orb could claim.
+        renderPill(dir, name: "pill-16-capture-rest") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+        }
+        // A dictation inside the meeting: the minutes lead, the state word is the chip.
+        renderPill(dir, name: "pill-16b-capture-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+        }
+        // The longest wing: "1h 12m", and the longest state word.
+        renderPill(dir, name: "pill-16c-capture-hours-hands-free") { s in
+            s.phase = .recording
+            s.handsFreeActive = true
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 72)
+        }
+        // A band that hides the dictation row. The leading mark and the chip with the
+        // orb ride the band's top row, beside the housing.
+        renderPill(dir, name: "pill-16d-capture-over-approval-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            seedCaptureApproval(s)
+        }
+        renderPill(dir, name: "pill-16e-capture-over-approval") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            seedCaptureApproval(s)
+        }
+        renderPill(dir, name: "pill-16f-capture-over-agent-ask-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            s.agents.seedForSnapshot(
+                ask: .approval(
+                    AgentApproval(
+                        requestID: "r1", tool: "Bash",
+                        headline: "Run  rm -rf build/ && swift build -c release",
+                        detail: "whisper-master")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .idle),
+                ])
+        }
+        renderPill(dir, name: "pill-16g-capture-over-agent-choice-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            s.agents.seedForSnapshot(
+                ask: .choice(
+                    AgentChoice(
+                        requestID: "r2",
+                        questions: [
+                            .init(
+                                text: "How should the retry back off?",
+                                header: "Retry", multiSelect: false,
+                                options: ["Exponential, capped at 30s", "Fixed 5s between attempts"])
+                        ],
+                        context: "whisper-master")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .idle),
+                ])
+        }
+        // A coding agent mid-turn: its caption takes the chip, as it does for the day.
+        renderPill(dir, name: "pill-16h-capture-agent-working") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.agents.seedGlanceForSnapshot(
+                sessions: [
+                    AgentSession(
+                        id: "s1", repo: "whisper-master", state: .running,
+                        activity: "Editing NotchGlow.swift",
+                        turnStartedAt: Int64(
+                            AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000))
+                ],
+                openSessionID: "s1")
+            s.agents.reveal(sessionID: "s1")
+        }
+        // A banner-width band: the dot only, in its top row.
+        renderPill(dir, name: "pill-16i-capture-over-undelivered") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredTranscriptAt = snapshotNow
+        }
+        // The delivered beat during a capture: the dot and its minutes lead, the check trails.
+        renderPill(dir, name: "pill-16j-capture-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            seedCapture(s, minutes: 12)
+        }
+        // The same meeting on the hover panel: the first line of the Today column.
+        AppClock.pinned = snapshotNow
+        let captureState = AppState()
+        seedMockData(captureState)
+        seedCapture(captureState, minutes: 12)
+        AppClock.pinned = nil
+        renderQuickActions(dir, name: "quick-actions-recording", state: captureState)
+        for session in captureSessions { session.discardForTermination() }
+        captureSessions.removeAll()
 
         print("Snapshots written to \(dir.path)")
         exit(0)
@@ -1786,6 +1899,34 @@ enum SnapshotMode {
                        scale: 3, appearance: appearance)
             }
         }
+    }
+
+    /// Sessions the capture renders seeded. Each made a temporary folder, removed after the renders.
+    private static var captureSessions: [MeetingSession] = []
+
+    /// A meeting being recorded for `minutes`, measured from the pinned clock.
+    private static func seedCapture(_ state: AppState, minutes: Int) {
+        let session = MeetingSession(
+            call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
+                               calendarTitle: "Weekly sync"),
+            now: snapshotNow.addingTimeInterval(-Double(minutes) * 60))
+        state.meetings.seedSessionForSnapshot(session)
+        captureSessions.append(session)
+    }
+
+    private static func seedCaptureApproval(_ state: AppState) {
+        state.approvals.seedPendingForSnapshot(PendingApproval(
+            tool: "create_calendar_event",
+            instanceID: UUID(),
+            instanceLabel: "Personal",
+            target: "Personal",
+            arguments: [
+                "title": "Work",
+                "when": "tomorrow at nine",
+                "start": ConnectorHTTP.iso8601(from: snapshotNow),
+                "end": ConnectorHTTP.iso8601(from: snapshotNow.addingTimeInterval(30 * 60)),
+                ToolDescriptor.instanceArgument: "Personal",
+            ]))
     }
 
     private static func renderPill(_ dir: URL, name: String, configure: (AppState) -> Void) {

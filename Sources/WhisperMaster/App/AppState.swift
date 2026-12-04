@@ -730,7 +730,8 @@ final class AppState {
     /// click straight through — the black fill and every non-control part of the
     /// row are explicitly non-hittable for exactly that reason.
     var ambientRowTakesClicks: Bool {
-        guard nowSurfaceEnabled, let item = now.item else { return false }
+        // The capture mark owns the leading wing while a meeting is held, and takes no clicks.
+        guard nowSurfaceEnabled, !meetings.holdsCapture, let item = now.item else { return false }
         return item.reminderID != nil
             || (item.joinURL != nil && (item.kind == .meetingNow || item.kind == .meetingSoon))
     }

@@ -1402,6 +1402,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .failed:
             return ("exclamationmark.triangle.fill", "Typing.sucks — error", "Error")
         case .idle:
+            // A capture session is the one state the tray must never hide: the mic may be
+            // open with no window up. It outranks the install and agent states below.
+            if state.meetings.holdsCapture {
+                let now = Date()
+                let minutes = NotchCaptureMarks.minutes(
+                    since: state.meetings.captureStartedAt ?? now, now: now)
+                return (
+                    "record.circle.fill", "Typing.sucks — recording meeting notes",
+                    NotchCaptureMarks.headline(minutes: minutes))
+            }
             if !state.selectedEngine.isInstalled {
                 return ("arrow.down.circle", "Typing.sucks — voice engine not installed", "Voice engine not installed")
             }

@@ -27,6 +27,10 @@ struct NotchDayTimelineColumn: View {
     var isChecked: (UUID) -> Bool = { _ in false }
     var onToggle: (ReminderItem) -> Void = { _ in }
     var onJoin: (URL) -> Void = { _ in }
+    /// When the meeting capture being held began, or nil when there is none. The hover
+    /// panel is its own window and can open over the notch's wing, so the capture is
+    /// told here too, as the column's first line.
+    var recordingSince: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -35,6 +39,8 @@ struct NotchDayTimelineColumn: View {
                 .tracking(0.6)
                 .foregroundStyle(Theme.Notch.textTertiary)
                 .accessibilityAddTraits(.isHeader)
+
+            if let recordingSince { NotchCaptureLine(since: recordingSince) }
 
             if rows.isEmpty {
                 Text("Nothing on today.")
