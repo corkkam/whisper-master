@@ -65,6 +65,8 @@ final class AppState {
     // Left on disk rather than migrated away — it is never read, and deleting a key
     // buys nothing. Don't reuse the name for something else.
     static let holdToTalkDefaultsKey = "WhisperMaster.holdToTalk.v1"
+    static let autoPasteDefaultsKey = "WhisperMaster.autoPaste.v1"
+    static let soundDefaultsKey = "WhisperMaster.sound.v1"
     static let pauseMediaDefaultsKey = "WhisperMaster.pauseMediaWhileListening.v1"
     static let remindersEnabledDefaultsKey = "WhisperMaster.remindersEnabled.v1"
     static let quickActionsDefaultsKey = "WhisperMaster.quickActions.v1"
@@ -216,8 +218,13 @@ final class AppState {
     /// listening with the key released. Transient (never persisted); set by the
     /// view model, cleared whenever a recording starts or stops.
     var handsFreeActive: Bool = false
-    var autoPasteEnabled: Bool = true
-    var soundEnabled: Bool = true
+    var autoPasteEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Self.autoPasteDefaultsKey) }
+    }
+    var soundEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(soundEnabled, forKey: Self.soundDefaultsKey) }
+    }
+    /// Not persisted yet: no Settings control reaches it, and the snapshot renderer sets it.
     var hidePillWhenIdle: Bool = true
     var phase: RecordingPhase = .idle
     var download: ModelDownloadSnapshot?
@@ -779,7 +786,7 @@ final class AppState {
     var shouldShowAgentNudge: Bool {
         guard agentNudgesEnabled, let raisedAt = agents.nudgeAt, agents.nudge != nil
         else { return false }
-        guard Date().timeIntervalSince(raisedAt) < AgentSurfaceController.nudgeHold
+        guard AppClock.now.timeIntervalSince(raisedAt) < AgentSurfaceController.nudgeHold
         else { return false }
         return canShowAgentNudge
     }
@@ -970,6 +977,9 @@ final class AppState {
         agents.crewConsole.onOpen = { [weak self] open in self?.crewConsoleOpen = open }
         // Opt-out: on unless the user has explicitly turned it off.
         holdToTalkEnabled = UserDefaults.standard.object(forKey: Self.holdToTalkDefaultsKey) as? Bool ?? true
+        // Opt-out: an absent key means on, so a launch before the first change reads true.
+        autoPasteEnabled = UserDefaults.standard.object(forKey: Self.autoPasteDefaultsKey) as? Bool ?? true
+        soundEnabled = UserDefaults.standard.object(forKey: Self.soundDefaultsKey) as? Bool ?? true
         pauseMediaWhileListening =
             UserDefaults.standard.object(forKey: Self.pauseMediaDefaultsKey) as? Bool ?? true
         meetingDetectionEnabled =
@@ -1054,7 +1064,7 @@ final class AppState {
     /// the user just spoke, and it needs a tap. Time-bounded so it can't linger.
     var shouldShowReminderTimePrompt: Bool {
         guard let at = pendingReminderPromptAt, pendingReminderPrompt != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.reminderTimePromptDuration
+        return AppClock.now.timeIntervalSince(at) < Self.reminderTimePromptDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1089,7 +1099,7 @@ final class AppState {
     /// which are waiting on a tap.
     var shouldShowDueReminderBanner: Bool {
         guard let at = dueReminderAt, dueReminder != nil, canShowDueReminderBanner else { return false }
-        return Date().timeIntervalSince(at) < dueReminderWindow
+        return AppClock.now.timeIntervalSince(at) < dueReminderWindow
     }
 
     /// How long the band holds from `dueReminderAt` — the full announcement, or the
@@ -1112,7 +1122,7 @@ final class AppState {
     /// the quick-prompt (the two never coincide for one command).
     var shouldShowCommandConfirmation: Bool {
         guard let at = commandConfirmationAt, commandConfirmation != nil else { return false }
-        return Date().timeIntervalSince(at) < commandConfirmationWindow
+        return AppClock.now.timeIntervalSince(at) < commandConfirmationWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1124,7 +1134,7 @@ final class AppState {
     /// it — but yields to the quick-prompt/command confirmation which need a tap.
     var shouldShowDaySummary: Bool {
         guard let at = daySummaryAt, activeDaySummary != nil else { return false }
-        return Date().timeIntervalSince(at) < daySummaryWindow
+        return AppClock.now.timeIntervalSince(at) < daySummaryWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1191,7 +1201,7 @@ final class AppState {
     /// everything else. Idle only, so a new dictation takes the band back.
     var shouldShowAgentDraft: Bool {
         guard let at = agentDraftAt, agentDraft != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.agentDraftDuration
+        return AppClock.now.timeIntervalSince(at) < Self.agentDraftDuration
             && approvals.pending == nil
             && !shouldShowAgentAsk
             && phase == .idle
@@ -1203,7 +1213,7 @@ final class AppState {
     /// the gentle reminder — it's the immediate result of the user's action.
     var shouldShowUndeliveredBanner: Bool {
         guard let at = undeliveredTranscriptAt else { return false }
-        return Date().timeIntervalSince(at) < Self.undeliveredBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.undeliveredBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1213,7 +1223,7 @@ final class AppState {
     /// term. Same immediacy tier as the undelivered hint; sits just under it.
     var shouldShowLearnedBanner: Bool {
         guard let at = learnedTermAt, learnedTerm != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.learnedBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.learnedBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1227,7 +1237,7 @@ final class AppState {
     /// only this completion signal does.)
     var shouldShowCleanupReadyBanner: Bool {
         guard let at = cleanupModelReadyAt else { return false }
-        return Date().timeIntervalSince(at) < Self.cleanupReadyBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.cleanupReadyBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1241,7 +1251,7 @@ final class AppState {
     /// higher-priority action hints above it.
     var shouldShowDeliveredBeat: Bool {
         guard let at = deliveredAt else { return false }
-        return Date().timeIntervalSince(at) < Self.deliveredBeatDuration
+        return AppClock.now.timeIntervalSince(at) < Self.deliveredBeatDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1283,7 +1293,7 @@ final class AppState {
     /// redundant.
     var shouldShowPolishedBeat: Bool {
         guard let at = polishedAt, polishedText != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.polishedBeatDuration
+        return AppClock.now.timeIntervalSince(at) < Self.polishedBeatDuration
             && phase == .idle
             && !isPolishing
             && download == nil

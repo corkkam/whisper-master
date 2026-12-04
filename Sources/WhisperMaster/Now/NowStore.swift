@@ -72,7 +72,7 @@ final class NowStore {
     // MARK: - Lifecycle
 
     /// Begin reading the calendar and ranking the day. Idempotent.
-    func start(now: Date = Date()) {
+    func start(now: Date = AppClock.now) {
         guard tick == nil else { return }
 
         #if canImport(EventKit)
@@ -131,7 +131,7 @@ final class NowStore {
 
     /// Re-read today's events. Cheap enough to call on a notification, too
     /// expensive to call on every tick.
-    func readEvents(now: Date = Date()) {
+    func readEvents(now: Date = AppClock.now) {
         ticksSinceRead = 0
         let read = DaySummaryService.build(store: connectors, now: now).events
         guard read != events else { return }
@@ -140,7 +140,7 @@ final class NowStore {
     }
 
     /// Re-rank what is already in memory. Pure apart from the two reads.
-    func recompute(now: Date = Date()) {
+    func recompute(now: Date = AppClock.now) {
         let picked = NowRelevance.pick(
             events: events, reminders: notes.visibleReminders, now: now)
         guard picked != item else { return }
@@ -150,7 +150,7 @@ final class NowStore {
     /// Force both halves — used by the Settings toggle and after a reminder is
     /// ticked from the bezel, where waiting up to a minute for the row to catch up
     /// would read as the tap having done nothing.
-    func refreshNow(now: Date = Date()) {
+    func refreshNow(now: Date = AppClock.now) {
         readEvents(now: now)
         recompute(now: now)
     }
@@ -164,7 +164,7 @@ final class NowStore {
     /// protocol seam over `DaySummaryService` for the sake of two callers that both
     /// want a fixed answer, and because a renderer that opened an `EKEventStore`
     /// would prompt for calendar access on a machine building screenshots.
-    func seed(events: [DayEvent], now: Date = Date()) {
+    func seed(events: [DayEvent], now: Date = AppClock.now) {
         self.events = events
         recompute(now: now)
     }
@@ -173,7 +173,7 @@ final class NowStore {
     ///
     /// `keeping` is the set of reminders ticked off during the current glance,
     /// which stay on screen struck through so the tick can be undone on the bezel.
-    func timeline(now: Date = Date(), keeping: Set<UUID> = []) -> [NowTimelineRow] {
+    func timeline(now: Date = AppClock.now, keeping: Set<UUID> = []) -> [NowTimelineRow] {
         NowTimeline.rows(
             events: events, reminders: notes.visibleReminders, now: now, keeping: keeping)
     }

@@ -123,7 +123,7 @@ final class NotchQuickActionsModel {
     /// A connector tab's rows, already windowed to what the tab shows. For a
     /// calendar that is what is still ahead today; the Today tab is where the
     /// morning that has gone lives.
-    func connectorContent(_ id: UUID, now: Date = Date()) -> NotchConnectorFeed.Content? {
+    func connectorContent(_ id: UUID, now: Date = AppClock.now) -> NotchConnectorFeed.Content? {
         guard let content = feed.entry(for: id)?.content else { return nil }
         switch content {
         case .items(let items):
@@ -148,7 +148,7 @@ final class NotchQuickActionsModel {
     /// Resolved once per access against a single `Date()`, and the view reads it
     /// once per render into a local, so every row in a given frame agrees about
     /// what "now" is.
-    func day(at instant: Date = Date()) -> (rows: [NowTimelineRow], hidden: Int) {
+    func day(at instant: Date = AppClock.now) -> (rows: [NowTimelineRow], hidden: Int) {
         NowTimeline.window(now.timeline(now: instant, keeping: Set(ticked.keys)))
     }
 

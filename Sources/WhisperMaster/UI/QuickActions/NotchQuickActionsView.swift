@@ -90,7 +90,7 @@ struct NotchQuickActionsView: View {
             // Resolved once per render into a local, so every row in a frame
             // agrees about what "now" is — five rows each calling `Date()`
             // would be five slightly different days.
-            let instant = Date()
+            let instant = AppClock.now
             let day = model.day(at: instant)
             NotchDayTimelineColumn(
                 rows: day.rows,
@@ -138,7 +138,7 @@ struct NotchQuickActionsView: View {
     }
 
     private var agentsPage: some View {
-        let instant = Date()
+        let instant = AppClock.now
         return VStack(alignment: .leading, spacing: 5) {
             ForEach(model.agentRows) { session in
                 NotchShedAgentRow(
@@ -391,7 +391,7 @@ private struct NotchConnectorPage: View {
                     if events.isEmpty {
                         NotchQuietLine("Nothing else today.")
                     } else {
-                        let now = Date()
+                        let now = AppClock.now
                         ForEach(events) { event in
                             NotchDayTimelineRow(
                                 row: NowTimelineRow(
@@ -670,7 +670,7 @@ private struct QuickActionButton: View {
 /// "9:30 AM" today, "Tomorrow 9:30 AM", "Mon 9:30 AM" inside the week, a date
 /// beyond it, and "Overdue" once it's past.
 enum NotchQuickActionsFormat {
-    static func due(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    static func due(_ date: Date, now: Date = AppClock.now, calendar: Calendar = .current) -> String {
         if date <= now { return "Overdue" }
         let time = timeFormatter.string(from: date)
         // ⚠️ Today/tomorrow must be judged against `now`, not the ambient clock.

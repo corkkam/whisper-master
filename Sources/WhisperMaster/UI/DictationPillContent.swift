@@ -201,7 +201,7 @@ struct DictationPillContent: View {
     /// Read once per render rather than held: the elapsed labels in the context row
     /// only need to be right each time the band repaints, and a stored clock here
     /// would be a second thing to keep ticking.
-    private var now: Date { Date() }
+    private var now: Date { AppClock.now }
 
     private var showUndelivered: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showCommandConfirmation && !showDaySummary && state.shouldShowUndeliveredBanner }
 
