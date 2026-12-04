@@ -1352,25 +1352,7 @@ final class AppState {
     /// doubt the *dictation* surface wins, because it's the one reporting something
     /// the user is doing right now.
     var notchIsOccupied: Bool {
-        if phase != .idle { return true }
-        if download != nil || preparingEngine != nil { return true }
-        if approvals.pending != nil || shouldShowAgentDraft { return true }
-        if shouldShowAgentAsk || shouldShowAgentGlance || shouldShowAgentWorking
-            || shouldShowAgentReply { return true }
-        return shouldShowReminderTimePrompt
-            || shouldShowDueReminderBanner
-            || shouldShowCommandConfirmation
-            || shouldShowDaySummary
-            || shouldShowBluetoothBanner
-            || shouldShowMeetingBanner
-            || shouldShowUndeliveredBanner
-            || shouldShowAgentNudge
-            || shouldShowLearnedBanner
-            || shouldShowCleanupReadyBanner
-            || shouldShowReminder
-            || shouldShowDeliveredBeat
-            || shouldShowLiveTranscript
-            || shouldShowPolishedBeat
+        notchBand.blocksHover(in: self)
     }
 
     func resetTranscript() {
