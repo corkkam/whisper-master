@@ -750,7 +750,7 @@ shortcut at all**.
     it heads** (`split()`'s one-block lookahead): splitting purely by kind stranded
     "Toolchain" and "Worktrees" in the words column while the table and fence they
     captioned sat in the other one.
-  - **The band opens as much as it needs** — `Layout.readingWidth` (860) for a
+  - **The band opens as much as it needs** — `Layout.readingWidth` (780) for a
     prose-only reply, `Layout.consoleWidth` (1120) only when there is a grid to put
     beside it. One fixed width meant a two-sentence answer was laid out across a
     thousand points, which is a slab however well it is styled. `panelSize` is sized
@@ -898,7 +898,7 @@ sets the flag. Build it with `DIAGNOSTICS=1 bash Scripts/install.sh`. Details:
 
 ### UI iteration — headless snapshots (Debug-only)
 
-A fast loop that replaces the slow build → sign → install → relaunch cycle for UI work, **compiled out of Release** (CI builds `-configuration Release`). `WM_SNAPSHOT=<dir> .build/debug/WhisperMaster` renders every settings panel + onboarding step to PNGs via `ImageRenderer` and exits — no window, no install (`App/SnapshotMode.swift`, checked first in `AppMain`). This is how to *see* a UI change without the running app. `ImageRenderer` can't draw AppKit controls (`TextEditor`, `TextField`, the hotkey `Menu`), so those read `@Environment(\.isSnapshot)` (set true during a render) and substitute a static SwiftUI stand-in — keep that in sync when adding an NSView-backed control (e.g. `VocabularyEditor`'s add field). Mock data is seeded in `SnapshotMode.seedMockData`.
+A fast loop that replaces the slow build → sign → install → relaunch cycle for UI work, **compiled out of Release** (CI builds `-configuration Release`). `WM_SNAPSHOT=<dir> .build/debug/WhisperMaster` renders every settings panel + onboarding step to PNGs via `ImageRenderer` and exits — no window, no install (`App/SnapshotMode.swift`, checked first in `AppMain`). This is how to *see* a UI change without the running app. `ImageRenderer` can't draw AppKit controls (`TextEditor`, `TextField`, the hotkey `Menu`), so those read `@Environment(\.isSnapshot)` (set true during a render) and substitute a static SwiftUI stand-in — keep that in sync when adding an NSView-backed control (e.g. `VocabularyEditor`'s add field). Mock data is seeded in `SnapshotMode.seedMockData`. The `pill-*` and `quick-actions*` renders are deterministic (the notch's "now" is pinned through `AppClock`). Only the `pill-*` renders draw the camera housing in grey (the `quick-actions*` renders have no housing mask), and each pill also renders as `-notchless`; see `UI/CLAUDE.md`.
 
 ### Hotkey and the assistant chord (`Input/`)
 
