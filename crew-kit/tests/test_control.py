@@ -693,15 +693,36 @@ class PtyTests(Base):
         r = self.run_orphaned(self.SCRIPT + set_cap[:5] + ["10.01", "--json"])  # above per_day_usd: the exit code comes back
         self.assertEqual((r.returncode, self.last_json(r.stdout)["ok"]), (2, False))
 
+    def python_named_claude(self):
+        """A link named claude to a python that ps then shows as .../claude, or None.
+
+        A framework python re-executes Python.app, so ps shows "Python" and the check would pass for the wrong
+        reason (CI). The /usr/bin shims are never linked: they choose the program by the name they are called with,
+        so a link named claude would start the real claude.
+        """
+        fake = os.path.join(self.root, "agent-bin", "claude")
+        os.makedirs(os.path.dirname(fake), exist_ok=True)
+        show = ("import os, subprocess; print(subprocess.run(['ps', '-o', 'comm=', '-p', str(os.getpid())], "
+                "capture_output=True, text=True).stdout.strip())")
+        app = os.path.join(sys.base_prefix, "Resources", "Python.app", "Contents", "MacOS", "Python")
+        for exe in (sys.executable, os.path.realpath(sys.executable), app):
+            if exe.startswith("/usr/bin/") or not os.path.isfile(exe):
+                continue
+            if os.path.lexists(fake):
+                os.remove(fake)
+            os.symlink(exe, fake)
+            r = self.run_cmd([fake, "-c", show])
+            if r.returncode == 0 and os.path.basename(r.stdout.strip()) == "claude":
+                return fake
+        return None
+
     def test_a_claude_above_script_refuses_with_no_variable_set(self):
         # an executable that is named claude, and a pty and no variable: only the process check can refuse this
         cfg_path = os.path.join(self.project, ".crew", "crew.json")
         before = fake_claude.read_text(cfg_path)
-        fake = os.path.join(self.root, "agent-bin", "claude")
-        os.makedirs(os.path.dirname(fake))
-        os.symlink(sys.executable, fake)
-        if self.run_cmd([fake, "-c", "pass"]).returncode != 0:
-            self.skipTest("this python does not start through a symlink")
+        fake = self.python_named_claude()
+        if fake is None:
+            self.skipTest("no python here runs under the name claude")
         run = "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))"
         for command in (["autonomy", "L2"], ["config", "set", "task_cap_usd", "3.5"], ["resume"]):
             with self.subTest(command=command[0]):
