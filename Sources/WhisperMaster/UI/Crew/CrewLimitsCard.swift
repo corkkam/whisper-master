@@ -73,27 +73,37 @@ struct CrewLimitsCard: View {
 
     // MARK: Cap
 
+    /// The cap is the total for a task: every run of it adds up to this. The kit stops one run lower, to keep a
+    /// reserve, and the composer says so ("this run stops at"). The row and the composer name two numbers.
+    static let capCaption = "All runs of one task add up to this. A run stops lower to keep a reserve."
+
     private func capRow(_ cap: CrewBudget.Cap, _ value: Double) -> some View {
-        HStack(spacing: Theme.Space.sm) {
-            Text("Stop a task at").monoLabel().foregroundStyle(Theme.textTertiary)
-            Spacer(minLength: 0)
-            Button { console.setTaskCap(value - Self.capStep) } label: {
-                Image(systemName: "minus").font(.system(size: 12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: Theme.Space.sm) {
+                Text("Task total").monoLabel().foregroundStyle(Theme.textTertiary)
+                Spacer(minLength: 0)
+                Button { console.setTaskCap(value - Self.capStep) } label: {
+                    Image(systemName: "minus").font(.system(size: 12, weight: .semibold))
+                }
+                .iconButton(size: 28, tooltip: "Lower the cap")
+                .disabled(locked || value - Self.capStep < (cap.min ?? 0) - 0.001)
+                .accessibilityLabel("Lower the cap")
+                Text(CrewInk.money(value))
+                    .font(Typography.mono)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(minWidth: 58)
+                Button { console.setTaskCap(value + Self.capStep) } label: {
+                    Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+                }
+                .iconButton(size: 28, tooltip: "Raise the cap")
+                .disabled(locked || value + Self.capStep > (cap.max ?? .infinity) + 0.001)
+                .accessibilityLabel("Raise the cap")
             }
-            .iconButton(size: 28, tooltip: "Lower the cap")
-            .disabled(locked || value - Self.capStep < (cap.min ?? 0) - 0.001)
-            .accessibilityLabel("Lower the cap")
-            Text(CrewInk.money(value))
-                .font(Typography.mono)
-                .monospacedDigit()
-                .foregroundStyle(Theme.textPrimary)
-                .frame(minWidth: 58)
-            Button { console.setTaskCap(value + Self.capStep) } label: {
-                Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
-            }
-            .iconButton(size: 28, tooltip: "Raise the cap")
-            .disabled(locked || value + Self.capStep > (cap.max ?? .infinity) + 0.001)
-            .accessibilityLabel("Raise the cap")
+            Text(Self.capCaption)
+                .font(Typography.caption)
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

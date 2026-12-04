@@ -723,8 +723,10 @@ shortcut at all**.
   rounded cards to three unequal things — one was a question and two were status — and
   read as a dropdown menu rather than a notch surface.
 - **An approval reuses `NotchApprovalBanner`'s shape exactly** (`NotchAgentAskBanner`:
-  same Once / Always / No, same capsule fills, same `textGivesWayToTrailing` because
-  the payload is a model-composed command of unbounded length). A permission from
+  same Once / Always / No through one view, `NotchConsentChoice`, where Once is the strongest
+  button and a read warning fills none; same `textGivesWayToTrailing` because the payload is a
+  model-composed command of unbounded length, so a shell command or a link shows whole in the
+  scrolling `NotchPayloadText` under a title). A permission from
   Claude Code is the same question a connector write already asks, so it is the same
   object. **A choice is not** (`NotchAgentChoiceCard`, the `AskUserQuestion` tool):
   its options are model-authored sentences, so they stack, and a multi-select needs a

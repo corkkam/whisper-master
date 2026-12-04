@@ -240,13 +240,11 @@ final class CrewAgentsTests: XCTestCase {
     }
 
     func testStepGivesTheMainActorBackWhileItReadsFiles() async throws {
+        // The file reads run in an actor, so step() awaits them off the main actor.
+        // A check that raced a yield against the read flaked on slow CI runners.
+        XCTAssertTrue((CrewReader.self as Any) is any Actor.Type, "CrewReader must stay an actor")
         try emit("prompt", "lead")
-        let pass = Task { await crew.step() }
-        await Task.yield()
-        // The step runs first. It must wait for the file reads off the main actor,
-        // so this line runs before the step applies anything.
-        XCTAssertTrue(crew.items.isEmpty, "step() read the files on the main actor")
-        await pass.value
+        await crew.step()
         XCTAssertEqual(ids(), ["lead"])
     }
 

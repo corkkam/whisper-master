@@ -48,6 +48,43 @@ final class NotchAgentPanelTests: XCTestCase {
         XCTAssertEqual(withOthers, banner + NotchAgentPanel.contextRowHeight)
     }
 
+    private func command(_ text: String) -> AgentApproval {
+        AgentApproval(requestID: "r", tool: "Bash", headline: "Run  \(text)", detail: "repo",
+                      payload: text, cardTitle: "Run a shell command")
+    }
+
+    func testACommandChargesTheLinesItDraws() {
+        let one = NotchAgentPanel.approvalThickness(command("ls"), banner: banner)
+        XCTAssertEqual(one, banner + NotchAgentPanel.Metrics.payloadLineHeight)
+        let three = NotchAgentPanel.approvalThickness(
+            command(String(repeating: "x", count: 120)), banner: banner)
+        XCTAssertEqual(three, banner + 3 * NotchAgentPanel.Metrics.payloadLineHeight)
+        // It shows four lines and scrolls, however long the command is.
+        let long = command(String(repeating: "word ", count: 400))
+        XCTAssertEqual(NotchAgentPanel.payloadLines(of: long), NotchAgentPanel.Metrics.maxPayloadLines)
+        let tallest = NotchAgentPanel.thickness(
+            for: .approval(long), otherSessions: 3, banner: banner)
+        XCTAssertEqual(tallest, banner + 4 * NotchAgentPanel.Metrics.payloadLineHeight
+                       + NotchAgentPanel.contextRowHeight)
+        XCTAssertLessThanOrEqual(tallest, NotchAgentPanel.maxThickness(banner: banner))
+        // The wide banner (a bigger `banner`) is still inside what the window was sized for.
+        let wide = NotchAgentPanel.thickness(for: .approval(long), otherSessions: 3, banner: 90)
+        XCTAssertLessThanOrEqual(wide, NotchAgentPanel.maxThickness(banner: 90))
+    }
+
+    func testAnApprovalWithNoPayloadIsTheBannerAlone() {
+        XCTAssertEqual(NotchAgentPanel.approvalThickness(
+            AgentApproval(requestID: "r", tool: "Edit", headline: "Edit  a/b.swift", detail: "repo"),
+            banner: banner), banner)
+    }
+
+    func testThePanelIsSizedForTheTallestApprovalToo() {
+        let layout = NotchSurfaceLayout()
+        let geometry = NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512)
+        let band = layout.panelSize(for: geometry).height - geometry.notchHeight
+        XCTAssertGreaterThanOrEqual(band, NotchAgentPanel.maxThickness(banner: layout.bannerThickness))
+    }
+
     func testTheDeferredChoiceFallsBackToABannerHeight() {
         // An option too long to show honestly renders as a plain deferral row, so it
         // must not reserve a full card's worth of band.
@@ -64,7 +101,7 @@ final class NotchAgentPanelTests: XCTestCase {
             options: ["a", "b", "c", "d", "e"], multiSelect: true)  // more than fit
         let thickness = NotchAgentPanel.thickness(
             for: fullest, otherSessions: 3, banner: banner)
-        XCTAssertLessThanOrEqual(thickness, NotchAgentPanel.maxThickness)
+        XCTAssertLessThanOrEqual(thickness, NotchAgentPanel.maxThickness(banner: banner))
     }
 
     // MARK: The glance
