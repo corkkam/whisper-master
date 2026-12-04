@@ -62,6 +62,8 @@ struct MeetingNoteView: View {
         .onAppear { refreshModel() }
         .onChange(of: state.assistantModelReady) { _, _ in refreshModel() }
         .onDisappear {
+            // The recording must not play on once its view is gone: no control is left to stop it.
+            state.noteAudioPlayer.stopIfLoaded(noteID)
             ownCommit?.cancel()
             commitOwn()
             commitTitle()
@@ -90,6 +92,8 @@ struct MeetingNoteView: View {
             "Delete this meeting note?", isPresented: $confirmingDelete, titleVisibility: .visible
         ) {
             Button("Delete", role: .destructive) {
+                // Stop first: `deleteNote` removes the file, and the player would keep it open and sounding.
+                state.noteAudioPlayer.stopIfLoaded(noteID)
                 state.notesStore.deleteNote(noteID)
                 onBack?()
             }

@@ -60,6 +60,20 @@ final class NoteAudioPlayerTests: XCTestCase {
         player.stop()
     }
 
+    func testStopIfLoadedStopsOnlyTheLoadedNote() throws {
+        let (note, cleanup) = try silentNote(seconds: 1)
+        defer { cleanup() }
+        let player = NoteAudioPlayer()
+        player.togglePause(note)
+        XCTAssertEqual(player.playingNoteID, note.id)
+        player.stopIfLoaded(UUID())
+        XCTAssertEqual(player.playingNoteID, note.id, "another note's id leaves the player alone")
+        XCTAssertEqual(player.loadedNoteID, note.id)
+        player.stopIfLoaded(note.id)
+        XCTAssertNil(player.playingNoteID, "the deleted or closed note stops sounding")
+        XCTAssertNil(player.loadedNoteID, "and the player lets go of its file")
+    }
+
     private func silentNote(seconds: Int) throws -> (Note, () -> Void) {
         let rate = 8_000
         let bytes = rate * seconds * 2

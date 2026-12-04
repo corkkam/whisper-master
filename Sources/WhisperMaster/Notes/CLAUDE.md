@@ -70,7 +70,8 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   before `prepareToPlay()`, because a rate set after is ignored. A seek goes through `clamped(_:length:)`, so a time
   past the end, a negative one, `nan` or infinity stays inside the file. The position is **not observed**: the meeting
   view reads `position(of:)` and `length(of:)` inside a `TimelineView` (every 0.25 s), so nothing publishes while the
-  player is paused. `NoteAudioPlayerTests` writes a one-second WAV and removes it.
+  player is paused. `stopIfLoaded(_:)` stops only when that note is the loaded one: the meeting view calls it before it deletes
+  the note and when it disappears, so a recording never plays on with no control and no note. `NoteAudioPlayerTests` writes a one-second WAV and removes it.
 - **A stored recording name is never trusted as a path.** `NoteAudioStore.url(for:)`
   keeps only the last path component, so `../../x` cannot leave the audio folder or
   make `delete` remove something else. `NoteWire` is internal so a test can lock its

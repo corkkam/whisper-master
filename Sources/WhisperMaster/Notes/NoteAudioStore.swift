@@ -156,6 +156,12 @@ final class NoteAudioPlayer {
         player?.rate = rate
     }
 
+    /// Stop only if `noteID` is the loaded note. A view that goes away (or deletes its note) calls
+    /// this so the recording does not play on with no control, and another note's player is left alone.
+    func stopIfLoaded(_ noteID: UUID) {
+        if loadedNoteID == noteID { stop() }
+    }
+
     func stop() {
         player?.stop()
         player = nil
