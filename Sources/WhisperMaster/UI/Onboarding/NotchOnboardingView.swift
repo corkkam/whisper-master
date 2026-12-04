@@ -220,7 +220,9 @@ struct NotchOnboardingView: View {
             staticFrame: model.policy.orbIsStatic,
             gain: OnboardingOrbGain.resolve(
                 micCheckRunning: model.micCheckRunning, heardAt: model.heardAt, now: f.now, level: model.level),
-            gather: f.orbGather
+            gather: f.orbGather,
+            // Setup is no live capture, so no ember: signal for the machine grants, bone for the rest.
+            tint: f.figure == .working ? .signal : .bone
         )
         .scaleEffect(f.dip.scale)
         .opacity(f.dip.opacity)
