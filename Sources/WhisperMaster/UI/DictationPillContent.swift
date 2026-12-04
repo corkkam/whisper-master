@@ -171,9 +171,11 @@ struct DictationPillContent: View {
     /// already returns nil when there is nothing inside a horizon, so the common
     /// answer here is nil and the notch stays dark.
     private var nowItem: NowItem? {
-        // The capture mark replaces the day item: the leading wing holds one context.
-        guard state.nowSurfaceEnabled, !holdsCapture else { return nil }
-        return state.now.item
+        // While a capture holds the leading wing the item is the next rung, and the
+        // recording dot is its prefix (`NotchCaptureMarks`). A meeting that is running is
+        // not named then: you are in a call.
+        guard state.nowSurfaceEnabled else { return nil }
+        return state.now.item(capturing: holdsCapture)
     }
 
     /// A capture session exists (`MeetingController.holdsCapture`). The notch shows it
@@ -214,7 +216,12 @@ struct DictationPillContent: View {
             now: now,
             maxWidth: rowLabelMaxWidth,
             onToggle: nowItem.reminderID.map { id in { onCompleteNowReminder(id) } },
-            onJoin: onJoin)
+            // A click on Join also hides the event for the rest of it. The hidden set is
+            // on `NowStore`, because `reposition()` replaces this view.
+            onJoin: { url in
+                onJoin(url)
+                state.now.hideJoined(nowItem)
+            })
     }
 
     /// Whether the ambient row is showing something clickable, which is the only
@@ -532,19 +539,27 @@ struct DictationPillContent: View {
     /// carries `rowLabelMaxWidth`, which is computed from the wing, which is
     /// computed from this string. Reading the slot here would close that loop.
     private var ambientLabel: String {
+        // The day on its own keeps the base width and the title truncates at its tail, so
+        // the bar does not resize with each title. Nothing else is in the row to make room for.
         // The capture mark is measured by its fixed-digit label. It reads `holdsCapture`
         // only, never `ambientSlot` or `rowLabelMaxWidth`: that loop crashes the renderer.
-        if holdsCapture { return NotchCaptureMarks.sizingLabel }
-        guard let nowItem, isNotchRow || showAmbientOnly else { return "" }
-        return NotchNowRow.sizingLabel(nowItem, now: now)
+        guard let nowItem, isNotchRow || showAmbientOnly else {
+            return holdsCapture ? NotchCaptureMarks.sizingLabel : ""
+        }
+        if showAmbientOnly { return "" }
+        // The dot is the item's prefix, so the item is measured with its room.
+        return NotchNowRow.sizingLabel(nowItem, now: now) + (holdsCapture ? " MM" : "")
     }
 
     /// Ceiling on the leading label in the row form, so a caption past the wing cap
     /// truncates at the housing's edge instead of disappearing behind it.
     private var rowLabelMaxWidth: CGFloat {
-        layout.rowLabelMaxWidth(
+        let ceiling = layout.rowLabelMaxWidth(
             for: geometry,
             wing: layout.wideWing(forStateLabel: stateLabel, extra: extraWing))
+        // The day on its own is cut at the base wing, with no measured slack in it (see
+        // `ambientLabel`), so it keeps a gutter of air off the housing.
+        return showAmbientOnly ? ceiling - NotchTranscriptRow.gutter : ceiling
     }
 
     /// Whether the surface should be dropped down and visible.
@@ -630,7 +645,9 @@ struct DictationPillContent: View {
             if marks.leading != nil || marks.trailing != nil {
                 NotchCaptureMarks(
                     marks: marks, surfaceWidth: surfaceWidth, surface: surfaceKind,
-                    geometry: geometry, layout: layout, level: state.audioLevel)
+                    geometry: geometry, layout: layout, level: state.audioLevel,
+                    // The Shed row has no slot for the item, so it never sits beside the dot.
+                    prefixesItem: ambientSlot != nil && !showShedWorking)
             }
         }
         // Pitch-black fill molded to the physical notch, lit from inside by the
@@ -767,7 +784,8 @@ struct DictationPillContent: View {
                 reminder: reminder,
                 isCompleted: state.dueReminderCompleted,
                 onToggle: onToggleDueReminder,
-                onOpen: onOpenNotes)
+                onOpen: onOpenNotes,
+                onSnooze: { state.snoozeDueReminder() })
         } else if showCommandConfirmation, let message = state.commandConfirmation {
             NotchCommandConfirmationBanner(
                 message: message,

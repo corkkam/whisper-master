@@ -33,6 +33,10 @@ struct NotchNowRow: View {
     /// the notch opening out. While a dictation or an agent is running the wing is
     /// spoken for, so the pill stays inline here.
     var showsJoin: Bool = true
+    /// A meeting capture holds the leading wing: its dot is drawn over the wing's first
+    /// 8pt (`NotchCaptureMarks`), and this row starts after it, with room enough that the
+    /// dot and an event's own amber marker do not read as one pair.
+    @Environment(\.notchLeadingWingTaken) private var capturePrefix
 
     var body: some View {
         HStack(spacing: 7) {
@@ -53,10 +57,13 @@ struct NotchNowRow: View {
                 NotchJoinButton(title: item.title) { onJoin(url) }
             }
         }
+        .padding(.leading, capturePrefix ? Self.capturePrefixWidth : 0)
         .frame(maxWidth: maxWidth, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.spoken(item, now: now))
     }
+
+    static let capturePrefixWidth = NotchCaptureMarks.dot + NotchCaptureMarks.dotGap * 2
 
     /// A checkbox for a reminder, a dot for an event. The checkbox is the same
     /// affordance the due-reminder banner and the quick-actions panel use, and it
@@ -80,14 +87,11 @@ struct NotchNowRow: View {
         }
     }
 
-    /// Ember for the user's own things, amber for a meeting inside its horizon, a
-    /// quiet grey for the hour-ahead look-ahead. The look-ahead is deliberately
-    /// colourless: it is not news, it is orientation.
+    /// Ember for the user's own things, amber for a meeting inside its horizon.
     private var markerTint: Color {
         switch item.kind {
         case .meetingNow, .meetingSoon: return Theme.Notch.warning
         case .reminderOverdue, .reminderSoon: return Theme.Notch.accent
-        case .nextEvent: return Theme.Notch.textTertiary
         }
     }
 
@@ -95,13 +99,10 @@ struct NotchNowRow: View {
         switch item.kind {
         case .meetingNow, .reminderOverdue: return Theme.Notch.warning
         case .meetingSoon, .reminderSoon: return Theme.Notch.textSecondary
-        case .nextEvent: return Theme.Notch.textTertiary
         }
     }
 
-    /// Whether this rung is one you can join. A reminder never is, and neither is
-    /// the hour-ahead look-ahead — a Join pill on something an hour away invites a
-    /// click into an empty room.
+    /// Whether this rung is one you can join. A reminder never is.
     static func isJoinable(_ item: NowItem) -> Bool {
         item.joinURL != nil && (item.kind == .meetingNow || item.kind == .meetingSoon)
     }
@@ -114,7 +115,6 @@ struct NotchNowRow: View {
         case .meetingSoon: return "\(item.title), starts \(moment)"
         case .reminderOverdue: return "\(item.title), overdue"
         case .reminderSoon: return "\(item.title), due \(moment)"
-        case .nextEvent: return "Next: \(item.title) at \(moment)"
         }
     }
 

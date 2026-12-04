@@ -39,6 +39,20 @@ final class NowStore {
     /// change guards exist to avoid.
     private(set) var item: NowItem?
 
+    /// The same ranking with rung 1 skipped, for the leading wing while a meeting capture
+    /// holds it: the recording dot is the prefix and this is what rides beside it. Written
+    /// under the same change guard as `item`.
+    private(set) var itemWhileCapturing: NowItem?
+
+    /// The item for the leading wing, given whether a capture holds it.
+    func item(capturing: Bool) -> NowItem? { capturing ? itemWhileCapturing : item }
+
+    /// Events whose Join was clicked, each with its end. An event stays out of the ladder
+    /// until it ends. **Held here and not in view `@State`**: `reposition()` replaces the root
+    /// view on a display change and a wake, and the click would be forgotten. Not observed:
+    /// only `recompute()` reads it, and `item` is what the views watch.
+    @ObservationIgnored private(set) var hiddenJoins: [NowEventKey: Date] = [:]
+
     /// When the events were last read, for the Settings diagnostics line.
     private(set) var lastEventRead: Date?
 
@@ -111,7 +125,9 @@ final class NowStore {
         }
         events = []
         lastEventRead = nil
+        hiddenJoins = [:]
         if item != nil { item = nil }
+        if itemWhileCapturing != nil { itemWhileCapturing = nil }
     }
 
     private func onTick() {
@@ -141,10 +157,26 @@ final class NowStore {
 
     /// Re-rank what is already in memory. Pure apart from the two reads.
     func recompute(now: Date = AppClock.now) {
-        let picked = NowRelevance.pick(
-            events: events, reminders: notes.visibleReminders, now: now)
-        guard picked != item else { return }
-        item = picked
+        // An event that has ended is forgotten, so a repeat on another day is not hidden.
+        if hiddenJoins.values.contains(where: { $0 <= now }) {
+            hiddenJoins = hiddenJoins.filter { $0.value > now }
+        }
+        let hidden = Set(hiddenJoins.keys)
+        let reminders = notes.visibleReminders
+        let picked = NowRelevance.pick(events: events, reminders: reminders, now: now, hidden: hidden)
+        let pickedCapturing = NowRelevance.pick(
+            events: events, reminders: reminders, now: now, hidden: hidden, skipRunning: true)
+        if picked != item { item = picked }
+        if pickedCapturing != itemWhileCapturing { itemWhileCapturing = pickedCapturing }
+    }
+
+    /// A click on Join: the notch stops naming that event for the rest of it. Re-ranks at
+    /// once, because waiting up to a minute for the row to leave reads as the tap having
+    /// done nothing.
+    func hideJoined(_ item: NowItem, now: Date = AppClock.now) {
+        guard let key = item.eventKey, let end = item.ends else { return }
+        hiddenJoins[key] = end
+        recompute(now: now)
     }
 
     /// Force both halves — used by the Settings toggle and after a reminder is

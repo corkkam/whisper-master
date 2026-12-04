@@ -15,16 +15,39 @@ single-occupancy surface, so a list is not an answer — two equally plausible
 candidates would make the row flicker between them as the clock moves. The rungs,
 highest first:
 
-1. a meeting in progress (the most recently *started* one, so a stand-up inside a
-   long focus block is what gets named)
+1. a meeting that started in the last `runningWindow` (5 min), the most recently
+   *started* one. After 5 minutes the meeting is no news, so the row goes dark.
+   Rung 1 is also skipped while a meeting capture holds the wing (see below).
 2. a meeting inside `meetingHorizon` (10 min)
-3. a reminder that is overdue and unanswered (the **oldest**, because that is the
-   one being ignored)
+3. a reminder that is overdue and unanswered, and was due in the last
+   `overdueWindow` (60 min). The window applies first. Then the **oldest** one in
+   it wins, because that is the one being ignored.
 4. a reminder inside `reminderHorizon` (15 min)
-5. the next event inside `lookahead` (60 min) — orientation, not news, so it is
-   the one rung drawn colourless
-6. nothing. **The notch stays dark**, which is the common case and the point: an
+5. nothing. **The notch stays dark**, which is the common case and the point: an
    ambient surface that is never empty is a dashboard, and this app is not one.
+
+There is no "next event" rung and no `lookahead`. A rung that is nearly always
+true (the next event today) turns the day row into a dashboard. `NowTimeline` keeps
+the full day for the hover panel, so nothing is lost. A reminder overdue by more
+than an hour is not on the notch. It stays in the Today tab.
+
+**A click on Join hides that event.** The row is not needed after the call opens.
+`NowStore.hideJoined` stores a `NowEventKey` (event `id` plus `start`, because a
+repeating event keeps one `id` on every day) and `pick` skips it. The entry is
+pruned when the event ends. The set lives on `NowStore`, not in a view's `@State`,
+because `reposition()` replaces the root view and a `@State` set would reset.
+Only the notch row hides the event. The hover Today column keeps it.
+
+**A meeting capture owns the wing, and the dot goes first.** While
+`meetings.holdsCapture`, the ember dot is a prefix to the rung 2 or 3 item. With
+no item, the dot stands alone at `.glyph` width. A running meeting is never named
+beside the dot, because the user is already in it. `NowStore` keeps both picks,
+`item` and `itemWhileCapturing`, so the view reads `item(capturing:)` and the
+store does not depend on `MeetingController`. The dot is passive. The item
+beside it keeps its own Join and checkbox.
+
+**The day-only row does not grow the bar.** It stays at the base surface width (588
+pt on a 208 pt notch). The title truncates at its tail.
 
 **All-day events never produce an item.** They have no moment to count down to, so
 "Company offsite in 6m" would be a lie about something true for sixteen hours.
@@ -58,14 +81,14 @@ open an `EKEventStore` or arm a timer. Same posture as `AgentSurfaceController` 
 `UsageStore(load: false)`. `seed(events:)` is the test/renderer seam; the app never
 calls it.
 
-**⚠️ `item` is assigned only when it changes.** `@Observable` notifies on every
+**⚠️ `item` and `itemWhileCapturing` are assigned only when they change.** `@Observable` notifies on every
 write, equal or not, and this one is written on a repeating timer — an unguarded
 assignment would invalidate the notch surface once a minute for the life of the
 process. Same class of permanent background cost as the tray refresher's change
 guards.
 
-`stop()` runs on sign-out and clears everything: the day belongs to the account
-that was signed in.
+`stop()` runs on sign-out and clears everything, the hidden Joins too: the day
+belongs to the account that was signed in.
 
 ### `ConferenceLink` is an allowlist, and that is the design
 
@@ -103,6 +126,8 @@ leaving the calendar out entirely.
   the morning.
 - Nothing is silently truncated: past `displayLimit` the column says how many rows
   it left out.
+- It is **not** bound by the ladder's windows. A meeting that began an hour ago and
+  a reminder that is two days overdue still show here.
 
 Surfaces: `UI/NotchNowRow.swift` (the ambient row) and
 `UI/QuickActions/NotchDayTimelineColumn.swift` (the day). Both are covered by

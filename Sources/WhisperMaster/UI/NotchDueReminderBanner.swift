@@ -24,6 +24,10 @@ struct NotchDueReminderBanner: View {
     var onToggle: () -> Void = {}
     /// Open Settings → Notes & Reminders.
     var onOpen: () -> Void = {}
+    /// Come back in `AppState.dueReminderSnooze`. `nil` draws no capsule. It is a control like the
+    /// checkbox: the banner is already in both click lists (`allowsHitTesting` and
+    /// `setInteractive`), so nothing more has to join them.
+    var onSnooze: (() -> Void)?
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -71,10 +75,28 @@ struct NotchDueReminderBanner: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Opens Notes & Reminders")
 
+            // Not once it is ticked: the banner is then the undo window, and a snooze would
+            // un-complete it and move a repeat's due date.
+            if let onSnooze, !isCompleted { snoozeCapsule(onSnooze) }
+
             checkbox
         }
         .padding(.horizontal, Theme.Space.lg)
         .frame(maxWidth: .infinity)
+    }
+
+    /// The Join pill's shape: a quiet capsule. Ember is never a button fill on the notch.
+    private func snoozeCapsule(_ action: @escaping () -> Void) -> some View {
+        let label = "Snooze \(NowPhrase.relative(AppState.dueReminderSnooze))"
+        return Button(label, action: action)
+            .buttonStyle(.plain)
+            .font(Typography.notchCaption)
+            .foregroundStyle(Theme.Notch.text)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Theme.Notch.text.opacity(0.14)))
+            .pointerCursor()
+            .accessibilityLabel("\(label) \u{201C}\(reminder.displayTitle)\u{201D}")
     }
 
     /// The tick. Filled once checked so the state reads from the glyph alone, and
