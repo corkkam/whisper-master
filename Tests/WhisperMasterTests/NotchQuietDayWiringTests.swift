@@ -25,6 +25,20 @@ final class NotchQuietDayWiringTests: XCTestCase {
             "the hover panel hands the event to the store")
     }
 
+    /// The day-only row follows the housing: with a notch the moment word rides the trailing wing and
+    /// the title gets the leading wing, with none the title has no wing cap. The layout itself is
+    /// in `testTheTrailingMomentAndJoinFitTheBaseWing` and the renders.
+    func testTheDayOnlyRowFollowsTheHousing() throws {
+        let pill = try source("UI/DictationPillContent.swift")
+        for line in [
+            "showsMoment: !housingSeparatesWings",
+            "ambientSlot.trailingMoment",
+            "showAmbientOnly && !housingSeparatesWings ? nil : rowLabelMaxWidth",
+        ] {
+            XCTAssertTrue(pill.contains(line), line)
+        }
+    }
+
     /// One setting has one name. The hover tab's third switch row is the Settings page's switch.
     func testTheHoverTabAndTheSettingsPageNameTheSoundSwitchTheSame() throws {
         let name = "Play start / stop sound"

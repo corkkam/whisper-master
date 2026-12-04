@@ -513,7 +513,9 @@ here on uses `decodeIfPresent` with a default.
 
 The notch carries the one thing that matters at this second — a meeting about to
 start, a reminder that has gone past — in the **leading** wing, beside whatever the
-app itself is doing in the trailing one. Hovering unrolls it into today as one
+app itself is doing in the trailing one. The exception is the day-only form on a
+notched display, where the moment word and the Join pill sit in the trailing wing and
+the title gets the whole leading wing. Hovering unrolls it into today as one
 ordered column. Details (the relevance ladder, the two refresh cadences, the
 conference-link allowlist): **`Sources/WhisperMaster/Now/CLAUDE.md`**; the surfaces
 are in `Sources/WhisperMaster/UI/CLAUDE.md`.

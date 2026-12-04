@@ -56,7 +56,10 @@ store does not depend on `MeetingController`. The dot is passive. The item
 beside it keeps its own Join and checkbox.
 
 **The day-only row does not grow the bar.** It stays at the base surface width (588
-pt on a 208 pt notch). The title truncates at its tail.
+pt on a 208 pt notch). On a notched display the title has the whole leading wing and
+truncates at its tail, and the moment word and Join sit in the trailing wing. With no
+notch the title runs up to Join and the moment word follows it. While a dictation or an
+agent runs, the moment word is inline in the leading wing again.
 
 **All-day events never produce an item.** They have no moment to count down to, so
 "Company offsite in 6m" would be a lie about something true for sixteen hours.

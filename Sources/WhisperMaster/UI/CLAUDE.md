@@ -49,9 +49,12 @@ Design-system and notch-surface rules for this directory. The component spec is
     there: it is drawn only in the *row* form, so any banner that drops the band
     takes the whole surface. It is not in `bandIsBanner`, not in `notchIsOccupied`
     (the hover panel must still open over it), and it never delays anything.
-    `showAmbientOnly` is the notch at rest with a day — one line, no orb, and the
-    Join pill riding the trailing wing where the orb would be, because a bar with
-    everything bunched against one end reads as a slab.
+    `showAmbientOnly` is the notch at rest with a day — one line, no orb. On a
+    notched display the leading wing holds the marker and the title, and the
+    trailing wing holds the moment word ("overdue", "in 8m", "now") and the Join
+    pill, where the orb would be, because a bar with everything bunched against one
+    end reads as a slab. With no notch the title, the moment word and Join are one
+    row: the title is not capped and runs up to Join.
   - **⚠️ It is inert apart from one control, and that is load-bearing.** The row
     can be up for the ten minutes before a meeting, so the window is interactive
     for that whole stretch — which is why `DictationPillContent` marks the black
@@ -67,10 +70,23 @@ Design-system and notch-surface rules for this directory. The component spec is
     the event in its list.
   - **The day-only row stays at the base width** (`wideSideExtension` on each side
     of the notch, 588 pt on a 208 pt notch). `ambientLabel` returns "" for
-    `showAmbientOnly`, so the title never widens the bar, and `rowLabelMaxWidth`
-    takes `NotchTranscriptRow.gutter` off the wing so the tail truncation stops
-    short of the camera housing. A long title reads "Quarterly plan…" and the Join
-    pill keeps its place.
+    `showAmbientOnly`, so the title never widens the bar. Where the title gets its
+    room depends on the housing (`housingSeparatesWings`, which reads
+    `geometry.hasNotch` only, never `ambientSlot`). **With a notch** the moment
+    word moves to the trailing wing, before Join (`NotchAmbientSlot.trailingMoment`,
+    hidden from VoiceOver because the row's own spoken label already says it), so the
+    title gets the whole leading wing: `rowLabelMaxWidth` takes
+    `NotchTranscriptRow.gutter` off the wing so the tail truncation stops short of
+    the camera housing. A long title reads "Quarterly planning r…". The moment word
+    is short and bounded ("now", "in Nm", "overdue"), so the word and Join always fit
+    the trailing wing. **With no notch** the ambient slot has no wing cap
+    (`maxWidth` is nil, as no hardware needs the gap) and the moment word stays
+    beside the title, so the title runs up to Join. Neither form edits
+    `rowLabelMaxWidth`, which the stateful rows also read. **When a dictation or an
+    agent starts**, the orb and the chip take the trailing wing, so the moment word
+    returns inline to the leading wing (`showsMoment` is true again); the surface
+    width already animates at that moment, and the bar already shows the full title
+    then.
   - **⚠️ The trailing cluster needs its own wing allowance**
     (`NotchSurfaceLayout.stateChipAllowance`). The wings are symmetric and were
     sized to a bare label; the chipped form spends its wing on the chip's padding,
@@ -90,7 +106,7 @@ Design-system and notch-surface rules for this directory. The component spec is
 
   **A capture is always visible** (`NotchCaptureMarks`, `UI/NotchCaptureMarks.swift`). Two rules hold for every notch surface:
   1. **While a capture session exists or is closing, or a dictation is recording, the notch shows it and no band hides it.** The rule says "a capture session exists", not "the mic is open": a meeting session is made before the mic is up and stays until `MeetingSession.stop` returns. `MeetingController.holdsCapture` is `session != nil || captureClosing > 0`. `stopNotes()` raises `captureClosing` in the same step that clears `session` and lowers it right after `session.stop` returns, not at the end of note filing, which runs a model for a minute with nothing recording. A failed `takeNotes` leaves both clear.
-  2. **The leading wing holds context (the day item or the meeting mark). The trailing wing holds the live state (orb, chip, controls, and the delivered check).**
+  2. **The leading wing holds context (the day item or the meeting mark). The trailing wing holds the live state (orb, chip, controls, and the delivered check). In the day-only form on a notched display the trailing wing also holds the moment word and Join.**
   - **One overlay, one pure decision.** `DictationPillContent.body` draws one `NotchCaptureMarks` over the black surface, and `NotchCaptureMarks.marks(for:hasNotch:)` is what tests call. The marks ignore `hidePillWhenIdle` and `nowSurfaceEnabled`. They are in none of `setInteractive`, `.allowsHitTesting`, `bandIsBanner` and `notchIsOccupied`. The only ladder edits are `isExpanded`, `isNotchRow` and the width selection (`showCaptureOnly`).
   - **Leading: a still 8pt ember dot, a prefix to the rung 2 or 3 item.** While `holdsCapture`, `NowStore.item(capturing:)` returns the ladder's pick with rung 1 skipped, because the user is already in that meeting. With an item, the dot leads it (`NotchNowRow.capturePrefixWidth`, `prefixesItem`) and draws no "Rec" word. The item keeps its own marker, so the ember dot and the amber marker are two dots with a gap between them. With no item, the dot stands alone. At rest (`showCaptureOnly`) the surface is `.glyph` width, row form, no orb, and the dot is centred in the wall the shape's flare leaves. When the row is wide for another reason, and no item sits beside the dot, the wing reads "Rec 12m", or "1h 12m" above 59 minutes. The label sits in a `TimelineView(.periodic(from: start, by: 60))` and the wing is sized from the fixed-digit "Rec 00m" (`ambientLabel`), so it never moves as minutes change. The new width inputs do not read `ambientSlot` or `rowLabelMaxWidth`. `AppState.ambientRowTakesClicks` is false only when no item sits beside the dot. The row views read `\.notchLeadingWingTaken` and draw their state word as the chip beside the orb, the way they do for a day item.
   - **Trailing: a dictation behind a band.** While `phase == .recording` and the connector approval card or an agent ask (a permission, a choice, a Crew ask) hides the dictation row, the chip and the orb ride the band's top row, and the leading mark rides it too. No mark for `.preparingModels`, `.stopping` or `.failed`. `shouldShowAgentAsk` is not touched, so the ask is never hidden.
