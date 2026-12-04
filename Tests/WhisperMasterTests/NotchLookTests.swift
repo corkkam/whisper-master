@@ -240,7 +240,7 @@ final class NotchLookTests: XCTestCase {
 
     func testAnOverdueRingIsAmberAndNothingIsEmber() {
         XCTAssertEqual(NotchNowRow.ringTint(.reminderOverdue), Theme.Notch.warning)
-        for kind in [NowItem.Kind.reminderSoon, .meetingNow, .meetingSoon, .nextEvent] {
+        for kind in [NowItem.Kind.reminderSoon, .meetingNow, .meetingSoon] {
             XCTAssertEqual(NotchNowRow.ringTint(kind), Theme.Notch.textSecondary)
         }
         XCTAssertNotEqual(NotchNowRow.ringTint(.reminderOverdue), Theme.Notch.accent)

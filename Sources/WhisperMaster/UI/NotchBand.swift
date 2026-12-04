@@ -174,7 +174,8 @@ extension NotchBand {
         case .idle:
             if state.agents.shed.hasRunning { return .shedWorking }
             let holdsCapture = state.meetings.holdsCapture
-            if state.nowSurfaceEnabled, !holdsCapture, state.now.item != nil { return .ambient }
+            // A capture shows the next item behind its dot; with none, the dot stands alone.
+            if state.nowSurfaceEnabled, state.now.item(capturing: holdsCapture) != nil { return .ambient }
             return holdsCapture ? .captureOnly : .idle
         }
     }

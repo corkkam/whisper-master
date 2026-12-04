@@ -162,6 +162,8 @@ final class AppState {
     /// window for the checkbox. Short: the alert has been answered, and leaving a
     /// struck-through line on the bezel for the full window is just noise.
     static let dueReminderAnsweredHold: TimeInterval = 3
+    /// How far the banner's Snooze capsule pushes a due reminder out.
+    static let dueReminderSnooze: TimeInterval = 10 * 60
     /// How long the polished transcript stays in the notch after the on-device
     /// polish rewrote a dictation — long enough to read the new wording.
     static let polishedBeatDuration: TimeInterval = 4
@@ -725,8 +727,9 @@ final class AppState {
     /// click straight through — the black fill and every non-control part of the
     /// row are explicitly non-hittable for exactly that reason.
     var ambientRowTakesClicks: Bool {
-        // The capture mark owns the leading wing while a meeting is held, and takes no clicks.
-        guard nowSurfaceEnabled, !meetings.holdsCapture, let item = now.item else { return false }
+        // The capture dot takes no click. The item beside it does: its checkbox and Join are
+        // controls like any other.
+        guard nowSurfaceEnabled, let item = now.item(capturing: meetings.holdsCapture) else { return false }
         return item.reminderID != nil
             || (item.joinURL != nil && (item.kind == .meetingNow || item.kind == .meetingSoon))
     }
@@ -1106,6 +1109,20 @@ final class AppState {
     var shouldShowDueReminderBanner: Bool {
         guard let at = dueReminderAt, dueReminder != nil, canShowDueReminderBanner else { return false }
         return AppClock.now.timeIntervalSince(at) < dueReminderWindow
+    }
+
+    /// The banner's Snooze capsule: the reminder comes due again in `dueReminderSnooze` and
+    /// the band closes. The notch ranks it again at once, so it does not read as overdue for
+    /// the minute until the tick.
+    /// shortcut: a repeating reminder moves its due date, so its series shifts by the snooze,
+    /// as the alarm window's Snooze already does. Upgrade with a stored snoozed-until field.
+    func snoozeDueReminder() {
+        guard let reminder = dueReminder else { return }
+        notesStore.snoozeReminder(reminder.id, by: Self.dueReminderSnooze)
+        dueReminder = nil
+        dueReminderAt = nil
+        dueReminderCompleted = false
+        now.recompute()
     }
 
     /// How long the band holds from `dueReminderAt` — the full announcement, or the

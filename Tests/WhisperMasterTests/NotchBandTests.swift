@@ -382,8 +382,8 @@ final class NotchBandTests: XCTestCase {
         var showAgentReply: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentReply }
 
         var nowItem: NowItem? {
-            guard state.nowSurfaceEnabled, !holdsCapture else { return nil }
-            return state.now.item
+            guard state.nowSurfaceEnabled else { return nil }
+            return state.now.item(capturing: holdsCapture)
         }
 
         var holdsCapture: Bool { state.meetings.holdsCapture }

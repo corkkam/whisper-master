@@ -170,9 +170,11 @@ struct DictationPillContent: View {
     /// already returns nil when there is nothing inside a horizon, so the common
     /// answer here is nil and the notch stays dark.
     private var nowItem: NowItem? {
-        // The capture mark replaces the day item: the leading wing holds one context.
-        guard state.nowSurfaceEnabled, !holdsCapture else { return nil }
-        return state.now.item
+        // While a capture holds the leading wing the item is the next rung, and the
+        // recording dot is its prefix (`NotchCaptureMarks`). A meeting that is running is
+        // not named then: you are in a call.
+        guard state.nowSurfaceEnabled else { return nil }
+        return state.now.item(capturing: holdsCapture)
     }
 
     /// A capture session exists (`MeetingController.holdsCapture`). The notch shows it
@@ -196,6 +198,10 @@ struct DictationPillContent: View {
     /// no state word to draw beside it.
     private var showAmbientOnly: Bool { notchBand == .ambient }
 
+    /// Whether a camera housing sits between the wings. In the day-only form it decides two things. With a housing, the moment word rides the trailing wing so the title gets the whole leading wing. With none, the title is not capped at a wing, because no hardware needs the gap.
+    /// Reads `geometry` only, never `ambientSlot`, `ambientLabel`, `stateLabel` or `extraWing`: that loop is a stack overflow.
+    private var housingSeparatesWings: Bool { geometry.hasNotch }
+
     /// The leading slot, wired up. Nil in every band form, so a dropped banner is
     /// never asked to find room for it.
     private var ambientSlot: NotchAmbientSlot? {
@@ -203,9 +209,14 @@ struct DictationPillContent: View {
         return NotchAmbientSlot(
             item: nowItem,
             now: now,
-            maxWidth: rowLabelMaxWidth,
+            maxWidth: showAmbientOnly && !housingSeparatesWings ? nil : rowLabelMaxWidth,
             onToggle: nowItem.reminderID.map { id in { onCompleteNowReminder(id) } },
-            onJoin: onJoin)
+            // A click on Join also hides the event for the rest of it. The hidden set is
+            // on `NowStore`, because `reposition()` replaces this view.
+            onJoin: { url in
+                onJoin(url)
+                state.now.hideJoined(nowItem)
+            })
     }
 
     /// Read once per render rather than held: the elapsed labels in the context row
@@ -465,20 +476,30 @@ struct DictationPillContent: View {
     /// carries `rowLabelMaxWidth`, which is computed from the wing, which is
     /// computed from this string. Reading the slot here would close that loop.
     private var ambientLabel: String {
+        // The day on its own keeps the base width, so the bar does not resize with each title.
+        // On a notch the title truncates at the leading wing and the moment word rides the
+        // trailing wing. With no notch the title runs up to Join. Nothing else is in the row
+        // to make room for.
         // The capture mark is measured by its fixed-digit label. It reads `holdsCapture`
         // only, never `ambientSlot` or `rowLabelMaxWidth`: that loop crashes the renderer.
-        if holdsCapture { return NotchCaptureMarks.sizingLabel }
-        guard let nowItem, isNotchRow || showAmbientOnly else { return "" }
-        return NotchNowRow.sizingLabel(nowItem, now: now)
+        guard let nowItem, isNotchRow || showAmbientOnly else {
+            return holdsCapture ? NotchCaptureMarks.sizingLabel : ""
+        }
+        if showAmbientOnly { return "" }
+        // The dot is the item's prefix, so the item is measured with its room.
+        return NotchNowRow.sizingLabel(nowItem, now: now) + (holdsCapture ? " MM" : "")
     }
 
     /// Ceiling on the leading label in the row form, so a caption past the wing cap
     /// truncates at the housing's edge instead of disappearing behind it.
     private var rowLabelMaxWidth: CGFloat {
-        layout.rowLabelMaxWidth(
+        let ceiling = layout.rowLabelMaxWidth(
             for: geometry,
             wing: layout.wideWing(
                 forStateLabel: stateLabel, extra: extraWing, atLeast: state.notchWingHold.mark))
+        // The day on its own is cut at the base wing, with no measured slack in it (see
+        // `ambientLabel`), so it keeps a gutter of air off the housing.
+        return showAmbientOnly ? ceiling - NotchTranscriptRow.gutter : ceiling
     }
 
     /// Whether the surface should be dropped down and visible.
@@ -524,7 +545,9 @@ struct DictationPillContent: View {
             if marks.leading != nil || marks.trailing != nil {
                 NotchCaptureMarks(
                     marks: marks, surfaceWidth: surfaceWidth, surface: surfaceKind,
-                    geometry: geometry, layout: layout, level: state.audioLevel)
+                    geometry: geometry, layout: layout, level: state.audioLevel,
+                    // The Shed row has no slot for the item, so it never sits beside the dot.
+                    prefixesItem: ambientSlot != nil && !showShedWorking)
             }
         }
         // Pitch-black fill molded to the physical notch, lit from inside by the
@@ -665,7 +688,8 @@ struct DictationPillContent: View {
                 reminder: reminder,
                 isCompleted: state.dueReminderCompleted,
                 onToggle: onToggleDueReminder,
-                onOpen: onOpenNotes)
+                onOpen: onOpenNotes,
+                onSnooze: { state.snoozeDueReminder() })
         } else if showCommandConfirmation, let message = state.commandConfirmation {
             NotchCommandConfirmationBanner(
                 message: message,
@@ -719,17 +743,22 @@ struct DictationPillContent: View {
                 orbSize: layout.rowOrbDiameter(for: geometry),
                 verticalInset: layout.rowVerticalPadding)
         } else if showAmbientOnly, let ambientSlot {
-            // The day on its own: no orb, no state word, one line in the leading
-            // wing. The trailing wing stays empty on purpose — an orb here would
-            // claim the app is doing something, and it is not.
+            // The day on its own: no orb, no state word, no chip. On a notch the
+            // leading wing holds the marker and the title, and the trailing wing holds
+            // the moment word and Join, so the title gets the whole leading wing. With
+            // no notch the title is not capped: it runs up to Join, and the moment word
+            // follows it. An orb here would claim the app is doing something, and it is
+            // not. Everything bunched against one end would read as a slab rather than
+            // as the two ends the bar is built around. The bar width does not change.
             HStack(spacing: 0) {
-                ambientSlot.row(showsJoin: false)
+                ambientSlot.row(showsJoin: false, showsMoment: !housingSeparatesWings)
                 Spacer(minLength: NotchTranscriptRow.gutter)
-                // Join rides the trailing wing here, where the orb would be. With
-                // nothing running that wing is otherwise empty, and everything
-                // bunched against one end reads as a slab rather than as the two
-                // ends the bar is built around.
-                ambientSlot.trailingJoin
+                HStack(spacing: 7) {
+                    if housingSeparatesWings {
+                        ambientSlot.trailingMoment
+                    }
+                    ambientSlot.trailingJoin
+                }
             }
             .padding(.horizontal, NotchTranscriptRow.horizontalPadding)
             .padding(.vertical, layout.rowVerticalPadding)

@@ -99,6 +99,7 @@ struct NotchQuickActionsView: View {
                 isChecked: { model.isChecked($0) },
                 onToggle: { model.toggle($0) },
                 onJoin: onJoin,
+                onJoined: { model.state.now.hideJoined($0) },
                 recordingSince: model.recordingSince)
                 .frame(maxWidth: .infinity, alignment: .leading)
             column(
@@ -487,8 +488,9 @@ private struct NotchConnectorItemRow: View {
 /// The switches worth flipping without opening a window: each one takes effect at
 /// once, persists, and costs nothing to turn on. **Smart cleanup is deliberately not
 /// here** — turning it on starts a 300 MB download whose progress only the Settings
-/// window shows. Sound and the idle notch are not here either: they don't persist
-/// across launches yet, and a switch that silently reverts is worse than none.
+/// window shows. The idle notch is not here either: `hidePillWhenIdle` does not persist
+/// across launches, and a switch that silently reverts is worse than none. The hover panel's
+/// own switch is not here: turning it off from inside it would lock the person out.
 private struct NotchSettingsPage: View {
     @Bindable var state: AppState
 
@@ -502,6 +504,9 @@ private struct NotchSettingsPage: View {
                 GridRow {
                     NotchSwitchRow(title: "Remove filler words", isOn: $state.removeFillerWordsEnabled)
                     NotchSwitchRow(title: "Learn from corrections", isOn: $state.learnCorrectionsEnabled)
+                }
+                GridRow {
+                    NotchSwitchRow(title: "Play start / stop sound", isOn: $state.soundEnabled)
                 }
             }
             HStack(spacing: 8) {

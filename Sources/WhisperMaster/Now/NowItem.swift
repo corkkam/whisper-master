@@ -10,7 +10,7 @@ struct NowItem: Equatable, Identifiable, Sendable {
     /// Which rung of the ladder produced this item. Drives the wording, the
     /// colour, and whether a checkbox or a Join button rides beside it.
     enum Kind: Equatable, Sendable {
-        /// A meeting that started and has not ended.
+        /// A meeting that started in the last `NowRelevance.runningWindow` and has not ended.
         case meetingNow
         /// A meeting inside `NowRelevance.meetingHorizon`.
         case meetingSoon
@@ -18,8 +18,6 @@ struct NowItem: Equatable, Identifiable, Sendable {
         case reminderOverdue
         /// A reminder inside `NowRelevance.reminderHorizon`.
         case reminderSoon
-        /// The next event today, with nothing more urgent than it.
-        case nextEvent
     }
 
     let id: String
@@ -35,6 +33,8 @@ struct NowItem: Equatable, Identifiable, Sendable {
     let joinURL: URL?
     /// Set for the two reminder rungs, so the row can tick it off in place.
     let reminderID: UUID?
+    /// Set for the two event rungs: what a click on Join hides (`NowStore.hideJoined`).
+    let eventKey: NowEventKey?
 
     init(id: String,
          kind: Kind,
@@ -42,7 +42,8 @@ struct NowItem: Equatable, Identifiable, Sendable {
          at: Date,
          ends: Date? = nil,
          joinURL: URL? = nil,
-         reminderID: UUID? = nil) {
+         reminderID: UUID? = nil,
+         eventKey: NowEventKey? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -50,6 +51,7 @@ struct NowItem: Equatable, Identifiable, Sendable {
         self.ends = ends
         self.joinURL = joinURL
         self.reminderID = reminderID
+        self.eventKey = eventKey
     }
 
     /// Whether this item is one of the user's own things (a reminder they wrote)
@@ -59,6 +61,18 @@ struct NowItem: Equatable, Identifiable, Sendable {
 
     /// Whether the item is past its moment and still unanswered.
     var isLate: Bool { kind == .reminderOverdue }
+}
+
+/// One occurrence of an event: its id and its start. A repeating event keeps one id on every
+/// day, so the id alone would hide tomorrow's meeting when today's is joined.
+struct NowEventKey: Hashable, Sendable {
+    let id: String
+    let start: Date
+
+    init(_ event: DayEvent) {
+        id = event.id
+        start = event.start
+    }
 }
 
 // MARK: - The ladder
@@ -81,10 +95,12 @@ enum NowRelevance {
     /// The same, for a reminder. Longer than a meeting's, because a reminder is
     /// usually a thing to *do* rather than a room to be in.
     static let reminderHorizon: TimeInterval = 15 * 60
-    /// How far ahead the quiet "next up" rung looks. Past this the notch is dark:
-    /// an ambient surface that is never empty is a dashboard, and the notch is not
-    /// one.
-    static let lookahead: TimeInterval = 60 * 60
+    /// How long a meeting that has started keeps the bezel. After this you are in it or
+    /// you have chosen not to be, and "now" is not news.
+    static let runningWindow: TimeInterval = 5 * 60
+    /// How long an overdue reminder keeps the bezel. A reminder that is hours late is a
+    /// backlog item, not an alert, and the hover Today tab still lists it.
+    static let overdueWindow: TimeInterval = 60 * 60
 
     /// The highest-ranked thing inside its horizon, or `nil` for a dark notch.
     ///
@@ -92,16 +108,22 @@ enum NowRelevance {
     /// so "Company offsite in 6m" would be a lie about a thing that is true for
     /// sixteen hours; they still appear in `timeline`, where the day has room to
     /// say so.
+    ///
+    /// `hidden` is the events whose Join was clicked: they are out for the rest of the
+    /// event. `skipRunning` drops rung 1 while a meeting capture holds the leading wing,
+    /// so the wing shows what comes next beside the recording dot.
     static func pick(events: [DayEvent],
                      reminders: [ReminderItem],
-                     now: Date) -> NowItem? {
-        let timed = events.filter { !$0.isAllDay }
+                     now: Date,
+                     hidden: Set<NowEventKey> = [],
+                     skipRunning: Bool = false) -> NowItem? {
+        let timed = events.filter { !$0.isAllDay && !hidden.contains(NowEventKey($0)) }
         let live = reminders.filter { !$0.isCompleted && !$0.isDeleted }
 
-        // 1 — a meeting that is happening. The most recently started one wins, so
+        // 1 — a meeting that has just started. The most recently started one wins, so
         // a short stand-up inside a long "focus" block is what gets named.
-        if let running = timed
-            .filter({ $0.start <= now && $0.end > now })
+        if !skipRunning, let running = timed
+            .filter({ $0.start <= now && now.timeIntervalSince($0.start) < runningWindow && $0.end > now })
             .max(by: { $0.start < $1.start }) {
             return item(running, kind: .meetingNow)
         }
@@ -113,10 +135,12 @@ enum NowRelevance {
             return item(soon, kind: .meetingSoon)
         }
 
-        // 3 — a reminder that is late. Oldest first: the one that has been waiting
+        // 3 — a reminder that is late, for the first hour. The window is applied before
+        // the oldest is taken, or a reminder from last week would hide one from ten
+        // minutes ago. Oldest first inside the window: the one that has been waiting
         // longest is the one being ignored.
         if let overdue = live
-            .filter({ $0.dueDate <= now })
+            .filter({ $0.dueDate <= now && now.timeIntervalSince($0.dueDate) <= overdueWindow })
             .min(by: { $0.dueDate < $1.dueDate }) {
             return item(overdue, kind: .reminderOverdue)
         }
@@ -126,13 +150,6 @@ enum NowRelevance {
             .filter({ $0.dueDate > now && $0.dueDate.timeIntervalSince(now) <= reminderHorizon })
             .min(by: { $0.dueDate < $1.dueDate }) {
             return item(dueSoon, kind: .reminderSoon)
-        }
-
-        // 5 — the quiet look-ahead.
-        if let next = timed
-            .filter({ $0.start > now && $0.start.timeIntervalSince(now) <= lookahead })
-            .min(by: { $0.start < $1.start }) {
-            return item(next, kind: .nextEvent)
         }
 
         return nil
@@ -145,7 +162,8 @@ enum NowRelevance {
             title: event.title,
             at: event.start,
             ends: event.end,
-            joinURL: event.joinURL)
+            joinURL: event.joinURL,
+            eventKey: NowEventKey(event))
     }
 
     private static func item(_ reminder: ReminderItem, kind: NowItem.Kind) -> NowItem {
@@ -167,10 +185,8 @@ enum NowRelevance {
 /// so the smallest unit here is the minute, and a surface reading this only has to
 /// repaint when the minute turns.
 enum NowPhrase {
-    /// "now", "in 6m", "overdue", "in 2h", or a clock time for the quiet rung.
-    static func moment(for item: NowItem,
-                       now: Date,
-                       formatter: DateFormatter = clock) -> String {
+    /// "now", "in 6m", "overdue" or "in 2h".
+    static func moment(for item: NowItem, now: Date) -> String {
         switch item.kind {
         case .meetingNow:
             return "now"
@@ -178,8 +194,6 @@ enum NowPhrase {
             return "overdue"
         case .meetingSoon, .reminderSoon:
             return "in " + relative(item.at.timeIntervalSince(now))
-        case .nextEvent:
-            return formatter.string(from: item.at)
         }
     }
 

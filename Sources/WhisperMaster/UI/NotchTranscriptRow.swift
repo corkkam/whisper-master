@@ -131,10 +131,11 @@ struct NotchTranscriptRow: View {
     /// state in words.
     @ViewBuilder
     private var leading: some View {
-        if leadingTaken, model.isEmpty {
-            EmptyView()
-        } else if let ambient, model.isEmpty {
+        // The day item wins the wing even while a capture holds it: the dot is its prefix.
+        if let ambient, model.isEmpty {
             ambient.row()
+        } else if leadingTaken, model.isEmpty {
+            EmptyView()
         } else if model.isEmpty {
             Text(label)
                 .font(Typography.notchLabel)

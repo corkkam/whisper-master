@@ -86,19 +86,34 @@ final class NotchCaptureMarksTests: XCTestCase {
             NotchCaptureMarks.marks(for: state, hasNotch: false), NotchCaptureMarks.Marks())
     }
 
-    func testTheMarkTakesNoClicksFromTheDayItem() {
+    private func meeting(_ title: String, startsIn offset: TimeInterval, now: Date) -> DayEvent {
+        DayEvent(
+            id: title, title: title, start: now.addingTimeInterval(offset),
+            end: now.addingTimeInterval(offset + 3600), isAllDay: false, calendarTitle: "Work",
+            sourceTitle: "Google", instanceLabel: "Work",
+            joinURL: URL(string: "https://acme.zoom.us/j/9182736450"))
+    }
+
+    /// The dot is passive. The item beside it keeps its checkbox and its Join pill, and the
+    /// window stays interactive for them.
+    func testTheDotTakesNoClickAndTheItemBesideItKeepsItsOwn() {
         let state = AppState()
         let now = AppClock.now
-        state.now.seed(events: [
-            DayEvent(
-                id: "m", title: "Design review", start: now.addingTimeInterval(6 * 60),
-                end: now.addingTimeInterval(66 * 60), isAllDay: false, calendarTitle: "Work",
-                sourceTitle: "Google", instanceLabel: "Work",
-                joinURL: URL(string: "https://acme.zoom.us/j/9182736450")),
-        ], now: now)
+        state.now.seed(events: [meeting("Design review", startsIn: 6 * 60, now: now)], now: now)
         XCTAssertTrue(state.ambientRowTakesClicks, "the Join pill takes the click without a capture")
         capture(state)
-        XCTAssertFalse(state.ambientRowTakesClicks)
+        XCTAssertTrue(state.ambientRowTakesClicks, "and still takes it beside the dot")
+        XCTAssertNotNil(NotchCaptureMarks.marks(for: state).leading, "the dot is drawn either way")
+    }
+
+    func testARunningMeetingIsNotNamedBesideTheDot() {
+        let state = AppState()
+        let now = AppClock.now
+        state.now.seed(events: [meeting("Standup", startsIn: -120, now: now)], now: now)
+        XCTAssertTrue(state.ambientRowTakesClicks, "its Join pill, with no capture")
+        capture(state)
+        XCTAssertFalse(state.now.item(capturing: state.meetings.holdsCapture) != nil)
+        XCTAssertFalse(state.ambientRowTakesClicks, "the dot stands alone and takes no click")
     }
 
     // MARK: - Words

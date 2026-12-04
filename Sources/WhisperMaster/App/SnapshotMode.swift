@@ -792,6 +792,20 @@ enum SnapshotMode {
                 openSessionID: "s1")
             s.agents.reveal(sessionID: "s1")
         }
+        // A long title on the day alone: the bar keeps its base width and the title is cut at
+        // its tail, so it does not resize with each title.
+        renderPill(dir, name: "pill-11f-now-long-title") { s in
+            s.phase = .idle
+            s.now.seed(events: [
+                DayEvent(
+                    id: "m5", title: "Quarterly planning review with the whole platform team",
+                    start: AppClock.now.addingTimeInterval(8 * 60),
+                    end: AppClock.now.addingTimeInterval(68 * 60),
+                    isAllDay: false, calendarTitle: "Work", sourceTitle: "Google",
+                    instanceLabel: "Work",
+                    joinURL: URL(string: "https://acme.zoom.us/j/9182736450"))
+            ])
+        }
         // The finished turn, as one banner line: the same icon-title-subtitle shape
         // every other band in this app uses. It replaced a dense transcript with role
         // labels and monospaced tool rows, which was a log file on the bezel.
@@ -1021,6 +1035,21 @@ enum SnapshotMode {
         renderPill(dir, name: "pill-16-capture-rest") { s in
             s.phase = .idle
             seedCapture(s, minutes: 12)
+        }
+        // The next meeting while one is recorded: the dot is the prefix of the day item, and
+        // the "Rec" label gives way to it. Join stays the one control.
+        renderPill(dir, name: "pill-16k-capture-with-next-meeting") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.now.seed(events: mockDay())
+        }
+        // The same with a dictation: dot, the late reminder, the chip and the orb in one row.
+        renderPill(dir, name: "pill-16l-capture-with-overdue-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            seedOverdueReminder(s)
+            s.now.seed(events: [])
         }
         // A dictation inside the meeting: the minutes lead, the state word is the chip.
         renderPill(dir, name: "pill-16b-capture-while-dictating") { s in
