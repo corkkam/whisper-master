@@ -58,6 +58,11 @@ final class CrewConsole {
 
     nonisolated static let noPlan = "No plan on disk"
     nonisolated static let chooseProject = "Choose a project first."
+    /// What the task box says while every run is stopped. The app lifts only a STOP that it wrote, so a STOP
+    /// from a terminal does not offer Resume.
+    nonisolated static let appStopText = "Every Crew run is stopped. Resume first."
+    nonisolated static let foreignStopText = "Every Crew run is stopped from a terminal. Resume it there."
+    nonisolated static let unpinnedText = "This project does not choose a Claude login. Pin one first."
     /// How long the ledger may still show the run that this app just ended as open.
     nonisolated static let settleSeconds = 10.0
     nonisolated static let pollSeconds = 2.0
@@ -100,6 +105,18 @@ final class CrewConsole {
 
     var tally: CrewRunTally { agents.tally }
     var isStopped: Bool { agents.stopped }
+    /// What the STOP file says. Nil while nothing is stopped.
+    var stopInfo: CrewStop? { agents.stopInfo }
+    /// This app wrote the STOP, so this app may lift it. A STOP that has no reading counts as another's.
+    var stoppedByApp: Bool { isStopped && agents.stopInfo?.byApp == true }
+    /// The login the project's runs use, read from its `crew.json`. The chip, the composer and `CrewRuns` agree.
+    var pin: CrewPin { agents.pin }
+    /// What the task box says while every run is stopped.
+    var stoppedText: String { stoppedByApp ? Self.appStopText : Self.foreignStopText }
+    /// What a person pastes in Terminal to lift a STOP that the app did not write.
+    var resumeCommand: String { CrewShell.resumeCommand(shim: shim.path) }
+    /// What a person pastes in Terminal to pin the login. The folder goes after it.
+    var pinCommand: String? { project.map { CrewShell.pinCommand(project: $0, shim: shim.path) } }
     var project: String? { agents.project }
     var needsYou: [CrewTask] { tasks.filter(\.needsYou) }
     var depth: CrewDepth { prefs.depth }
@@ -144,7 +161,10 @@ final class CrewConsole {
     var lockReason: String? {
         if runs.running != nil { return "A task is running. Limits change after it ends." }
         if external { return "A run is working in this project. Limits change after it ends." }
-        if isStopped { return "Every Crew run is stopped. Resume to change limits." }
+        if isStopped {
+            return stoppedByApp ? "Every Crew run is stopped. Resume to change limits."
+                : "Every Crew run is stopped from a terminal. Resume it there to change limits."
+        }
         return nil
     }
 
@@ -402,7 +422,9 @@ final class CrewConsole {
 
     func stopAll() { agents.stopAll() }
 
-    func resume() { agents.resumeAll() }
+    /// Lift the STOP that this app wrote. False, and nothing removed, for a STOP that it did not write.
+    @discardableResult
+    func resume() -> Bool { agents.resumeAll() }
 
     // MARK: Limits
 
