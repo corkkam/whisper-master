@@ -61,7 +61,7 @@ struct NotchDueReminderBanner: View {
                     .strikethrough(isCompleted)
 
                 Text(subtitle)
-                    .font(Typography.notchCaption)
+                    .font(Typography.notchSubline)
                     .foregroundStyle(Theme.Notch.textSecondary)
             }
             .lineLimit(1)

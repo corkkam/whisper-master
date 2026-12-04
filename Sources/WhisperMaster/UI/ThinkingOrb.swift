@@ -29,6 +29,30 @@ enum OrbState: String, CaseIterable, Sendable {
     case shaping    // a dotted outline morphs circle → triangle → square
 }
 
+/// The hue of a notch orb's dots. The upstream orb is grayscale; on the bezel the dots
+/// say what the app is doing (`UI/CLAUDE.md`): **ember** while it listens, **signal**
+/// while the machine works, **bone** for the rest. Ember is never any other state.
+/// A dot keeps its depth shading: the tint is scaled by the ink value, so near dots
+/// are the full hue and far dots sit lower (`OrbEngine.tintFloor`).
+enum OrbTint: Equatable, Sendable {
+    case ember, signal, bone
+
+    var color: Color {
+        switch self {
+        case .ember: Theme.Ember.base
+        case .signal: Theme.Signal.base
+        case .bone: Theme.Notch.text
+        }
+    }
+
+    /// The tint in the engine's option bag, which only holds numbers.
+    var options: ModeOpts {
+        let c = NSColor(color).usingColorSpace(.sRGB) ?? .white
+        return ["tintR": Double(c.redComponent), "tintG": Double(c.greenComponent),
+                "tintB": Double(c.blueComponent)]
+    }
+}
+
 /// Which of the two tuned density presets to draw. They are separate designs,
 /// not a scale factor: `small` (inline-text scale) and `large` (chat-avatar
 /// scale) each carry their own dot count, dot size and speed tuning.
@@ -63,6 +87,9 @@ struct ThinkingOrb: View {
     /// How far the dots have spread out of the centre, 0 to 1 (see
     /// `OrbEngine.paint`). Onboarding's opening and outro run it; 1 is the orb.
     var gather: Double = 1
+    /// Draw the dots in this hue instead of white. Only for `dark` (the notch): on paper
+    /// the ink is dark, and a tint there would be a different design.
+    var tint: OrbTint? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isSnapshot) private var isSnapshot
@@ -70,6 +97,7 @@ struct ThinkingOrb: View {
     private var resolved: OrbEngine.Resolved {
         var extra = extraOpts
         if gather < 1 { extra["gather"] = gather }
+        if dark, let tint { extra.merge(tint.options) { _, new in new } }
         return OrbEngine.resolvePreset(state: state, preset: preset, extra: extra)
     }
 
@@ -213,8 +241,22 @@ enum OrbEngine {
             let g = dark ? 1 - w : w
             let r = max(rMin, d.r)
             let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-            ctx.fill(Path(ellipseIn: rect), with: .color(Color(white: g, opacity: alpha)))
+            ctx.fill(Path(ellipseIn: rect), with: .color(ink(g, alpha, o)))
         }
+    }
+
+    /// The share of the tint a far dot keeps. Scaling the hue by the ink value alone put
+    /// the far side of an ember orb at brown, which is how a low-alpha ember reads on
+    /// pure black (`NotchGlow`).
+    static let tintFloor = 0.45
+
+    /// One dot's colour. With no tint it is the upstream grayscale, byte for byte.
+    static func ink(_ g: Double, _ alpha: Double, _ o: ModeOpts) -> Color {
+        guard let r = o["tintR"], let gr = o["tintG"], let b = o["tintB"] else {
+            return Color(white: g, opacity: alpha)
+        }
+        let k = tintFloor + (1 - tintFloor) * g
+        return Color(.sRGB, red: r * k, green: gr * k, blue: b * k, opacity: alpha)
     }
 
     /// Dot radii were tuned for a 300pt frame; sub-linear scaling keeps small

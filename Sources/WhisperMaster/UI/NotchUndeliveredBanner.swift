@@ -47,7 +47,7 @@ struct NotchUndeliveredBanner: View {
                     .foregroundStyle(Theme.Notch.text)
 
                 subtitle
-                    .font(Typography.notchCaption)
+                    .font(Typography.notchSubline)
                     .foregroundStyle(Theme.Notch.textSecondary)
                     .lineLimit(1)
             }
@@ -83,33 +83,14 @@ struct NotchUndeliveredBanner: View {
     }
 
     private var copyButton: some View {
-        Button(action: copy) {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .labelStyle(.titleAndIcon)
-                .font(Typography.notchTitle)
-                .foregroundStyle(Theme.Notch.surface)
-                .padding(.horizontal, Theme.Space.md)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Theme.Notch.text))
-        }
-        .buttonStyle(.plain)
-        .pointerCursor()
-        .disabled(copied)
+        NotchButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc",
+                    fill: .bone, action: copy)
+            .disabled(copied)
     }
 
-    /// The band's own quiet capsule, the house form for a second control on the bezel
-    /// (`NotchBluetoothBanner`), so Copy stays the one loud element.
+    /// A second control beside Copy, on the soft fill, so Copy stays the one loud element.
     private func actionButton(_ title: String) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(Theme.Notch.text)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.Notch.text.opacity(0.12)))
-            .pointerCursor()
+        NotchButton(title, action: action)
     }
 
     private func copy() {

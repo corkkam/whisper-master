@@ -536,9 +536,19 @@ enum Typography {
     /// The dictation bar's state line ("Dictating") — bold, since on the bar it is
     /// the only text and has to read at a glance from across the menu bar.
     static let notchLabel = sans(13, .bold, relativeTo: .caption)
-    static let notchTitle = sans(12, .semibold, relativeTo: .caption)
+    /// A banner's headline. 13pt, one step under the state line, so a two-line band reads
+    /// headline first. `DeviceToolCatalog.linkHeadline` measures in this size.
+    static let notchTitle = sans(13, .semibold, relativeTo: .caption)
+    /// A banner's sub-line: 12pt regular in `Theme.Notch.textSecondary`. Regular, not
+    /// semibold, so the headline above it carries the weight.
+    static let notchSubline = sans(12, .regular, relativeTo: .caption)
     static let notchBody = sans(13, .medium, relativeTo: .caption)
+    /// Chips, tab counts and the consent payload. The payload's line estimate
+    /// (`ApprovalCopy.linkCharactersPerLine`) was measured on this face, so do not change
+    /// its size or weight without measuring again.
     static let notchCaption = sans(10.5, .semibold, relativeTo: .caption2)
+    /// The label of a `NotchButton`.
+    static let notchButton = sans(11.5, .semibold, relativeTo: .caption)
 
     // Onboarding's opening stage.
     static let stageWordmark = heading(40, .bold, relativeTo: .largeTitle)

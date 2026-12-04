@@ -9,11 +9,10 @@ import SwiftUI
 /// bone one. A card that carries a read warning (`PendingApproval.readWarning`) fills
 /// none of them. The model built that write from text it read, and a filled Once is
 /// the habitual tap the warning asks the person not to make. No keeps its danger text.
-/// The capsule geometry is hand-tuned and unchanged, as for every banner pill
-/// (`UI/CLAUDE.md`).
+/// The shape is `NotchButton`, the one button set on the notch.
 struct NotchConsentChoice: View {
     enum Answer { case once, always, no }
-    enum Fill: Equatable { case bone, soft, none }
+    typealias Fill = NotchButton.Fill
 
     let title: String
     let answer: Answer
@@ -29,27 +28,7 @@ struct NotchConsentChoice: View {
     }
 
     var body: some View {
-        let fill = Self.fill(answer, warned: warned)
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            // Dark ink on the bone fill: bone text on it would vanish.
-            .foregroundStyle(fill == .bone ? Theme.Notch.surface
-                : answer == .no ? Theme.Notch.danger : Theme.Notch.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            // A clear fill is not hit-tested, and the warned card has no fill.
-            .contentShape(Capsule())
-            .background(Capsule().fill(Self.color(fill)))
-            .accessibilityLabel(accessibilityLabel)
-            .pointerCursor()
-    }
-
-    private static func color(_ fill: Fill) -> Color {
-        switch fill {
-        case .bone: return Theme.Notch.text
-        case .soft: return Theme.Notch.text.opacity(0.12)
-        case .none: return .clear
-        }
+        NotchButton(title, fill: Self.fill(answer, warned: warned), danger: answer == .no,
+                    accessibilityLabel: accessibilityLabel, action: action)
     }
 }

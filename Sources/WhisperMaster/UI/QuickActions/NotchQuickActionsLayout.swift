@@ -47,12 +47,13 @@ struct NotchQuickActionsLayout {
     /// of the notch rather than as a slab that happens to touch it.
     var minSideExtension: CGFloat = 64
     /// Depth of the band for a single row of content on the **Today** page: tab
-    /// bar, the column captions, one row, the "N more today" line, action row.
-    var baseThickness: CGFloat = 150
+    /// bar, the column captions, one row, the "N more today" line, action row. The action
+    /// row is a `NotchButton` (24pt), 10pt shorter than the outlined pill it replaced.
+    var baseThickness: CGFloat = 140
     /// The same for every other page, which lists rows straight under the tab bar
     /// with no caption over them. One base for both left a caption's worth of dead
     /// black under every connector tab.
-    var uncaptionedBaseThickness: CGFloat = 124
+    var uncaptionedBaseThickness: CGFloat = 114
     /// What each additional row adds. Measured against the **timeline** row, which
     /// is a single line with a 20pt checkbox in it — shorter than the two-line
     /// reminder row this replaced, which is why the base came down with it.

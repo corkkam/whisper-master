@@ -34,15 +34,55 @@ import SwiftUI
 /// is the record dot, where the breath means "you are live". A pulsing notch would
 /// spend that meaning twice. State changes crossfade on the house curve; that is
 /// the only motion.
+/// **Two looks, one constant.** `Style.haze` is what ships: the 300pt trailing bloom and the
+/// bottom-lip wash. `Style.hairline` is the quieter look the 2026-12-04 notch round asked
+/// for: a 1pt line on the lip that fades over 120pt, and a bloom under the orb of 0.12 or
+/// less. It stays off until a screenshot on a real bezel shows it reads as light and not as
+/// a smudge or a stroke (`shipped`). Both are built and tested, so the switch is one line.
 struct NotchGlow: View {
+    enum Style: Equatable {
+        case haze
+        case hairline
+    }
+
+    /// The look the band ships with. **`.haze`** until the real-bezel screenshots of
+    /// `.hairline` are judged. The caretaker changes this one line, with the verdict in the
+    /// session record.
+    static let shipped: Style = .haze
+
     /// What the band is doing. `.idle` renders nothing at all.
     let activity: NotchActivity
+    /// Which look to draw. Tests and renders force one; the band uses `shipped`.
+    var style: Style = NotchGlow.shipped
 
     /// How far in from the trailing edge the bloom reaches. Stops well short of
     /// the words.
     static let bloomWidth: CGFloat = 300
     /// Height of the wash rising off the bottom lip.
     private static let edgeHeight: CGFloat = 22
+
+    /// `.hairline`: thickness of the lip line.
+    static let hairlineHeight: CGFloat = 1
+    /// `.hairline`: how far the line takes to fade to nothing, in from the light's side.
+    static let hairlineFade: CGFloat = 120
+    /// `.hairline`: the line is a thin edge, so it needs more alpha than a bloom to read.
+    /// Capped so a 1pt stroke never reads as a border (`UI/CLAUDE.md`).
+    static let hairlineBoost = 2.0
+    static let hairlineCap = 0.5
+    /// `.hairline`: the bloom under the orb never goes above this, and reaches `bloomSize`.
+    static let bloomCap = 0.12
+    static let bloomSize: CGFloat = 120
+
+    /// Peak alpha of the lip line for a state's strength.
+    static func hairlinePeak(strength: Double) -> Double { min(hairlineCap, strength * hairlineBoost) }
+    /// Peak alpha of the small bloom for a state's strength.
+    static func bloomPeak(strength: Double) -> Double { min(bloomCap, strength) }
+
+    /// Whether any light is drawn. Reduce Transparency removes all of it, for both looks, and
+    /// so does a state with no hue or no strength (`.idle`, the Ready notice).
+    static func lights(_ activity: NotchActivity, reduceTransparency: Bool) -> Bool {
+        !reduceTransparency && activity.accent != nil && activity.glowStrength > 0
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Reduce Transparency means "no decorative translucency" — this whole view is
@@ -56,9 +96,15 @@ struct NotchGlow: View {
 
     var body: some View {
         ZStack {
-            if let tint, strength > 0, !reduceTransparency {
-                bloom(tint)
-                bottomLip(tint)
+            if let tint, Self.lights(activity, reduceTransparency: reduceTransparency) {
+                switch style {
+                case .haze:
+                    bloom(tint)
+                    bottomLip(tint)
+                case .hairline:
+                    orbBloom(tint)
+                    lipHairline(tint)
+                }
             }
         }
         .allowsHitTesting(false)
@@ -92,6 +138,42 @@ struct NotchGlow: View {
         // anchored at an edge, half of the ellipse is off-surface anyway.
         .frame(width: isCentred ? Self.bloomWidth * 1.6 : Self.bloomWidth)
         .frame(maxWidth: .infinity, alignment: isCentred ? .center : .trailing)
+    }
+
+    /// `.hairline`: a small bloom behind the orb, no wider than `bloomSize`. The last stop
+    /// is clear exactly at the frame edge, as in `bloom`.
+    private func orbBloom(_ tint: Color) -> some View {
+        let peak = Self.bloomPeak(strength: strength)
+        return EllipticalGradient(
+            stops: [
+                .init(color: tint.opacity(peak), location: 0),
+                .init(color: tint.opacity(peak * 0.34), location: 0.4),
+                .init(color: .clear, location: 1),
+            ],
+            center: anchor,
+            startRadiusFraction: 0,
+            endRadiusFraction: 1
+        )
+        .frame(width: Self.bloomSize * (isCentred ? 2 : 1))
+        .frame(maxWidth: .infinity, alignment: isCentred ? .center : .trailing)
+    }
+
+    /// `.hairline`: a `hairlineHeight` line on the bottom lip, brightest on the light's
+    /// side and gone after `hairlineFade`. A centred source fades both ways.
+    private func lipHairline(_ tint: Color) -> some View {
+        let peak = Self.hairlinePeak(strength: strength)
+        return LinearGradient(
+            stops: isCentred
+                ? [.init(color: .clear, location: 0),
+                   .init(color: tint.opacity(peak), location: 0.5),
+                   .init(color: .clear, location: 1)]
+                : [.init(color: .clear, location: 0),
+                   .init(color: tint.opacity(peak), location: 1)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        .frame(width: Self.hairlineFade * (isCentred ? 2 : 1), height: Self.hairlineHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isCentred ? .bottom : .bottomTrailing)
     }
 
     /// A shallow wash along the bottom lip, so the light looks like it is inside

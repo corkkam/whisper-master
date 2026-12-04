@@ -309,8 +309,9 @@ private struct NotchQuickActionsTabBar: View {
     }
 }
 
-/// One tab: a label, an optional glyph and count, and an ember rule under it when
-/// selected. Hand-tuned rather than the button ladder — a tab is not a button with
+/// One tab: a label, an optional glyph and count, and a bone rule under it when
+/// selected. The count is an amber outline number, never a fill: ember means a live capture
+/// and nothing else on the bezel. Hand-tuned rather than the button ladder — a tab is not a button with
 /// chrome, and an outlined pill per tab read as a row of actions.
 private struct NotchTabButton: View {
     let title: String
@@ -336,10 +337,10 @@ private struct NotchTabButton: View {
                     Text(badge > 9 ? "9+" : "\(badge)")
                         .font(Typography.sans(10, .bold))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.Ember.on)
+                        .foregroundStyle(Theme.Notch.warning)
                         .padding(.horizontal, 5)
                         .frame(minWidth: 16, minHeight: 16)
-                        .background(Capsule().fill(Theme.Notch.accent))
+                        .overlay(Capsule().strokeBorder(Theme.Notch.warning, lineWidth: 1))
                 }
             }
             .foregroundStyle(isSelected ? Theme.Notch.text : Theme.Notch.textSecondary)
@@ -347,7 +348,7 @@ private struct NotchTabButton: View {
             .padding(.vertical, 6)
             .overlay(alignment: .bottom) {
                 if isSelected {
-                    Rectangle().fill(Theme.Notch.accent).frame(height: 2)
+                    Rectangle().fill(Theme.Notch.text).frame(height: 2)
                 }
             }
             .contentShape(Rectangle())
@@ -648,25 +649,15 @@ private struct NoteQuickRow: View {
     }
 }
 
-/// The band's action rung: a compact labelled pill on the ink surface. Outlined
-/// rather than filled — three equal-weight ways out of the panel, none of them the
-/// one true action, so none of them gets the ember pill.
+/// The panel's action rung: a `NotchButton` on the soft fill. Three equal-weight ways out
+/// of the panel, none of them the one true action, so none of them gets the bone fill.
 private struct QuickActionButton: View {
     let title: String
     let icon: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(Typography.sans(12, .semibold))
-            }
-        }
-        .outlinedButton()
-        .accessibilityLabel(title)
+        NotchButton(title, symbol: icon, action: action)
     }
 }
 
@@ -746,14 +737,8 @@ private struct NotchShedAgentRow: View {
                 .lineLimit(1)
             Spacer(minLength: Theme.Space.sm)
             if session.state == .running {
-                Button(action: onStop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.Notch.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .accessibilityLabel("Stop \(session.displayName)")
+                NotchButton(symbol: "stop.fill", label: "Stop \(session.displayName)",
+                            fill: .soft, action: onStop)
             }
             QuickActionButton(title: "Open", icon: "arrow.up.forward", action: onOpen)
         }

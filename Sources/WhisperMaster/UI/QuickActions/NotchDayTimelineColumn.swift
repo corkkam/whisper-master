@@ -132,7 +132,7 @@ struct NotchDayTimelineRow: View {
             Button(action: onToggle) {
                 Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isChecked ? Theme.Notch.success : Theme.Notch.accent)
+                    .foregroundStyle(isChecked ? Theme.Notch.success : ringTint)
             }
             .iconButton(size: 20, tooltip: isChecked ? "Mark not done" : "Mark done")
             .accessibilityLabel(
@@ -143,6 +143,12 @@ struct NotchDayTimelineRow: View {
                 .frame(width: 6, height: 6)
                 .frame(width: 20)
         }
+    }
+
+    /// The reminder's ring: amber once overdue and not ticked, otherwise a quiet grey.
+    /// Never ember: ember means a live capture.
+    private var ringTint: Color {
+        row.at <= now ? Theme.Notch.warning : Theme.Notch.textSecondary
     }
 
     private var eventTint: Color {

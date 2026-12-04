@@ -70,7 +70,7 @@ struct NotchDraftBanner: View {
                         .font(Typography.notchTitle)
                         .foregroundStyle(Theme.Notch.text)
                     Text(subtitle)
-                        .font(Typography.notchCaption)
+                        .font(Typography.notchSubline)
                         .foregroundStyle(draft.copyOnlyReason == nil
                                          ? Theme.Notch.textSecondary : Theme.Notch.warning)
                 }
@@ -83,24 +83,17 @@ struct NotchDraftBanner: View {
 
             Spacer(minLength: Theme.Space.sm)
 
-            HStack(spacing: 6) {
+            HStack(spacing: NotchButton.spacing) {
                 if draft.copyOnlyReason == nil {
-                    button(draft.actionTitle, filled: true) { onAction(.apply) }
+                    NotchButton(draft.actionTitle, fill: .bone) { onAction(.apply) }
                 }
-                button(copied ? "Copied" : "Copy", filled: draft.copyOnlyReason != nil) {
+                NotchButton(copied ? "Copied" : "Copy",
+                            fill: draft.copyOnlyReason != nil ? .bone : .soft) {
                     onAction(.copy)
                     copied = true
                 }
                 .disabled(copied)
-                Button { onAction(.dismiss) } label: {
-                    Image(systemName: "xmark")
-                        .font(Typography.notchCaption)
-                        .foregroundStyle(Theme.Notch.textSecondary)
-                        .padding(6)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss the draft")
-                .pointerCursor()
+                NotchButton(symbol: "xmark", label: "Dismiss the draft") { onAction(.dismiss) }
             }
         }
     }
@@ -134,17 +127,6 @@ struct NotchDraftBanner: View {
 
     var accessibilityText: String {
         "\(title). \(subtitle)"
-    }
-
-    private func button(_ title: String, filled: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(filled ? Theme.Notch.surface : Theme.Notch.text)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(filled ? Theme.Notch.text : Theme.Notch.text.opacity(0.12)))
-            .pointerCursor()
     }
 
     // MARK: - Height

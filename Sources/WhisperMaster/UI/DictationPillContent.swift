@@ -416,7 +416,14 @@ struct DictationPillContent: View {
         if showAgentReply, state.agents.replyExpanded { return expandedReplyWidth }
         if answerDocument != nil { return expandedAnswerWidth }
         return layout.surfaceWidth(
-            for: geometry, surfaceKind, stateLabel: stateLabel, extraWing: extraWing)
+            for: geometry, surfaceKind, stateLabel: stateLabel, extraWing: extraWing,
+            minimumWing: state.notchWingHold.mark)
+    }
+
+    /// The wing this frame needs, for `NotchWingHold`. Only the bar has a wing that
+    /// follows its words, so every other surface asks for none.
+    private var neededWing: CGFloat {
+        surfaceKind == .wide ? layout.wideWing(forStateLabel: stateLabel, extra: extraWing) : 0
     }
 
     /// The trailing cluster's allowance. Charged only when the state word is
@@ -488,7 +495,8 @@ struct DictationPillContent: View {
     private var rowLabelMaxWidth: CGFloat {
         let ceiling = layout.rowLabelMaxWidth(
             for: geometry,
-            wing: layout.wideWing(forStateLabel: stateLabel, extra: extraWing))
+            wing: layout.wideWing(
+                forStateLabel: stateLabel, extra: extraWing, atLeast: state.notchWingHold.mark))
         // The day on its own is cut at the base wing, with no measured slack in it (see
         // `ambientLabel`), so it keeps a gutter of air off the housing.
         return showAmbientOnly ? ceiling - NotchTranscriptRow.gutter : ceiling
@@ -599,6 +607,12 @@ struct DictationPillContent: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: state.shouldShowDeliveredBeat)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: state.shouldShowPolishedBeat)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showsReadyNotice)
+        // One run, one width: the wing only grows while the bar is open, and starts over
+        // when it closes or comes to rest. The day row stays open after a run, so a close alone
+        // would hand it the run's widest wing.
+        .onChange(of: notchBand.isAtRest, initial: true) { _, rest in if rest { state.releaseNotchWing() } }
+        .onChange(of: neededWing, initial: true) { _, wing in state.raiseNotchWing(to: wing) }
+        .onChange(of: isExpanded) { _, open in if !open { state.releaseNotchWing() } }
     }
 
     @ViewBuilder

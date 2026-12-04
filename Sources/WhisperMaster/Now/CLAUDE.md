@@ -78,7 +78,8 @@ nobody converts "in 118m". This is the band's no-pulse rule reached by another
 route: a countdown redrawing every second is perpetual motion on the bezel, and the
 record dot's breathe is the system's only one. `NowStore`'s tick is aligned to the
 **minute boundary** rather than to launch, so the row turns over when the menu-bar
-clock does.
+clock does. The agent rows follow the same rule: a running turn reads "Working", then
+"Working 1m" (`AgentSession.statusLabel`), and never a count of seconds.
 
 ### `NowStore` has two cadences and starts dormant
 
