@@ -37,6 +37,9 @@ struct NotchTranscriptRow: View {
     /// Inset above and below the content. `NotchSurfaceLayout` sizes the band
     /// around this, so the two can't drift apart.
     static let verticalPadding: CGFloat = Theme.Space.md
+    /// Size of the delivered check in the orb's slot. Bigger than the polished beat's
+    /// 15pt sparkle: the check is the whole of the beat, and it has no word beside it.
+    static let checkSize: CGFloat = 18
 
     /// The words and their line breaks, already resolved for the current width.
     var model: NotchTranscriptModel = NotchTranscriptModel()
@@ -45,8 +48,11 @@ struct NotchTranscriptRow: View {
     /// Which orb figure to show. Ignored when `icon` is set.
     var mode: OrbView.Mode = .working
     /// An SF Symbol shown instead of the orb — used for the finished "polished"
-    /// beat, where there is nothing left to animate.
+    /// beat and the delivered check, where there is nothing left to animate. A change
+    /// of `icon` cross-fades with the orb in the same slot (`Theme.Motion.fade`).
     var icon: String?
+    /// Point size of `icon`.
+    var iconSize: CGFloat = 15
     /// Hue for `icon`. Comes from the band's `NotchActivity` so the glyph and the
     /// light in the surface can't say different things — a signal-lit machine state
     /// with an ember glyph claims the rewrite was you.
@@ -143,16 +149,23 @@ struct NotchTranscriptRow: View {
         }
     }
 
-    @ViewBuilder
+    /// The orb, or the symbol in its place. Both sit in one orb-sized slot, so the
+    /// orb fading out and the check fading in cross in the same spot, and Reduce
+    /// Motion makes the swap instant (no bounce, no scale).
     private var glyph: some View {
-        if let icon {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: resolvedOrbSize, height: resolvedOrbSize)
-        } else {
-            OrbView(level: level, mode: mode, diameter: resolvedOrbSize)
+        ZStack {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .transition(.opacity)
+            } else {
+                OrbView(level: level, mode: mode, diameter: resolvedOrbSize)
+                    .transition(.opacity)
+            }
         }
+        .frame(width: resolvedOrbSize, height: resolvedOrbSize)
+        .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.fade), value: icon)
     }
 
     /// The three-line window. Every line is laid out, then the stack is shifted

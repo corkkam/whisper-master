@@ -673,6 +673,13 @@ enum SnapshotMode {
             s.audioLevel = 0.4
             s.now.seed(events: mockDay())
         }
+        // The delivered beat with a meeting three minutes out: the day keeps the leading
+        // wing, and the check takes the orb's slot with no word beside it.
+        renderPill(dir, name: "pill-11e-now-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            s.now.seed(events: mockDay())
+        }
         // A coding agent mid-turn with a reminder overdue. Same swap, and the proof
         // that a running agent no longer pushes the day off the bezel.
         renderPill(dir, name: "pill-11d-now-while-agent-works") { s in
@@ -1002,6 +1009,12 @@ enum SnapshotMode {
             seedCapture(s, minutes: 12)
             s.undeliveredText = "Ship the notch transcript today and see how it reads."
             s.undeliveredTranscriptAt = snapshotNow
+        }
+        // The delivered beat during a capture: the dot and its minutes lead, the check trails.
+        renderPill(dir, name: "pill-16j-capture-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            seedCapture(s, minutes: 12)
         }
         // The same meeting on the hover panel: the first line of the Today column.
         AppClock.pinned = snapshotNow

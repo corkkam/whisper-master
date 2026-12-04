@@ -7,7 +7,8 @@ import SwiftUI
 /// shows the rewritten transcript for a beat; any **working** state shows the
 /// dictation line (the state in words plus the orb — listening while recording,
 /// thinking while the on-device polish runs, and *never* the transcript as it
-/// streams); a just-landed transcript shows the **delivered** checkmark; the
+/// streams); a just-landed transcript turns the orb into the **delivered** check, in the
+/// orb's own slot and with no word; the
 /// **Ready notice** after setup says the speech files are ready; otherwise nothing.
 struct DictationStatusView: View {
     let state: AppState
@@ -29,8 +30,6 @@ struct DictationStatusView: View {
     /// something is actually inside its horizon — see `NotchNowRow`.
     var ambient: NotchAmbientSlot?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         Group {
             switch activity {
@@ -40,10 +39,10 @@ struct DictationStatusView: View {
                 failure
             case .polished:
                 polishedBeat(state.polishedText ?? "")
-            case .listening, .transcribing, .polishing, .preparing:
+            // The delivered beat is the same row: the orb cross-fades to a check in its
+            // own slot, so the row must keep its identity from the live states into it.
+            case .listening, .transcribing, .polishing, .preparing, .delivered:
                 liveTranscript
-            case .delivered:
-                delivered
             case .readyNotice:
                 // The same one non-interactive line as a gentle reminder.
                 NotchReminderBanner(text: readyNoticeText)
@@ -102,11 +101,16 @@ struct DictationStatusView: View {
     /// is doing, and the words themselves land in the target app rather than being
     /// read back off the bezel (see `DictationPillContent.transcriptModel`).
     private var liveTranscript: some View {
-        NotchTranscriptRow(
+        // Delivered: a check in the orb's slot and no word. The word would only repeat it.
+        let delivered = activity == .delivered
+        return NotchTranscriptRow(
             model: transcript,
             level: state.audioLevel,
             mode: orbMode,
-            label: liveStateWord,
+            icon: delivered ? "checkmark.circle.fill" : nil,
+            iconSize: NotchTranscriptRow.checkSize,
+            tint: Theme.Notch.success,
+            label: delivered ? "" : liveStateWord,
             accessibilityLabel: liveStateWord,
             orbSize: rowOrbSize,
             verticalInset: rowVerticalInset,
@@ -143,29 +147,6 @@ struct DictationStatusView: View {
         .padding(.horizontal, Theme.Space.md)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(failureReason)
-    }
-
-    /// The success beat: a checkmark that bounces in (unless Reduce Motion is on)
-    /// and scales/fades with the surface.
-    @ViewBuilder
-    private var delivered: some View {
-        Group {
-            if reduceMotion {
-                deliveredGlyph
-            } else {
-                deliveredGlyph
-                    .symbolEffect(.bounce, value: state.shouldShowDeliveredBeat)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Delivered")
-    }
-
-    private var deliveredGlyph: some View {
-        Image(systemName: "checkmark.circle.fill")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(Theme.Notch.success)
-            .transition(.scale.combined(with: .opacity))
     }
 
     private func downloadProgress(_ fraction: Double) -> some View {
