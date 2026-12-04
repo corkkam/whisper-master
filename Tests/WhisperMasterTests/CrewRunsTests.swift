@@ -778,6 +778,20 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(runs.lastResult, "Done.")
     }
 
+    /// The plan that this app holds and its card would be dropped by an approval of another plan.
+    func testApproveExistingRefusesAnotherPlanWhileThisAppHoldsOne() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-1\"}"], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.taskID, "t-1")
+        XCTAssertEqual(runs.approveExisting(taskID: "t-2", project: project.path, goal: "Other"), CrewRuns.planWaits)
+        XCTAssertEqual(runs.pending?.taskID, "t-1", "the held plan stays")
+        XCTAssertNotNil(runs.ask, "and so does its card")
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "nothing started")
+    }
+
     func testApproveExistingNeedsTheKit() {
         let runs = CrewRuns(crewHome: crewHome.appendingPathComponent("missing"), home: crewHome) { _, _, _ in
             XCTFail("must not launch")

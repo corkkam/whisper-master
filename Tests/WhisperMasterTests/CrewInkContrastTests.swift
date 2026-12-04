@@ -90,7 +90,8 @@ final class CrewInkContrastTests: XCTestCase {
 
     private let inkViews = [
         "UI/Crew/CrewStageView.swift", "UI/Crew/CrewConstellation.swift",
-        "UI/Crew/CrewPlanSummary.swift", "UI/Crew/CrewInk.swift", "UI/Crew/CrewTraceStrip.swift",
+        "UI/Crew/CrewPlanSummary.swift", "UI/Crew/CrewPlanDetails.swift", "UI/Crew/CrewInk.swift",
+        "UI/Crew/CrewTraceStrip.swift",
     ]
 
     func testInkViewsUseNoPaperComponentAndNoPaperToken() throws {
@@ -122,8 +123,9 @@ final class CrewInkContrastTests: XCTestCase {
     func testNoLoopingAnimationInTheConsoleViews() throws {
         for path in ["UI/Crew/CrewConsoleView.swift", "UI/Crew/CrewHeaderStrip.swift", "UI/Crew/CrewComposer.swift",
                      "UI/Crew/CrewStageView.swift", "UI/Crew/CrewSetupStage.swift", "UI/Crew/CrewConstellation.swift",
-                     "UI/Crew/CrewPlanSummary.swift", "UI/Crew/CrewTaskList.swift", "UI/Crew/CrewLimitsCard.swift",
-                     "UI/Crew/CrewInk.swift", "UI/Crew/CrewTraceStrip.swift", "UI/Components/ArcGauge.swift"] {
+                     "UI/Crew/CrewPlanSummary.swift", "UI/Crew/CrewPlanDetails.swift", "UI/Crew/CrewTaskList.swift",
+                     "UI/Crew/CrewLimitsCard.swift", "UI/Crew/CrewInk.swift", "UI/Crew/CrewTraceStrip.swift",
+                     "UI/Components/ArcGauge.swift"] {
             let text = try code(path)
             for pattern in ["repeatForever", "TimelineView", "scaleEffect", "Timer.publish"] {
                 XCTAssertFalse(text.contains(pattern), "\(path) uses \(pattern)")

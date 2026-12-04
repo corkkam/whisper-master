@@ -471,7 +471,8 @@ time `RelativeTimeParser` or the hour-out default resolved (never the model's ph
 `ApprovalCopy.maxVisibleScrollLines` (4) lines, and the card never cuts what it
 approves (owner decision, 2026-11-20; a 150-character cap was rejected because
 "summarise my mail into a note" runs past it). The line estimate sets only the height
-of the area, and a wide character (CJK, an emoji) counts as two. The foot fade is
+of the area, and a wide character (CJK, an emoji) counts as two (every write scrolls now,
+not only a note: see "The consent card's payload"). The foot fade is
 measured, so it shows while text is below and goes away at the end: a wrong estimate
 scrolls rather than clips. A one-line payload that fits shows as plain text.
 `NotchApprovalBanner.maxThickness` sizes the panel for the tallest card. No, a timeout, a cancel or no card to raise (`requestApproval` nil) saves
@@ -691,6 +692,31 @@ session, and it never ships, starts or supervises kunai or Shed.
   tool with no card. The consent sheet says so.
 - **Not built:** the warm start (4c), a reply-to-task tool, workflows, Codex, the Desk's
   own `CLAUDE.md` brief, and the 12 hand-off cases for the tool bench.
+
+## The consent card's payload (`Consent/ApprovalCopy.swift`)
+
+This section changes what the card draws. It changes no consent logic and no outcome: the
+taint rule, the grants, the timeouts and every answer are as before.
+
+- **Every write scrolls, except a short closed list.** `ApprovalCopy.scrollsDetail` is false
+  only for `open_app`, `open_url` and the calendar edits (`update_calendar_event`,
+  `delete_calendar_event`). Their detail wraps in full through `detailLines` (a link takes
+  at most three lines). Every other write shows its whole payload in `NotchPayloadText`: up
+  to `ApprovalCopy.maxVisibleScrollLines` (4) lines, then it scrolls. The rule used to be a
+  list of the tools that scroll, and it missed `send_message` and a new calendar event's
+  title: the card cut both at the tail, and a card that cuts its payload is not consent to
+  it. A new tool now scrolls with no edit here. To make one wrap, add it to the closed list
+  and bound its payload, as `maxURLLength` bounds a link.
+- **The payload is drawn in `Theme.Notch.text`**, not the dim caption colour. It keeps the
+  caption font, because `ApprovalCopy.estimatedLines` was measured on that font.
+- **The coding agent's ask follows the same rule** for the two tools whose payload is long
+  and model-composed. `AgentAsk.make` sets `AgentApproval.cardTitle` ("Run a shell command",
+  "Fetch a web page") and `payload` (the command or the link) for Bash and WebFetch, and the
+  card draws the payload in the same view. `headline` is unchanged: the turn log, VoiceOver
+  and the Always label read it. A tool with no payload (an edit, a read) keeps its headline.
+- **Once is the strongest button; Always is not** (`NotchConsentChoice`). A card with a read
+  warning fills none of its buttons. `swift test --filter "ApprovalCopyTests|AgentAskTests|NotchAgentPanelTests"`
+  is the lock.
 
 ## Verifying
 

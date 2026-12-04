@@ -268,6 +268,43 @@ enum SnapshotMode {
             s.commandConfirmationIcon = "mic.slash"
             s.commandConfirmationAt = snapshotNow
         }
+        // The microphone is off for this app: the band names the cause and a tap opens
+        // the Privacy pane. Not the red failure line. No chime.
+        renderPill(dir, name: "pill-17-mic-access-off") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Microphone access is off"
+            s.commandConfirmationDetail = "Tap to open Settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .microphoneSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // The microphone has sent only silence for two seconds: the state word names the
+        // device (cut to 18 characters) in place of "Dictating".
+        renderPill(dir, name: "pill-17b-no-sound-row") { s in
+            s.phase = .recording
+            s.audioLevel = 0
+            s.silentInputName = "MacBook Pro Microphone"
+        }
+        // …and the band after a hold that ended with no words, on a microphone that
+        // never sent sound: it opens the Sound pane.
+        renderPill(dir, name: "pill-17c-no-sound-end") { s in
+            s.phase = .idle
+            s.commandConfirmation = SilenceWatch.headline(forInputNamed: "MacBook Pro Microphone")
+            s.commandConfirmationDetail = "Tap to open Sound settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .soundSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // Sound reached the microphone but no words came out of it: one line, news only,
+        // so it takes no tap.
+        renderPill(dir, name: "pill-17d-heard-nothing") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Heard nothing"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "waveform"
+            s.commandConfirmationTarget = .none
+            s.commandConfirmationAt = snapshotNow
+        }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
             s.failedAt = snapshotNow
@@ -276,6 +313,13 @@ enum SnapshotMode {
         renderPill(dir, name: "pill-5-undelivered") { s in
             s.phase = .idle
             s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredTranscriptAt = snapshotNow
+        }
+        // Accessibility is off, so nothing was typed: Copy, and a way to the pane.
+        renderPill(dir, name: "pill-5b-undelivered-no-accessibility") { s in
+            s.phase = .idle
+            s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredNeedsAccessibility = true
             s.undeliveredTranscriptAt = snapshotNow
         }
         // A call app took the mic: the one-time offer to take notes.
@@ -435,6 +479,26 @@ enum SnapshotMode {
                     ToolDescriptor.instanceArgument: "Work",
                 ]))
         }
+        // A message past four lines: the whole text is in the scroll area, so it is
+        // never cut at the tail, and the foot fades while more is below. Once carries
+        // the one filled capsule and Always the quiet one.
+        renderPill(dir, name: "pill-9k-approval-message-scrolls") { s in
+            s.phase = .idle
+            s.approvals.seedPendingForSnapshot(PendingApproval(
+                tool: "send_message",
+                instanceID: UUID(),
+                instanceLabel: "Work",
+                target: "#eng-standup",
+                arguments: [
+                    "channel": "#eng-standup",
+                    "text": "Running about ten minutes late this morning, please start without me "
+                        + "and I'll catch up on the thread afterwards. The release notes are in "
+                        + "the doc, the rollout plan is unchanged, and Priya owns the support "
+                        + "rota until I am back. If the build goes red before eleven, page me "
+                        + "and do not wait for the standup to finish.",
+                    ToolDescriptor.instanceArgument: "Work",
+                ]))
+        }
         // The same card after the run read connector text: Once and No only, because
         // the target may come from text other people wrote, and the warning line
         // under the headline.
@@ -589,7 +653,9 @@ enum SnapshotMode {
                     AgentApproval(
                         requestID: "r1", tool: "Bash",
                         headline: "Run  rm -rf build/ && swift build -c release",
-                        detail: "whisper-master")),
+                        detail: "whisper-master",
+                        payload: "rm -rf build/ && swift build -c release",
+                        cardTitle: "Run a shell command")),
                 sessions: [
                     AgentSession(
                         id: "s1", repo: "whisper-master", state: .awaitingPermission),
@@ -598,6 +664,26 @@ enum SnapshotMode {
                         activity: "Editing loop.go",
                         turnStartedAt: Int64(AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
                     AgentSession(id: "s3", repo: "landing-page", state: .idle),
+                ])
+        }
+        // The same card for a command too long for three lines: four lines show, the
+        // rest scrolls under the fade, and the command is whole in the scroll area,
+        // never cut at the tail of a headline.
+        renderPill(dir, name: "pill-10n-agent-run-long-command") { s in
+            s.phase = .idle
+            let command = "swift build --disable-keychain 2>&1 | tail -40 && swift test --disable-keychain "
+                + "--filter \"ApprovalCopyTests|NotchAgentPanelTests|AgentAskTests\" 2>&1 | tail -60 "
+                + "&& bash eval/text-cleanup/run-eval.sh --suite polish --model Qwen3-4B-Instruct-2507-4bit "
+                + "&& git -C ../typing-sucks status --short && echo finished"
+            s.agents.seedForSnapshot(
+                ask: .approval(
+                    AgentApproval(
+                        requestID: "r1", tool: "Bash", headline: "Run  \(command)",
+                        detail: "whisper-master", payload: command,
+                        cardTitle: "Run a shell command")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .running),
                 ])
         }
         // The choice card: options are model-authored sentences, so they stack and
@@ -1575,20 +1661,24 @@ enum SnapshotMode {
             ("idle", .idle, 1100, false, draft),
             ("idle-no-reading", .idleNoReading, 1100, false, draft),
             ("idle-old-kit", .idleOldKit, 1100, false, draft),
-            ("running", .running, 1100, false, "Fix the chord latency on cold start"),
-            ("running-full", .runningFull, 1100, false, "Fix the chord latency on cold start"),
-            ("running-narrow", .runningFull, 700, false, "Fix the chord latency on cold start"),
+            ("running", .running, 1100, false, "Then add a test for the warm start"),
+            ("running-full", .runningFull, 1100, false, "Then add a test for the warm start"),
+            ("running-narrow", .runningFull, 700, false, "Then add a test for the warm start"),
             ("external", .external, 1100, false, ""),
             ("deciding", .deciding, 1100, false, ""),
             ("deciding-open", .deciding, 1100, true, ""),
+            ("deciding-multi", .decidingMulti, 1100, false, ""),
+            ("deciding-held", .decidingHeld, 1100, false, ""),
             ("finished-changed", .finishedChanged, 1100, false, ""),
             ("finished-failed", .finishedFailed, 1100, false, ""),
             ("stopped", .stopped, 1100, false, draft),
             ("narrow", .idle, 700, false, draft),
+            ("tasks-long", .tasksLong, 1100, false, draft),
         ]
         for (name, shot, width, open, text) in shots {
             let state = AppState()
             seedCrewConsole(state, shot)
+            state.agents.crewConsole.drafts.draft = text
             render(
                 VStack(alignment: .leading, spacing: 26) {
                     VStack(alignment: .leading, spacing: 7) {
@@ -1597,8 +1687,7 @@ enum SnapshotMode {
                             .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
                         Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
                     }
-                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open,
-                                    initialDraft: text)
+                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open)
                 }
                 .frame(width: width, alignment: .leading)
                 .padding(.horizontal, 44)
@@ -1627,7 +1716,7 @@ enum SnapshotMode {
 
     private enum CrewShot {
         case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, runningFull, external, deciding
-        case finishedChanged, finishedFailed, stopped
+        case decidingMulti, decidingHeld, finishedChanged, finishedFailed, stopped, tasksLong
     }
 
     /// One state of the console: the team, the run, the history and the limits it would read.
@@ -1691,15 +1780,38 @@ enum SnapshotMode {
             model: "opus", effort: "high",
             record: record(["task": "Rename the settings tab",
                             "result": "The run ended with an error before it wrote a plan."]))
-        let tasks = [
-            changed,
-            CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
-                     at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan),
-            CrewTask(id: "t-20261127-2117-0226", project: project, title: "Fix appcast text", state: .waiting,
-                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true),
-            CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
-                     at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1),
-        ]
+        // A plan that a terminal asked, so this app does not hold it: the second plan of the pager.
+        let terminalPlanID = "t-20261127-2117-0226"
+        let terminalPlan = CrewPlan(
+            title: "Fix appcast text", goal: "Correct the release note text in the appcast for 1.4.1.",
+            files: ["Resources/appcast.xml"], steps: ["Edit the text", "Run the release checks"],
+            question: "Should the note name the fix or the feature?", gates: [], advisers: ["Maya"])
+        func terminalTask(plan: CrewPlan?) -> CrewTask {
+            CrewTask(id: terminalPlanID, project: project, title: "Fix appcast text", state: .waiting,
+                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true, plan: plan)
+        }
+        let waiting = CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
+                               at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan)
+        let explained = CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
+                                 at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1)
+        var tasks = [changed, waiting, terminalTask(plan: shot == .decidingHeld ? terminalPlan : nil), explained]
+        // One plan waits: no pager.
+        if shot == .deciding { tasks.removeAll { $0.id == terminalPlanID } }
+        if shot == .tasksLong {
+            // A month of work: the list scrolls past 420 pt, and the 40 rows of `CrewHistory.rowLimit` stay inside the card.
+            let titles = ["Fix chord latency", "Rename the settings tab", "Explain the rail", "Add retry to sync",
+                          "Cut the model load time", "Write the sync tests", "Fix appcast text", "Tidy the meeting list"]
+            var older: [CrewTask] = []
+            for index in 0..<26 {
+                let age: TimeInterval = Double(index + 1) * 0.9 * day
+                let cost: Double = 0.4 + Double(index % 7) * 0.31
+                let state: CrewTask.State = index % 5 == 3 ? .noChange : .changed
+                older.append(CrewTask(
+                    id: "t-202611-\(index)", project: project, title: titles[index % titles.count], state: state,
+                    at: now.addingTimeInterval(-age), costUSD: cost, runCount: 1))
+            }
+            tasks = [changed, waiting, terminalTask(plan: nil)] + older
+        }
         func budget(known: Bool) -> CrewBudget? {
             let reading = known
                 ? "\"unknown\":false,\"age_s\":7200"
@@ -1723,7 +1835,7 @@ enum SnapshotMode {
         let task = "Fix the chord latency on cold start"
         switch shot {
         case .setup, .setupOldKit: break
-        case .idle, .idleNoReading, .idleOldKit: members = team(lead: .idle)
+        case .idle, .idleNoReading, .idleOldKit, .tasksLong: members = team(lead: .idle)
         case .running:
             members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
             members[0].detail = "editing"
@@ -1769,11 +1881,13 @@ enum SnapshotMode {
                 ("atlas", .read, 0, 14), ("atlas", .edit, 36, nil), ("quinn", .test, 74, nil),
                 ("atlas", .edit, 90, nil), ("quinn", .test, 128, nil), ("atlas", .read, 150, 162),
             ])
-        case .deciding:
+        case .deciding, .decidingMulti, .decidingHeld:
             members = team(lead: .waiting)
             runs.seedForSnapshot(
                 waiting: CrewRuns.Run(task: "Add retry to sync", project: project, taskID: planID),
                 question: "Should a 429 retry, or only a 5xx?", lastResult: "Plan ready.")
+            // The held plan is the first of the pager; the other came from a terminal and is not this app's.
+            if shot == .decidingHeld { picked = terminalPlanID }
         case .finishedChanged: members = team(lead: .done); picked = changed.id
         case .finishedFailed: members = team(lead: .error); picked = failed.id
         case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
@@ -1789,7 +1903,7 @@ enum SnapshotMode {
             inFlight: shot == .external,
             budget: settingUp ? nil : budget(known: shot != .idleNoReading),
             taskCap: shot == .idleOldKit || settingUp ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
-            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} stops at $2.00",
+            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} this run stops at $2.00",
             kitOutdated: shot == .idleOldKit, selectedTaskID: picked)
     }
 

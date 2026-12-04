@@ -30,12 +30,21 @@ struct CrewRunRecord: Equatable, Sendable {
         // The kit writes the final text whole, with the `crew_result` line the lead ends on.
         result = CrewResult(output: String((object["result"] as? String ?? "").prefix(8192))).text
         truncated = object["truncated"] as? Bool ?? false
-        branch = (object["branch"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(200)) }
+        branch = (object["branch"] as? String).flatMap(Self.safeBranch)
         pr = (object["pr"] as? String).flatMap { Self.isPullRequest($0) ? $0 : nil }
         files = (object["files"] as? [[String: Any]])?.prefix(30).compactMap { file in
             (file["path"] as? String).map { File(path: $0, added: file["added"] as? Int ?? 0, removed: file["removed"] as? Int ?? 0) }
         }
         untracked = object["untracked"] as? Int
+    }
+
+    /// The branch name, or nil. The agent wrote it and a click copies it, so it must be one plain ref name: at
+    /// most 100 of letters, digits, `.`, `_`, `/` and `-`, with no leading `-` (a shell reads it as an option)
+    /// and no `..`. A name that fails is dropped, not cut: the card shows no chip and offers no Copy.
+    /// `\z`, not `$`: ICU lets `$` match before a final newline.
+    static func safeBranch(_ name: String) -> String? {
+        name.range(of: "\\A[A-Za-z0-9._/-]{1,100}\\z", options: .regularExpression) != nil
+            && !name.hasPrefix("-") && !name.contains("..") ? name : nil
     }
 
     static func isPullRequest(_ link: String) -> Bool {
@@ -98,7 +107,9 @@ actor CrewHistory {
     static let inFlightWindow: TimeInterval = 30 * 60
     static let runLimit: TimeInterval = 24 * 3600
     static let needsYouWindow: TimeInterval = 14 * 24 * 3600
-    static let rowLimit = 12
+    /// The tasks a read returns. Each shown task costs up to 3 file reads, so 40 rows need the fill carried across
+    /// reads (`Cached.carryFilled`): without it each change of the ledger would read about 120 files.
+    static let rowLimit = 40
     private static let fileLimit = 128 * 1024
 
     private struct FileStamp: Equatable {
@@ -115,11 +126,29 @@ actor CrewHistory {
         var stamp: Stamp
         /// Newest first. `plan`, `record` and `title` are filled when a task is shown.
         var tasks: [CrewTask] = []
+        /// The ids of the tasks that are filled.
         var detailed: Set<String> = []
         /// A `reserve` row came after the task's last `run` row.
         var resumed: Set<String> = []
         /// `reserve` rows that no `run` row closed, with the pid of the `crew run` that wrote each.
         var openReserves: [(at: Date, pid: Int32?)] = []
+
+        /// Take the fill of the tasks that the last parse had already filled, so a change of the ledger reads the
+        /// files of the new tasks only. A fill is carried only when it found the run's record (the kit writes a
+        /// record once, after its ledger row, and a task that has a record is done) and the last run is the same:
+        /// a task with no record may get one, and a new run gives the task a new record and a new plan.
+        mutating func carryFilled(from old: Cached) {
+            let filled = Dictionary(
+                old.tasks.filter { old.detailed.contains($0.id) && $0.record != nil }.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first })
+            for index in tasks.indices {
+                guard let before = filled[tasks[index].id], before.runID == tasks[index].runID else { continue }
+                tasks[index].record = before.record
+                tasks[index].plan = before.plan
+                tasks[index].title = before.title
+                detailed.insert(tasks[index].id)
+            }
+        }
     }
 
     private let tailBytes: Int
@@ -127,6 +156,9 @@ actor CrewHistory {
     /// How many times a ledger was parsed. A test reads it to see that a call with nothing
     /// new does no file read of the ledger.
     private(set) var parseCount = 0
+    /// How many tasks were filled (their record, plan and route read). A test reads it to see that a new parse
+    /// of a ledger reads the files of the new tasks only.
+    private(set) var fillCount = 0
 
     init(tailBytes: Int = 256 * 1024) {
         self.tailBytes = tailBytes
@@ -138,13 +170,17 @@ actor CrewHistory {
             entry = hit
         } else {
             entry = parse(project)
+            if let old = cache[project] { entry.carryFilled(from: old) }
         }
         let flags = entry.tasks.map { Self.needsYou($0, resumed: entry.resumed, dismissed: dismissed, now: now) }
         var chosen = Set(entry.tasks.indices.filter { flags[$0] }.prefix(Self.rowLimit))
         for index in entry.tasks.indices where chosen.count < Self.rowLimit { chosen.insert(index) }
         var tasks: [CrewTask] = []
         for index in chosen.sorted() {
-            if entry.detailed.insert(entry.tasks[index].id).inserted { Self.fill(&entry.tasks[index]) }
+            if entry.detailed.insert(entry.tasks[index].id).inserted {
+                Self.fill(&entry.tasks[index])
+                fillCount += 1
+            }
             var task = entry.tasks[index]
             task.needsYou = flags[index]
             tasks.append(task)

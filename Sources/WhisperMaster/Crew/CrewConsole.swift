@@ -70,7 +70,7 @@ final class CrewConsole {
     private(set) var budget: CrewBudget?
     /// Nil until `config get` answers, and with a kit that has no `config`.
     private(set) var taskCap: CrewBudget.Cap?
-    /// What the next task will run as, for example "Quick · Sonnet low · stops at $0.70". The
+    /// What the next task will run as, for example "Quick · Sonnet low · this run stops at $0.70". The
     /// kit's refusal when it refuses the task.
     private(set) var depthSummary: String?
     /// A call came back with "invalid choice" or "unrecognized arguments": the kit is older
@@ -86,6 +86,8 @@ final class CrewConsole {
     private(set) var prefs: CrewPrefs
     private(set) var probe: Probe
     var selectedTaskID: String?
+    /// What the person typed and did not send. It is here and not in the view, so it outlives the page.
+    let drafts = CrewDraft()
     /// `AppState.crewHandOffAllowed`, which the owner of both keeps in step.
     var handOffAllowed = false
     /// Tells the app when the page opens and closes (`AppState.crewConsoleOpen`), which keeps
@@ -106,6 +108,9 @@ final class CrewConsole {
     var depth: CrewDepth { prefs.depth }
     /// How a task that you type tells you it is done. The app reads it when the result lands.
     var tellMe: CrewTellMe { prefs.tellMe }
+
+    /// The plan that this app holds, which a run of its own asked about.
+    var heldPlanID: String? { runs.pending?.taskID }
 
     /// The projects to choose from: the one in use, the folders added, then those the events
     /// have shown.
@@ -140,6 +145,52 @@ final class CrewConsole {
         if let deciding { return .deciding(deciding) }
         if let finished { return .finished(finished) }
         return .idle
+    }
+
+    /// The task box takes typing, as the Stage is. A plan that waits has the Stage note for the answer, and a
+    /// stop locks the box until Resume. A run that works leaves it open, so a person can write the next task
+    /// while the Crew is busy: Send waits, the typing does not.
+    nonisolated static func composerAcceptsTyping(stage: CrewStage, stopped: Bool) -> Bool {
+        if stopped { return false }
+        switch stage {
+        case .idle, .running, .external, .finished: return true
+        case .setup, .deciding: return false
+        }
+    }
+
+    /// Where the Stage's plan pager stands. Nil unless two plans or more wait for the person.
+    struct Pager: Equatable {
+        /// Counted from 1, in the order of the task list.
+        var position: Int
+        var count: Int
+        var previous: String?
+        var next: String?
+
+        var words: String { "\(position) of \(count)" }
+    }
+
+    nonisolated static func pager(needsYou: [CrewTask], shown: String) -> Pager? {
+        guard needsYou.count >= 2, let index = needsYou.firstIndex(where: { $0.id == shown }) else { return nil }
+        return Pager(position: index + 1, count: needsYou.count,
+                     previous: index > 0 ? needsYou[index - 1].id : nil,
+                     next: index + 1 < needsYou.count ? needsYou[index + 1].id : nil)
+    }
+
+    nonisolated static let approveHeldFirst = "Approve the plan this app holds first."
+
+    /// Approve would have to drop the plan that this app holds and its card, so `CrewRuns.approveExisting`
+    /// refuses it with `planWaits`. The Stage disables the button instead of offering it.
+    nonisolated static func approveBlocked(held: String?, shown: String) -> Bool {
+        held != nil && held != shown
+    }
+
+    /// Where the page puts the focus when the stage changes, with the text that the person already typed taken
+    /// into account (`CrewFocus.target`). Read when the stage changes, never in a view body: a key press must
+    /// not redraw the page.
+    func focusTarget() -> CrewFocus? {
+        var note = ""
+        if case .deciding(let task) = stage { note = drafts.note(for: task.id) }
+        return CrewFocus.target(stage: stage, stopped: isStopped, draft: drafts.draft, note: note)
     }
 
     /// Why Limits cannot change now. A change to `crew.json` during a run counts as a breach
@@ -375,6 +426,16 @@ final class CrewConsole {
         }
     }
 
+    /// Send what is in the task box. A task that went is cleared and kept for the Up arrow. One that was
+    /// refused stays in the box.
+    func sendDraft() {
+        let text = drafts.draft
+        send(text)
+        guard notice == nil else { return }
+        drafts.lastSent = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts.draft = ""
+    }
+
     /// Approve the plan the Stage shows. A note goes with it as the answer to the open question. `taskID`
     /// is the plan the button showed: a click acts on that plan only, never on a focus that a poll changed.
     func approve(note: String = "", taskID: String? = nil) {
@@ -393,6 +454,7 @@ final class CrewConsole {
         }
         if let refusal { notice = refusal; return }
         update { $0.restore(task.id) }
+        drafts.clearNote(for: task.id)
         selectedTaskID = nil
     }
 
@@ -401,6 +463,7 @@ final class CrewConsole {
         guard let task = focus, task.state == .waiting || task.id == runs.pending?.taskID else { return }
         if runs.pending?.taskID == task.id { runs.forgetPending() }
         update { $0.dismiss(task.id) }
+        drafts.clearNote(for: task.id)
         if let index = tasks.firstIndex(where: { $0.id == task.id }), tasks[index].needsYou { tasks[index].needsYou = false }
         selectedTaskID = nil
     }
@@ -510,7 +573,8 @@ final class CrewConsole {
         if let model = value("--model") {
             parts.append([model.capitalized, value("--effort")].compactMap { $0 }.joined(separator: " "))
         }
-        if let cap = value("--max-budget-usd") { parts.append("stops at $" + cap) }
+        // "this run": the cap of a task is the sum of its runs, and the kit lowers a run's stop to keep a reserve.
+        if let cap = value("--max-budget-usd") { parts.append("this run stops at $" + cap) }
         return parts.joined(separator: " \u{B7} ")
     }
 

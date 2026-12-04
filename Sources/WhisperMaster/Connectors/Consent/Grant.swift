@@ -137,8 +137,8 @@ struct PendingApproval: Equatable, Sendable, Identifiable {
     }
 
     /// Lines the payload may take. One, except a link, which wraps rather than
-    /// truncates so the whole address is on the card, and a note or a reminder,
-    /// which scrolls (`ApprovalCopy.detailLines`).
+    /// truncates so the whole address is on the card, and any other write, which
+    /// scrolls (`ApprovalCopy.detailLines`).
     var detailLines: Int {
         ApprovalCopy.detailLines(tool: tool, detail: detail)
     }

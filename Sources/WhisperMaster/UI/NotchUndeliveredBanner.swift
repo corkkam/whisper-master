@@ -17,6 +17,13 @@ struct NotchUndeliveredBanner: View {
     var text: String = ""
     /// Puts `text` on the clipboard. Injected so the view stays free of AppKit.
     var onCopy: () -> Void = {}
+    /// The headline. "Nowhere to type that" is the no-text-field cause; with Accessibility
+    /// off the cause is different, and the headline and Open Settings say so together.
+    var title: String = "Nowhere to type that"
+    /// A second, quieter button beside Copy, for a cause the person can fix: "Open
+    /// Settings" when Accessibility is off. Nil draws Copy alone, as before.
+    var actionTitle: String?
+    var action: () -> Void = {}
 
     /// Flips the button to a confirmation once tapped. Local to the banner —
     /// it retracts on its own, so there's nothing to persist.
@@ -24,8 +31,8 @@ struct NotchUndeliveredBanner: View {
 
     private var accessibilityText: String {
         text.isEmpty
-            ? "Nowhere to type that. Copied to clipboard, press Command V to paste."
-            : "Nowhere to type that. \(text)"
+            ? "\(title). Copied to clipboard, press Command V to paste."
+            : "\(title). \(text)"
     }
 
     var body: some View {
@@ -35,7 +42,7 @@ struct NotchUndeliveredBanner: View {
                 .foregroundStyle(Theme.Notch.text.opacity(0.9))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Nowhere to type that")
+                Text(title)
                     .font(Typography.notchTitle)
                     .foregroundStyle(Theme.Notch.text)
 
@@ -48,6 +55,9 @@ struct NotchUndeliveredBanner: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityText)
 
+            if let actionTitle {
+                actionButton(actionTitle)
+            }
             copyButton
         }
         .padding(.horizontal, Theme.Space.lg)
@@ -85,6 +95,21 @@ struct NotchUndeliveredBanner: View {
         .buttonStyle(.plain)
         .pointerCursor()
         .disabled(copied)
+    }
+
+    /// The band's own quiet capsule, the house form for a second control on the bezel
+    /// (`NotchBluetoothBanner`), so Copy stays the one loud element.
+    private func actionButton(_ title: String) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(Typography.notchCaption)
+            .foregroundStyle(Theme.Notch.text)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Theme.Notch.text.opacity(0.12)))
+            .pointerCursor()
     }
 
     private func copy() {

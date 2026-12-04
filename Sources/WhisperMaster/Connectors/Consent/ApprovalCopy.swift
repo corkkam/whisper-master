@@ -59,23 +59,30 @@ enum ApprovalCopy {
     /// these, which is the most the card reserves.
     static let linkCharactersPerLine = 50
 
-    /// Tools whose payload is free text: a note, a reminder, a thread reply, a mail,
-    /// a task handed to Claude Code and the arguments of an MCP call. Their card shows
-    /// the whole text in a scroll area (`NotchApprovalBanner`), so nothing the user
-    /// approves is cut and no length is refused.
+    /// Tools whose payload has a known short shape: an app's name, a link, a calendar
+    /// edit. They wrap in full onto the lines `detailLines` reserves, and they are the
+    /// only writes that do not scroll.
+    private static let wrappedTools: Set<String> = ["open_app", "open_url"]
+
+    /// Every write shows the whole of its payload in a scroll area
+    /// (`NotchPayloadText`), so nothing the user approves is cut and no length is
+    /// refused: a message, a note, a reminder, a mail, a task handed to Claude Code, an
+    /// event's title and the arguments of an MCP call. It is a closed list of the short
+    /// ones that is exempt (`wrappedTools` and the calendar edits), because a list of
+    /// the tools that scroll missed `send_message` and a new event's title, and the card
+    /// cut them at the tail.
     static func scrollsDetail(tool: String) -> Bool {
-        MCPToolMapping.isMCPTool(tool)
-            || ["create_note", "create_reminder", "reply_message", "send_mail", "reply_mail",
-                DelegateToolCatalog.delegateTask.name].contains(tool)
+        !wrappedTools.contains(tool) && !CalendarTools.editNames.contains(tool)
     }
 
     /// Lines a scrolling payload shows before it scrolls. Kept small so the band stays
-    /// a band: `NotchApprovalBanner.maxThickness` is charged for this many.
+    /// a band: `NotchApprovalBanner.maxThickness` and `NotchAgentPanel.maxThickness` are
+    /// charged for this many.
     static let maxVisibleScrollLines = 4
 
     /// Lines the text takes on the wide card, with each line break kept. An estimate,
     /// rounded against the text. It sets only the height of the scroll area: the
-    /// card's fade is measured (`NotchApprovalBanner`), and a wrong estimate scrolls,
+    /// card's fade is measured (`NotchPayloadText`), and a wrong estimate scrolls,
     /// never cuts.
     static func estimatedLines(_ detail: String) -> Int {
         detail.components(separatedBy: .newlines).reduce(0) { total, paragraph in
@@ -110,7 +117,7 @@ enum ApprovalCopy {
     /// Lines the payload may take: one, except a link, which wraps onto three rather
     /// than being cut because the end of a link is where a planted address hides (a
     /// calendar edit wraps the same way, so "This occurrence only" is never cut), and
-    /// a note or a reminder, which shows up to `maxVisibleScrollLines` and scrolls.
+    /// any other write, which shows up to `maxVisibleScrollLines` and scrolls.
     static func detailLines(tool: String, detail: String) -> Int {
         if scrollsDetail(tool: tool) {
             return min(maxVisibleScrollLines, max(1, estimatedLines(detail)))
