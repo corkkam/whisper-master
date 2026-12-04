@@ -54,6 +54,9 @@ struct NotesSettingsView: View {
     /// one = "edit" (same id, so `upsert` replaces it).
     @State private var reminderDraft: ReminderItem?
     @State private var noteDraft: Note?
+    /// A meeting note waiting on the delete confirmation. Deleting one also deletes its
+    /// transcript and recording, so it asks first.
+    @State private var noteToDelete: Note?
     /// The chord explanation, which lives in a popover off the header chip rather
     /// than in a permanent card above the content.
     @State private var showsAssistantHelp = false
@@ -112,10 +115,51 @@ struct NotesSettingsView: View {
         .sheet(item: $noteDraft) { draft in
             NoteEditor(
                 note: draft,
-                onSave: { store.upsertNote($0); noteDraft = nil },
+                onSave: { saveNote($0); noteDraft = nil },
                 onCancel: { noteDraft = nil }
             )
         }
+        .confirmationDialog(
+            "Delete this meeting note?",
+            isPresented: Binding(get: { noteToDelete != nil }, set: { if !$0 { noteToDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: noteToDelete
+        ) { note in
+            Button("Delete", role: .destructive) { store.deleteNote(note.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { note in
+            Text(Self.deleteMeetingNoteMessage(hasLocalRecording: NoteAudioStore.playableURL(for: note) != nil))
+        }
+    }
+
+    /// An existing note saves only the two fields the editor shows, onto the stored
+    /// note. The draft is a copy from when the sheet opened, so writing it whole would
+    /// undo a pin, a colour or a sync that landed meanwhile, drop the transcript and
+    /// recording, and bring back a note deleted since. A new note has no stored row yet.
+    private func saveNote(_ draft: Note) {
+        if store.notes.contains(where: { $0.id == draft.id }) {
+            store.updateNote(draft.id) { $0.title = draft.title; $0.body = draft.body }
+        } else {
+            store.upsertNote(draft)
+        }
+    }
+
+    /// A meeting note asks before it goes; any other note deletes at once, as before.
+    private func requestDelete(_ note: Note) {
+        if MeetingsSettingsView.isMeetingNote(note) {
+            noteToDelete = note
+        } else {
+            store.deleteNote(note.id)
+        }
+    }
+
+    /// The confirmation text. The extra sentence is for a Mac that has no recording to
+    /// delete: the delete syncs, and the Mac that recorded the meeting then removes its
+    /// recording and transcript when it pulls it.
+    nonisolated static func deleteMeetingNoteMessage(hasLocalRecording: Bool) -> String {
+        let base = "Deletes the notes, the transcript and the recording. This cannot be undone."
+        return hasLocalRecording ? base
+            : base + " This also deletes the recording and transcript on the Mac that recorded it."
     }
 
     /// Open a fresh editor for a request that came from outside this view, then
@@ -639,7 +683,7 @@ struct NotesSettingsView: View {
                     note: note,
                     player: state.noteAudioPlayer,
                     onEdit: { noteDraft = note },
-                    onDelete: { store.deleteNote(note.id) },
+                    onDelete: { requestDelete(note) },
                     onTogglePin: { store.setPinned(note.id, !note.isPinned) })
             }
         }

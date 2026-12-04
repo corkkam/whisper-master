@@ -12,9 +12,9 @@ import Observation
 /// **Not synced.** `NotesSyncClient` pushes the note rows; the audio stays on the
 /// Mac that recorded it, which is the same posture as the rest of the app — the
 /// transcript leaves (it's text the user chose to store), the voice does not. A
-/// note pulled from another Mac therefore has an `audio` field naming a file that
-/// isn't here, which `hasLocalAudio` answers honestly rather than presenting a
-/// play button that would do nothing.
+/// note pulled from another Mac therefore has no `audio` field (`NotesStore.mergeRemote`
+/// never takes one from the server), and a note whose file is gone answers
+/// `playableURL` with nil, rather than presenting a play button that would do nothing.
 enum NoteAudioStore {
     /// `…/Application Support/WhisperMaster/Notes/Audio/`.
     static var directory: URL {
@@ -22,8 +22,12 @@ enum NoteAudioStore {
         return base.appendingPathComponent("WhisperMaster/Notes/Audio", isDirectory: true)
     }
 
+    /// A stored name is never trusted as a path: only its last component is used, so a
+    /// name such as `../../x` cannot point outside `directory` (or make `delete` remove it).
     static func url(for fileName: String) -> URL {
-        directory.appendingPathComponent(fileName, isDirectory: false)
+        let name = (fileName as NSString).lastPathComponent
+        let safe = ["", ".", "..", "/"].contains(name) ? "invalid" : name
+        return directory.appendingPathComponent(safe, isDirectory: false)
     }
 
     /// The on-disk URL for a note's recording, or nil when there's nothing playable
