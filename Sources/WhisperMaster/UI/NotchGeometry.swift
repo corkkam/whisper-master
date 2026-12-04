@@ -282,16 +282,18 @@ struct NotchSurfaceLayout {
                 max(bottomThickness, reminderThickness),
                 max(
                     // The approval card after a read carries a warning line on top of
-                    // the banner's two, and a note's text scrolls in up to four lines.
+                    // the banner's two, and every write's text but a link's scrolls in
+                    // up to four lines.
                     max(undeliveredThickness, NotchApprovalBanner.maxThickness(banner: bannerThickness)),
                     transcriptThickness(lines: NotchTranscriptModel.visibleLines)
                 )
             ),
             // The agent panel is the tallest band the surface can carry: a choice
             // card stacks its options, because they are model-authored sentences
-            // rather than three fixed words.
+            // rather than three fixed words, and an approval charges the lines of
+            // its command or link.
             max(
-                max(NotchAgentPanel.maxThickness, NotchAgentGlance.maxThickness),
+                max(NotchAgentPanel.maxThickness(banner: bannerThickness), NotchAgentGlance.maxThickness),
                 NotchAgentReplyExpanded.maxThickness(for: geometry))
         )
     }
