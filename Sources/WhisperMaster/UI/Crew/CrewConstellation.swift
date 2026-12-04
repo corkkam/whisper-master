@@ -111,8 +111,13 @@ enum CrewConstellationLayout {
         return CGPoint(x: halfway.x + awayX / away * reach, y: halfway.y + awayY / away * reach)
     }
 
+    /// How far the name of a face above the lead must stay from the lead's face.
+    static let leadGap = 4.0
+
     /// One centre for each id. An odd count starts at the top and an even count starts half a step
-    /// round, so no face sits right under the lead where its name is.
+    /// round, so no face sits right under the lead where its name is. The ring has no room to spare at the
+    /// top, so a face there that the jitter lowered is lifted until its name clears the lead's face. The
+    /// ring keeps its size and the lift is less than the jitter.
     static func points(for ids: [String], in size: CGSize) -> [CGPoint] {
         guard !ids.isEmpty else { return [] }
         let middle = centre(in: size)
@@ -124,7 +129,15 @@ enum CrewConstellationLayout {
             let hash = AgentFaceHash.fnv1a(id)
             let jitterX = (Double(hash & 0xff) / 255 - 0.5) * 12
             let jitterY = (Double((hash >> 8) & 0xff) / 255 - 0.5) * 12
-            return CGPoint(x: middle.x + radiusX * cos(angle) + jitterX, y: middle.y + radiusY * sin(angle) + jitterY)
+            var point = CGPoint(x: middle.x + radiusX * cos(angle) + jitterX, y: middle.y + radiusY * sin(angle) + jitterY)
+            let box = nameBox(centre: point, face: CrewConstellation.memberSize)
+            let reach = CrewConstellation.leadSize / 2 + leadGap
+            let across = max(box.minX - middle.x, 0, middle.x - box.maxX)
+            if box.maxY <= middle.y, across < reach {
+                let least = (reach * reach - across * across).squareRoot()
+                point.y -= max(0, least - (middle.y - box.maxY))
+            }
+            return point
         }
     }
 
@@ -365,13 +378,22 @@ struct CrewConstellation: View {
         VStack(spacing: 1) {
             Text(item.identity.shortName).foregroundStyle(CrewInk.secondary)
             if stateWord {
-                Text(Self.word(item.state)).textCase(.uppercase).tracking(0.8).foregroundStyle(Self.tint(item.state))
+                Text(Self.stateWord(item)).textCase(.uppercase).tracking(0.8).foregroundStyle(Self.tint(item.state))
             }
         }
         .font(Typography.monoSmall)
         .lineLimit(1)
         .fixedSize()
         .accessibilityHidden(true)
+    }
+
+    /// The word under a face. A face that works says what it does ("editing", "tests"), when the kit's
+    /// kind is one that it knows, and else "working".
+    static func stateWord(_ item: AgentRailItem) -> String {
+        guard item.state == .working, let detail = item.detail,
+              ["editing", "reading", "tests", "build", "git", "search", "web", "delegating"].contains(detail)
+        else { return word(item.state) }
+        return detail
     }
 
     private static func word(_ state: AgentFaceState) -> String {

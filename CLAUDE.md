@@ -832,8 +832,8 @@ shortcut at all**.
 - **The ask sits directly below the connector approval card in the band ladder** and
   above everything else. Both are consent with a caller suspended behind them; the
   connector card wins because it denies itself on a timeout, so it is the one that must
-  not wait. `AppState.shouldShowAgentAsk` is the single test the ladder, the panel
-  interactivity (`setInteractive`) and `notchIsOccupied` all read.
+  not wait. `AppState.shouldShowAgentAsk` is the one test that `NotchBand.agentAsk` reads, so the ladder,
+  the panel interactivity and `notchIsOccupied` agree.
 - The controller **starts dormant** (`AppState.agents`, started from
   `proceedAfterAuthIfNeeded` with the rest of the post-gate bring-up) so `swift test`
   and the headless snapshot renderer never open a socket or poll a port — the same

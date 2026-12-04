@@ -101,10 +101,13 @@ final class CrewConsole {
     var external: Bool { inFlight && !settling }
 
     var tally: CrewRunTally { agents.tally }
+    var trace: CrewTrace { agents.trace }
     var isStopped: Bool { agents.stopped }
     var project: String? { agents.project }
     var needsYou: [CrewTask] { tasks.filter(\.needsYou) }
     var depth: CrewDepth { prefs.depth }
+    /// How a task that you type tells you it is done. The app reads it when the result lands.
+    var tellMe: CrewTellMe { prefs.tellMe }
 
     /// The plan that this app holds, which a run of its own asked about.
     var heldPlanID: String? { runs.pending?.taskID }
@@ -380,6 +383,11 @@ final class CrewConsole {
         update { $0.depth = depth }
         applyDepth()
         scheduleSummary()
+    }
+
+    /// Never locked: a person may set Quiet while a run works. It changes how the next end is shown.
+    func setTellMe(_ tellMe: CrewTellMe) {
+        update { $0.tellMe = tellMe }
     }
 
     /// A kit that rejects the flags runs Standard, and the saved choice stays for when it is updated.

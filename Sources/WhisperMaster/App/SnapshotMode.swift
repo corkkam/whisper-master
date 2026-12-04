@@ -1691,6 +1691,8 @@ enum SnapshotMode {
             ("idle-no-reading", .idleNoReading, 1100, false, draft),
             ("idle-old-kit", .idleOldKit, 1100, false, draft),
             ("running", .running, 1100, false, "Then add a test for the warm start"),
+            ("running-full", .runningFull, 1100, false, "Then add a test for the warm start"),
+            ("running-narrow", .runningFull, 700, false, "Then add a test for the warm start"),
             ("external", .external, 1100, false, ""),
             ("deciding", .deciding, 1100, false, ""),
             ("deciding-open", .deciding, 1100, true, ""),
@@ -1742,7 +1744,7 @@ enum SnapshotMode {
     }
 
     private enum CrewShot {
-        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, external, deciding
+        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, runningFull, external, deciding
         case decidingMulti, decidingHeld, finishedChanged, finishedFailed, stopped, tasksLong
     }
 
@@ -1754,10 +1756,19 @@ enum SnapshotMode {
         let runs = state.agents.crewRuns
         let day: TimeInterval = 86_400
         func face(_ name: String, _ role: AgentFaceRole, _ face: AgentFaceState,
-                  group: String? = nil) -> AgentRailItem {
+                  group: String? = nil, detail: String? = nil) -> AgentRailItem {
             AgentRailItem(id: project + "/" + name.lowercased(),
                           identity: AgentFaceIdentity(name: name, role: role), state: face,
-                          discussionGroup: group)
+                          detail: detail, discussionGroup: group)
+        }
+        // A trace from marks: an agent, a kind, and the seconds after the start that it began and ended.
+        func trace(from begin: Date, startKnown: Bool = true,
+                   _ marks: [(String, CrewTrace.Kind, TimeInterval, TimeInterval?)]) -> CrewTrace {
+            // In time order, as the events arrive, so a lane is ordered by its first mark.
+            CrewTrace(start: startKnown ? begin : nil, marks: marks.sorted { $0.2 < $1.2 }.map {
+                CrewTrace.Mark(agent: $0.0, kind: $0.1, at: begin.addingTimeInterval($0.2),
+                               to: begin.addingTimeInterval($0.3 ?? $0.2))
+            })
         }
         func team(lead: AgentFaceState, _ others: [AgentFaceState] = [.idle, .idle, .idle, .idle],
                   group: String? = nil) -> [AgentRailItem] {
@@ -1849,15 +1860,56 @@ enum SnapshotMode {
         var members: [AgentRailItem] = []
         var picked: String?
         var tally = CrewRunTally()
+        var drawn = CrewTrace()
+        let task = "Fix the chord latency on cold start"
         switch shot {
         case .setup, .setupOldKit: break
         case .idle, .idleNoReading, .idleOldKit, .tasksLong: members = team(lead: .idle)
         case .running:
             members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
+            members[0].detail = "editing"
             tally = CrewRunTally(edits: 2, tests: 1, huddles: 1, blocked: 0)
-            runs.seedForSnapshot(running: CrewRuns.Run(
-                task: "Fix the chord latency on cold start", project: project, taskID: nil))
-        case .external: members = team(lead: .working, [.idle, .working, .idle, .idle])
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            // The strip shows a run that began at or after the app's start of it, here the same moment.
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 5, 14), ("atlas", .huddle, 22, 31), ("maya", .huddle, 22, 31),
+                ("quinn", .huddle, 22, 31), ("maya", .read, 35, 50), ("atlas", .edit, 58, nil),
+                ("atlas", .edit, 66, nil), ("quinn", .test, 92, nil), ("atlas", .test, 104, nil),
+            ])
+        case .runningFull:
+            // Eleven agents, seven busy besides the lead: the ring is full, three wait, the strip has six lanes.
+            members = [
+                face("Atlas", .lead, .working, detail: "delegating"),
+                face("Maya", .pm, .discussing, group: "huddle"),
+                face("Theo", .architect, .discussing, group: "huddle"),
+                face("Quinn", .qa, .working, detail: "tests"),
+                face("Iris", .design, .working, detail: "editing"),
+                face("Pixel", .component, .working, detail: "editing"),
+                face("Scribe", .component, .working, detail: "reading"),
+                face("Tapper", .component, .thinking),
+                face("Juno", .user, .idle), face("Nova", .marketing, .idle), face("Herald", .component, .idle),
+            ]
+            tally = CrewRunTally(edits: 11, tests: 5, huddles: 1, blocked: 1)
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 4, 18), ("scribe", .read, 8, 30), ("atlas", .huddle, 24, 36),
+                ("maya", .huddle, 24, 36), ("theo", .huddle, 24, 36), ("theo", .read, 38, 60),
+                ("scribe", .edit, 44, nil), ("maya", .read, 40, 52), ("scribe", .edit, 52, nil),
+                ("scribe", .edit, 58, nil), ("iris", .edit, 60, nil), ("pixel", .edit, 66, nil),
+                ("atlas", .edit, 70, nil), ("iris", .edit, 72, nil), ("atlas", .edit, 76, nil),
+                ("quinn", .test, 30, nil), ("pixel", .edit, 80, nil), ("iris", .edit, 88, nil),
+                ("scribe", .read, 90, 110), ("tapper", .read, 95, 120), ("maya", .edit, 100, 101),
+                ("pixel", .test, 102, nil), ("quinn", .test, 118, nil), ("atlas", .test, 120, nil),
+                ("quinn", .blocked, 130, nil), ("iris", .edit, 140, nil), ("quinn", .test, 150, nil),
+            ])
+        case .external:
+            members = team(lead: .working, [.idle, .working, .idle, .idle])
+            members[0].detail = "reading"
+            // A run that a terminal started: no run.start was read, so the axis begins at the first mark.
+            drawn = trace(from: now.addingTimeInterval(-170), startKnown: false, [
+                ("atlas", .read, 0, 14), ("atlas", .edit, 36, nil), ("quinn", .test, 74, nil),
+                ("atlas", .edit, 90, nil), ("quinn", .test, 128, nil), ("atlas", .read, 150, 162),
+            ])
         case .deciding, .decidingMulti, .decidingHeld:
             members = team(lead: .waiting)
             runs.seedForSnapshot(
@@ -1870,7 +1922,8 @@ enum SnapshotMode {
         case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
         }
         if !settingUp {
-            state.agents.crew.seedTeamForSnapshot(project: project, team: members, stopped: shot == .stopped, tally: tally)
+            state.agents.crew.seedTeamForSnapshot(
+                project: project, team: members, stopped: shot == .stopped, tally: tally, trace: drawn)
         }
         console.seedForSnapshot(
             // A kit below `CrewRuns.minKit`: the setup page says so and the app starts nothing on it.

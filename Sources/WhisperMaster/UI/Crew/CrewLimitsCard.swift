@@ -35,6 +35,9 @@ struct CrewLimitsCard: View {
                             .foregroundStyle(console.limitsError != nil ? Theme.danger : Theme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    // Tell me is not a limit and no run locks it, so the lock reason above must not read as its own.
+                    RowDivider()
+                    tellMe
                     if !stageHoldsStop {
                         Button("Stop all runs") { console.stopAll() }
                             .destructiveButton()
@@ -69,6 +72,23 @@ struct CrewLimitsCard: View {
         if let set { return Self.levels.first { $0.level == set }?.words ?? "" }
         if let level = console.budget?.configuredLevel { return "\(level) is set in the terminal." }
         return "The level is not read yet."
+    }
+
+    // MARK: Tell me
+
+    /// How a task that you type tells you it is done. It is not a limit, so no run locks it: a person
+    /// may set Quiet while a run works.
+    private var tellMe: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Tell me").monoLabel().foregroundStyle(Theme.textTertiary)
+            CrewChoicePills(
+                options: CrewTellMe.allCases, selected: console.tellMe, title: \.title,
+                label: "Tell me when a task you typed ends", choose: { console.setTellMe($0) })
+            Text("Applies to tasks you type. A task you speak answers aloud.")
+                .font(Typography.caption)
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: Cap
