@@ -1899,7 +1899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc
     private func stopRecording() {
-        viewModel.stopRecording()
+        viewModel.requestEnd()
     }
 
     @objc
