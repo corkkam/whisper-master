@@ -68,3 +68,9 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   keeps only the last path component, so `../../x` cannot leave the audio folder or
   make `delete` remove something else. `NoteWire` is internal so a test can lock its
   six keys (`id`, `title`, `body`, `createdAt`, `updatedAt`, `deletedAt`).
+- **The stored note format is locked to the 1.5.0 key set.** `Note` encodes ten keys (`id`, `title`,
+  `body`, `createdAt`, `updatedAt`, `deletedAt`, `isPinned`, `transcript`, `audio`, `colorIndex`),
+  `NoteAudio` two, `NoteWire` six. The meeting note view adds no field: `MeetingNoteReader` reads a meeting note
+  from `body` and `transcript` (`Meetings/CLAUDE.md`). `MeetingNoteReaderTests` locks the key sets and loads a
+  literal 1.5.0 notes file. A new key is a data-format decision, because stable and beta share one notes file
+  and an older build erases a key it does not know.

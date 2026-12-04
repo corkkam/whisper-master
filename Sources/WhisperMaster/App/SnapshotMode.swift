@@ -1989,7 +1989,7 @@ enum SnapshotMode {
         // render the recording affordance and still refuse to promise playback for a
         // file this Mac doesn't have (the synced-note case).
         // Filed first, so it is the oldest and the notch's newest-five rows are unchanged.
-        // The `.m4a` name is what `MeetingsSettingsView.isMeetingNote` reads.
+        // The `.m4a` name is what `MeetingNoteReader.isMeetingNote` reads.
         store.upsertNote(Note(
             title: "Design review",
             // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.

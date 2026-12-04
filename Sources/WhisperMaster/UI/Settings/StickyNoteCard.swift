@@ -101,7 +101,7 @@ struct StickyNoteCard: View {
     private var bodyText: some View {
         let trimmed = note.body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            (MeetingsSettingsView.isMeetingNote(note) ? Text(NoteMarkdown.attributed(trimmed)) : Text(trimmed))
+            (MeetingNoteReader.isMeetingNote(note) ? Text(NoteMarkdown.attributed(trimmed)) : Text(trimmed))
                 .font(Typography.subheadline)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(5)

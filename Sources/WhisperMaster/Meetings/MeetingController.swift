@@ -459,11 +459,11 @@ final class MeetingController {
     nonisolated static func placeholderBody(hasModel: Bool, transcriptEmpty: Bool, ownNotes: String) -> String {
         let status: String
         if transcriptEmpty {
-            status = "No speech was transcribed. The recording is saved."
+            status = MeetingNotesGenerator.noSpeechNotice
         } else if hasModel {
-            status = "Writing notes..."
+            status = MeetingNotesGenerator.writingNotice
         } else {
-            status = "Transcript and recording saved. Install the assistant model in Settings to get meeting notes."
+            status = MeetingNotesGenerator.noModelNotice
         }
         return MeetingNotesGenerator.appendingOwnNotes(status, ownNotes)
     }

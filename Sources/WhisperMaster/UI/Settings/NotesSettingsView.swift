@@ -146,7 +146,7 @@ struct NotesSettingsView: View {
 
     /// A meeting note asks before it goes; any other note deletes at once, as before.
     private func requestDelete(_ note: Note) {
-        if MeetingsSettingsView.isMeetingNote(note) {
+        if MeetingNoteReader.isMeetingNote(note) {
             noteToDelete = note
         } else {
             store.deleteNote(note.id)

@@ -42,14 +42,4 @@ final class MeetingsSectionTests: XCTestCase {
         XCTAssertEqual(elsewhere, here
             + " This also deletes the recording and transcript on the Mac that recorded it.")
     }
-
-    func testAMeetingNoteIsToldByItsM4aRecording() {
-        func note(_ audio: NoteAudio?) -> Note { Note(title: "Weekly sync", audio: audio) }
-        XCTAssertTrue(MeetingsSettingsView.isMeetingNote(
-            note(NoteAudio(fileName: "\(UUID().uuidString).m4a", durationMs: 60_000))))
-        XCTAssertFalse(MeetingsSettingsView.isMeetingNote(
-            note(NoteAudio(fileName: "\(UUID().uuidString).wav", durationMs: 4_000))),
-            "a dictated note's recording is a WAV")
-        XCTAssertFalse(MeetingsSettingsView.isMeetingNote(note(nil)))
-    }
 }
