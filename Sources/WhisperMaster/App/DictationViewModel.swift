@@ -21,6 +21,9 @@ final class DictationViewModel {
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
     private var preparationTask: Task<Void, Never>?
+    /// The paste in flight, if any. The next `pasteViaClipboard` awaits it before it takes its
+    /// snapshot, or it would save the first transcript as "the user's clipboard".
+    private var pendingPaste: Task<Void, Never>?
     /// This session's audio, kept in memory in case the capture turns into a spoken
     /// note — a note the user made by voice keeps the recording, so they can hear
     /// what they actually said rather than trusting the transcript alone.
@@ -2373,8 +2376,9 @@ final class DictationViewModel {
         }
         // Real ⌘V (text is already on the clipboard) so it lands in web/Electron
         // apps too. Left on the clipboard on purpose — this is a recovery action.
+        let keyCode = PasteKeyCode.current()
         Task { [textInjector] in
-            await textInjector.pressCommandV()
+            await textInjector.pressCommandV(keyCode: keyCode)
         }
     }
 
@@ -2894,19 +2898,30 @@ final class DictationViewModel {
     }
 
     /// Paste `text` with a real ⌘V — a system paste that lands in web/Electron
-    /// apps, unlike synthesized per-character key events. Saves and restores the
-    /// user's clipboard around the paste, and only restores if the transcript is
-    /// still there, so it never clobbers something copied in the meantime.
+    /// apps, unlike synthesized per-character key events. Snapshots every item and type on
+    /// the clipboard first (`PasteboardSnapshot`), and puts them back 600 ms after the ⌘V
+    /// — but only when `changeCount` is still the one our own write left, so a copy the
+    /// person made in the meantime is never clobbered. One paste at a time: a second call
+    /// waits for the first to finish restoring before it snapshots.
     private func pasteViaClipboard(_ text: String) async {
-        let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        copyToClipboard(text, concealed: true)
-        await textInjector.pressCommandV()
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        if pasteboard.string(forType: .string) == text {
-            pasteboard.clearContents()
-            if let saved { pasteboard.setString(saved, forType: .string) }
+        let earlier = pendingPaste
+        let paste = Task { [self] in
+            await earlier?.value
+            await pasteOnce(text)
         }
+        pendingPaste = paste
+        await paste.value
+    }
+
+    private func pasteOnce(_ text: String) async {
+        let pasteboard = NSPasteboard.general
+        // Before anything is written: afterwards it would be the transcript that gets saved.
+        let snapshot = PasteboardSnapshot.capture(from: pasteboard)
+        copyToClipboard(text, concealed: true)
+        let ours = pasteboard.changeCount
+        await textInjector.pressCommandV(keyCode: PasteKeyCode.current())
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        snapshot.restore(to: pasteboard, ifChangeCountIs: ours)
     }
 }
 
