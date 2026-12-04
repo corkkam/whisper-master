@@ -121,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--approved", action="store_true")
     c.add_argument("--auto", action="store_true", help="Autonomous run.")
     c.add_argument("--max-usd", type=_pos_float, help="Lower the cap only.")
+    # No rank check against the model that crew.json sets: a person chose this run, and the dollar cap, the day cap and
+    # the plan-window ceilings bind the cost whichever model runs. A rank rule would only block a deliberate choice.
     c.add_argument("--model", choices=["opus", "sonnet", "haiku"], help="Model of this run only.")
     c.add_argument("--effort", choices=EFFORTS, help="Effort of this run only.")
     c.add_argument("--quiet", action="store_true")
@@ -166,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = cmd("config", "Read or set a crew setting (set is for a person).")
     c.add_argument("action", metavar="ACTION", choices=["get", "set"])
-    c.add_argument("key", metavar="KEY", nargs="?", help="task_cap_usd")
+    c.add_argument("key", metavar="KEY", nargs="?", help="task_cap_usd or config_dir")
     c.add_argument("value", metavar="VALUE", nargs="?")
     c.add_argument("--json", action="store_true")
 

@@ -15,7 +15,9 @@ import Observation
 ///   tab is the way back to it.
 /// - Every start passes `refusal()`: the console, the voice hand-off and the notch card. It reads the
 ///   STOP files and the ledger at the click, not from the console's poll, which runs only while the Coding
-///   page shows. An Approve reads the ledger too, and drops a plan that no longer waits.
+///   page shows. An Approve reads the ledger too, and drops a plan that no longer waits. The last step
+///   of that check is the kit floor (`minKit`): a kit below it may start Claude on the default login, so
+///   no start, approval or hand-off goes out on it.
 /// - Every other result goes to `onResult`, which shows the final text on the notch
 ///   and reads its first sentence aloud.
 /// - `depth` adds flags to a new run. `cancel()` stops the run in flight, and the run
@@ -58,6 +60,12 @@ final class CrewRuns {
     nonisolated static let projectStoppedNotice = "This project's Crew is stopped by a STOP file in its .crew folder. "
         + "Run crew resume in the project first."
     nonisolated static let terminalRunNotice = "A run from a terminal is working in this project."
+    /// The oldest kit that a run may start on: 0.2.0 has `budget.config_dir`, which pins the Claude login.
+    /// Raise it together with the kit's `__version__`. The text holds no command, because voice and the
+    /// notch read it aloud; the Coding tab's setup row says how to reinstall.
+    nonisolated static let minKit = "0.2.0"
+    nonisolated static let kitOldNotice = "The Crew kit is older than this app needs, so nothing was sent. "
+        + "Reinstall the kit: the Coding tab says how."
 
     /// The run in flight.
     private(set) var running: Run?
@@ -299,10 +307,12 @@ final class CrewRuns {
         return truth
     }
 
+    /// The one function behind every start and every Approve, so the kit floor sits here and nowhere else.
     private func check(_ truth: Truth) -> String? {
         if let stop = truth.stop { return stop }
         if truth.ledger.inFlight && !settling() { return Self.terminalRunNotice }
-        return FileManager.default.isExecutableFile(atPath: shim.path) ? nil : Self.notInstalled
+        guard FileManager.default.isExecutableFile(atPath: shim.path) else { return Self.notInstalled }
+        return Self.kitIsCurrent(Self.kitVersion(shim: shim)) ? nil : Self.kitOldNotice
     }
 
     private func finish(_ run: Run, _ output: Output, token: Int) {
@@ -334,6 +344,23 @@ final class CrewRuns {
     }
 
     // MARK: Pure parts
+
+    /// The version of the installed kit, read from the shim, which `crew install` writes as
+    /// `exec <python> -I "$HOME/.crew/kit/<version>/bin/crew" "$@"` (an absolute path for another
+    /// `CREW_HOME`). No process starts. Nil when the shim names no version, which counts as old.
+    nonisolated static func kitVersion(shim: URL) -> String? {
+        guard let text = try? String(contentsOf: shim, encoding: .utf8),
+              let pattern = try? NSRegularExpression(pattern: #"kit/([0-9][0-9A-Za-z.+-]*)/bin/crew"#),
+              let match = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).last,
+              let found = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[found])
+    }
+
+    /// True at `minKit` and above, compared as numbers (0.10.0 is above 0.9.0).
+    nonisolated static func kitIsCurrent(_ version: String?) -> Bool {
+        guard let version else { return false }
+        return version.compare(minKit, options: .numeric) != .orderedAscending
+    }
 
     /// The task text for `crew run`. A continued run says it was approved and carries
     /// the owner's answer.

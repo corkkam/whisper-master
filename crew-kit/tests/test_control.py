@@ -286,7 +286,7 @@ class ConfigTests(Case):
         code, out, _ = self.get()
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), {"v": 1, "task_cap_usd": {"value": 3.0, "min": 1.05, "max": 10.0},
-                                           "in_flight": False})
+                                           "config_dir": None, "in_flight": False})
         self.assertIn("task_cap_usd 3.00 (1.05 to 10.00)", self.get(json=False)[1])
 
     def test_min_follows_the_lead_reserve_and_max_stops_at_25(self):
@@ -392,6 +392,72 @@ class ConfigTests(Case):
         os.chdir(self.root)
         self.assertEqual(self.get()[0], 8)
         self.assertEqual(self.set("4.0")[0], 8)
+
+    # ---- config_dir
+
+    def login(self, name=".claude-shob"):
+        folder = os.path.join(self.root, name)
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def set_dir(self, value, **kw):
+        return self.set(value, key="config_dir", **kw)
+
+    def test_get_config_dir_in_json_and_text(self):
+        self.assertIsNone(json.loads(self.get()[1])["config_dir"])
+        self.assertIn("config_dir not set", self.get(json=False)[1])
+        self.assertEqual(self.get(key="config_dir", json=False)[1].strip(), "config_dir not set")
+        self.set_dir(self.login())
+        self.no_tty()  # get needs no person
+        self.assertEqual(json.loads(self.get()[1])["config_dir"], self.login())
+        self.assertNotIn("config_dir", self.get(key="task_cap_usd", json=False)[1])
+
+    def test_set_config_dir_writes_it_as_typed_and_reads_back(self):
+        folder = self.login()
+        before = json.loads(self.text())
+        with mock.patch.dict(os.environ, {"HOME": self.root}):
+            code, out, _ = self.set_dir("~/.claude-shob")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "key": "config_dir", "old": None,
+                                                       "new": "~/.claude-shob"}))
+        raw = json.loads(self.text())
+        self.assertEqual(raw["budget"]["config_dir"], "~/.claude-shob")  # the ~ stays, so the file moves with the user
+        self.assertEqual(self.lead(raw), self.lead(before))  # the task cap is untouched
+        self.assertEqual({k: v for k, v in raw.items() if k != "budget"}, {k: v for k, v in before.items() if k != "budget"})
+        code, out, _ = self.set_dir(folder, json=False)
+        self.assertEqual((code, out.strip()), (0, "crew: config_dir ~/.claude-shob -> %s" % folder))
+        self.assertEqual(self.cfg()["budget"]["config_dir"], folder)
+
+    def test_set_config_dir_refuses_a_bad_value_and_changes_no_byte(self):
+        before = self.text()
+        for bad in ("relative", os.path.join(self.root, "missing"), "~/nope", "", None):
+            with self.subTest(value=bad):
+                code, out, _ = self.set_dir(bad)
+                self.assertEqual((code, json.loads(out)["ok"]), (2, False))
+        self.assertEqual(self.text(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "missing")))
+        self.assertEqual(self.rows("event"), [])
+
+    def test_set_config_dir_is_for_a_person_and_never_in_a_run(self):
+        folder = self.login()
+        before = self.text()
+        self.no_tty()
+        code, out, err = self.set_dir(folder)
+        self.assertEqual((code, json.loads(out)["ok"]), (2, False))
+        self.assertIn("TTY", err)
+        with mock.patch.dict(os.environ, {"CREW_AGENT": "nova"}):
+            self.assertEqual(self.set_dir(folder)[0], 2)
+        self.assertEqual(self.text(), before)
+        Case.setUp(self)  # a person again
+        old_reserve(self, "r-open", 5)
+        code, out, _ = self.set_dir(folder)
+        self.assertEqual((code, json.loads(out)["ok"]), (10, False))
+        self.assertEqual(self.text(), before)
+
+    def test_the_config_dir_event_row_holds_no_value(self):
+        self.set_dir(self.login())
+        ev = self.rows("event")[-1]
+        self.assertEqual((ev["kind"], ev["detail"]), ("config", "config_dir"))
+        self.assertNotIn(self.login(), json.dumps(ev))
 
 
 class InFlightAutonomyTests(Case):

@@ -51,6 +51,9 @@ final class CrewConsole {
         var claude: Bool
         /// The kit's shim, as a path to show, or nil when it is missing.
         var kit: String?
+        /// The kit's version, from the shim. Nil when the shim names none. The default is a kit that
+        /// is new enough, so a probe that does not say is not an old kit.
+        var kitVersion: String? = CrewRuns.minKit
     }
 
     nonisolated static let noPlan = "No plan on disk"
@@ -113,7 +116,7 @@ final class CrewConsole {
 
     var setup: [CrewSetupStep] {
         [CrewSetupStep(kind: .claude, done: probe.claude),
-         CrewSetupStep(kind: .kit, done: probe.kit != nil, detail: probe.kit),
+         CrewSetupStep(kind: .kit, done: probe.kit != nil && CrewRuns.kitIsCurrent(probe.kitVersion), detail: probe.kit),
          CrewSetupStep(kind: .project, done: project != nil, detail: project.map(AgentSession.repoName(fromPath:))),
          CrewSetupStep(kind: .handOff, done: handOffAllowed)]
     }
@@ -261,9 +264,10 @@ final class CrewConsole {
     }
 
     nonisolated static func probe(shim: URL, home: URL) -> Probe {
-        Probe(claude: ConnectedTool.locate(.claudeCode, home: home) != nil,
-              kit: FileManager.default.isExecutableFile(atPath: shim.path)
-                ? ConnectedTool.displayPath(shim.path, home: home) : nil)
+        let installed = FileManager.default.isExecutableFile(atPath: shim.path)
+        return Probe(claude: ConnectedTool.locate(.claudeCode, home: home) != nil,
+                     kit: installed ? ConnectedTool.displayPath(shim.path, home: home) : nil,
+                     kitVersion: installed ? CrewRuns.kitVersion(shim: shim) : nil)
     }
 
     private func readHistory(_ project: String) async {

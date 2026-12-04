@@ -45,6 +45,8 @@ DEFAULTS: dict = {
         "allow_unknown_window": False,
         "overage_guard_verified": False,
         "account": None,
+        # A folder of Claude sign-in data (~ is expanded). When set, every Claude child of Crew uses it.
+        "config_dir": None,
     },
     # Build-notes: new crews start at L2, not L3.
     "autonomy": {"level": "L2", "expires_at": None, "set_by": "owner"},
@@ -171,7 +173,47 @@ def _agent_ids(cfg: dict) -> set:
             if isinstance(a, dict) and isinstance(a.get("id"), str)}
 
 
-def account(cfg: dict) -> str:
+def _folder_label(path: str) -> str:
+    base = os.path.basename(path.rstrip("/"))
+    if base.startswith("."):
+        base = base[1:]
+    if base.startswith("claude-"):
+        base = base[len("claude-"):]
+    return base
+
+
+def config_dir(cfg: dict):
+    """budget.config_dir with ~ expanded, or None when the key is not set."""
+    raw = (cfg.get("budget") or {}).get("config_dir")
+    return os.path.normpath(os.path.expanduser(raw)) if isinstance(raw, str) and raw else None
+
+
+def config_dir_error(cfg: dict):
+    """None when budget.config_dir is not set or names an existing absolute folder, else the refusal text.
+
+    Closed on purpose: a set but bad value never falls back to another login.
+    """
+    raw = (cfg.get("budget") or {}).get("config_dir")
+    if raw is None:
+        return None
+    path = config_dir(cfg)
+    if path and os.path.isabs(path) and os.path.isdir(path) and _folder_label(path):
+        return None
+    return "budget.config_dir must be an absolute folder that exists: %s" % (raw,)
+
+
+def claude_env(cfg: dict) -> dict:
+    """The variable that points a Claude child at the chosen login, or nothing when no folder is set."""
+    path = config_dir(cfg)
+    return {"CLAUDE_CONFIG_DIR": path} if path else {}
+
+
+def account(cfg: dict, pinned: bool = True) -> str:
+    """The label of the login. A set folder wins over every other name; `pinned=False` is for a caller that
+    runs in the user's own session (the status line), which has its own login."""
+    path = config_dir(cfg) if pinned else None
+    if path:
+        return _folder_label(path)
     name = (cfg.get("budget") or {}).get("account")
     if name:
         return str(name)
@@ -180,11 +222,7 @@ def account(cfg: dict) -> str:
         return name
     conf = os.environ.get("CLAUDE_CONFIG_DIR")
     if conf:
-        base = os.path.basename(conf.rstrip("/"))
-        if base.startswith("."):
-            base = base[1:]
-        if base.startswith("claude-"):
-            base = base[len("claude-"):]
+        base = _folder_label(conf)
         if base:
             return base
     return "default"

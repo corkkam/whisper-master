@@ -66,11 +66,15 @@ def _default_effort(agent: dict) -> str:
 
 
 def child_env(environ: Mapping[str, str], extra: dict) -> dict:
+    # A chosen login (CLAUDE_CONFIG_DIR in extra) must not be overridden by a token or an API setting of the parent.
+    pinned = "CLAUDE_CONFIG_DIR" in extra
     env = {}
     for k, v in environ.items():
         if k in ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"):
             continue
         if k.startswith("CLAUDE_CODE_") and k != "CLAUDE_CODE_OAUTH_TOKEN":
+            continue
+        if pinned and (k == "CLAUDE_CODE_OAUTH_TOKEN" or k.startswith("ANTHROPIC_")):
             continue
         env[k] = v
     env.update(extra)
@@ -511,7 +515,8 @@ def execute(project: str, cfg: dict, *, task: str, agent_id: str, task_id: str, 
     git_before = _git_snapshot(project)
     win_before = budget.win_summary(budget.read_snapshot(account))
     env = child_env(os.environ, {"CREW_AGENT": agent_id, "CREW_RUN_ID": run_id, "CREW_TASK_ID": task_id,
-                                 "CREW_PROJECT": project, "CREW_AUTONOMOUS": "1" if auto else "0"})
+                                 "CREW_PROJECT": project, "CREW_AUTONOMOUS": "1" if auto else "0",
+                                 **config.claude_env(cfg)})
     events.write_event(project, "run.start", agent_id, session=session_id)
     started = time.time()
     child = None
@@ -685,6 +690,10 @@ def _setup(args):
     if errors:
         _err("crew: crew.json has errors: " + "; ".join(errors))
         return None, None, 7
+    bad = config.config_dir_error(cfg)
+    if bad:  # a run never starts on a login the owner did not choose
+        _err("crew: " + bad)
+        return None, None, 2
     return project, cfg, 0
 
 

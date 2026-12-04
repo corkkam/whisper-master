@@ -1421,6 +1421,7 @@ enum SnapshotMode {
         let draft = "Review the settings page and add a toggle"
         let shots: [(name: String, shot: CrewShot, width: CGFloat, open: Bool, draft: String)] = [
             ("setup", .setup, 1100, false, ""),
+            ("setup-old-kit", .setupOldKit, 1100, false, ""),
             ("idle", .idle, 1100, false, draft),
             ("idle-no-reading", .idleNoReading, 1100, false, draft),
             ("idle-old-kit", .idleOldKit, 1100, false, draft),
@@ -1473,7 +1474,7 @@ enum SnapshotMode {
     }
 
     private enum CrewShot {
-        case setup, idle, idleNoReading, idleOldKit, running, external, deciding
+        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, external, deciding
         case finishedChanged, finishedFailed, stopped
     }
 
@@ -1551,13 +1552,14 @@ enum SnapshotMode {
             return try? JSONDecoder().decode(CrewBudget.self, from: Data(json.utf8))
         }
 
-        state.crewHandOffAllowed = shot != .setup
+        let settingUp = shot == .setup || shot == .setupOldKit
+        state.crewHandOffAllowed = !settingUp
         console.handOffAllowed = state.crewHandOffAllowed
         var members: [AgentRailItem] = []
         var picked: String?
         var tally = CrewRunTally()
         switch shot {
-        case .setup: break
+        case .setup, .setupOldKit: break
         case .idle, .idleNoReading, .idleOldKit: members = team(lead: .idle)
         case .running:
             members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
@@ -1574,15 +1576,17 @@ enum SnapshotMode {
         case .finishedFailed: members = team(lead: .error); picked = failed.id
         case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
         }
-        if shot != .setup {
+        if !settingUp {
             state.agents.crew.seedTeamForSnapshot(project: project, team: members, stopped: shot == .stopped, tally: tally)
         }
         console.seedForSnapshot(
-            tasks: shot == .setup ? [] : (shot == .finishedFailed ? [failed] : []) + tasks,
+            // A kit below `CrewRuns.minKit`: the setup page says so and the app starts nothing on it.
+            probe: .init(claude: true, kit: "~/.crew/bin/crew", kitVersion: shot == .setupOldKit ? "0.1.0" : CrewRuns.minKit),
+            tasks: settingUp ? [] : (shot == .finishedFailed ? [failed] : []) + tasks,
             inFlight: shot == .external,
-            budget: shot == .setup ? nil : budget(known: shot != .idleNoReading),
-            taskCap: shot == .idleOldKit || shot == .setup ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
-            depthSummary: shot == .setup ? nil : "Standard \u{B7} Opus high \u{B7} stops at $2.00",
+            budget: settingUp ? nil : budget(known: shot != .idleNoReading),
+            taskCap: shot == .idleOldKit || settingUp ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
+            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} stops at $2.00",
             kitOutdated: shot == .idleOldKit, selectedTaskID: picked)
     }
 

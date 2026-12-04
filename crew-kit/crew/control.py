@@ -360,8 +360,8 @@ def run_config(args) -> int:
 
     if action == "set" and not _person("crew config set"):
         return fail(2, "crew config set needs a person at a terminal", say=False)
-    if key not in (None, "task_cap_usd") or (action == "set" and key is None):
-        return fail(2, "the only key is task_cap_usd")
+    if key not in (None, "task_cap_usd", "config_dir") or (action == "set" and key is None):
+        return fail(2, "the keys are task_cap_usd and config_dir")
     project = _project(need=False)
     if project is None:
         return fail(8, "not inside a crew project (no .crew/crew.json above the current folder)")
@@ -369,41 +369,61 @@ def run_config(args) -> int:
     if errors:
         return fail(7, "crew.json has errors: " + "; ".join(errors))
     old, low, high = _task_cap(cfg)
+    folder = (cfg.get("budget") or {}).get("config_dir")
     if action == "get":
         flight = config.run_in_flight(project)
         if as_json:
-            print(json.dumps({"v": 1, "task_cap_usd": {"value": old, "min": low, "max": high}, "in_flight": flight}))
+            print(json.dumps({"v": 1, "task_cap_usd": {"value": old, "min": low, "max": high}, "config_dir": folder,
+                              "in_flight": flight}))
         else:
-            print("task_cap_usd %.2f (%.2f to %.2f), run in flight: %s" % (old, low, high, "yes" if flight else "no"))
+            if key != "config_dir":
+                print("task_cap_usd %.2f (%.2f to %.2f), run in flight: %s" % (old, low, high, "yes" if flight else "no"))
+            if key != "task_cap_usd":
+                print("config_dir %s" % (folder if folder is not None else "not set"))
         return 0
-    try:
-        new = round(float(value), 2)
-    except (TypeError, ValueError):
-        return fail(2, "task_cap_usd must be a number")
-    if not low <= new <= high:  # also rejects nan
-        return fail(2, "task_cap_usd must be from %.2f to %.2f" % (low, high))
+    if key == "config_dir":
+        bad = config.config_dir_error({"budget": {"config_dir": value}}) if isinstance(value, str) and value else \
+            "give the folder, for example ~/.claude-shob"
+        if bad:
+            return fail(2, bad)
+        old, new = folder, value
+
+        def change(raw):
+            raw.setdefault("budget", {})["config_dir"] = new
+    else:
+        try:
+            new = round(float(value), 2)
+        except (TypeError, ValueError):
+            return fail(2, "task_cap_usd must be a number")
+        if not low <= new <= high:  # also rejects nan
+            return fail(2, "task_cap_usd must be from %.2f to %.2f" % (low, high))
+
+        def change(raw):
+            # Two keys in one write: a task cap above the lead's own cap would have no effect (budget.preflight).
+            raw.setdefault("budget", {})["per_task_usd"] = new
+            for a in raw["agents"]:
+                if a.get("id") == cfg["lead"]:
+                    a["max_budget_usd"] = new
     if config.run_in_flight(project):
-        return fail(10, "a run is in flight; change the cap after it ends")
+        return fail(10, "a run is in flight; change the %s after it ends" % ("folder" if key == "config_dir" else "cap"))
     path = os.path.join(project, ".crew", "crew.json")
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
     except (OSError, ValueError) as exc:
         return fail(7, "cannot read crew.json: %s" % exc)
-    # Two keys in one write: a task cap above the lead's own cap would have no effect (budget.preflight).
-    raw.setdefault("budget", {})["per_task_usd"] = new
-    for a in raw["agents"]:
-        if a.get("id") == cfg["lead"]:
-            a["max_budget_usd"] = new
+    change(raw)
     from crew import doctor
     ctx = doctor.Ctx(project, raw, config._merge(config.DEFAULTS, raw))
     bad = [t for level, _, t in doctor.d01(raw, []) + doctor.d19(ctx) if level == "error"]
     if bad:
         return fail(7, "crew.json would fail doctor: " + "; ".join(bad))
     config.write_private(path, json.dumps(raw, indent=2) + "\n")
-    config.append_ledger(project, budget.event_row("config", "task_cap_usd"))  # the row holds no value
+    config.append_ledger(project, budget.event_row("config", key))  # the row holds no value
     if as_json:
-        print(json.dumps({"ok": True, "key": "task_cap_usd", "old": old, "new": new}))
+        print(json.dumps({"ok": True, "key": key, "old": old, "new": new}))
+    elif key == "config_dir":
+        print("crew: config_dir %s -> %s" % (old if old is not None else "not set", new))
     else:
         print("crew: task_cap_usd %.2f -> %.2f" % (old, new))
     return 0

@@ -23,7 +23,7 @@ final class CrewRunsTests: XCTestCase {
         try FileManager.default.createDirectory(at: crewHome.appendingPathComponent("bin"),
                                                 withIntermediateDirectories: true)
         let shim = crewHome.appendingPathComponent("bin/crew")
-        try "#!/bin/sh\n".write(to: shim, atomically: true, encoding: .utf8)
+        try CrewTestFiles.shim().write(to: shim, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
     }
 
@@ -240,6 +240,99 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(runs.approvePending(), CrewRuns.terminalRunNotice)
         let seen = await calls.seen
         XCTAssertEqual(seen.count, 1, "no second writer, no run under STOP")
+    }
+
+    // MARK: The kit floor
+
+    /// Replace the shim, as a kit of that version (or one that names none) would write it.
+    private func setKit(_ version: String?) throws {
+        let shim = crewHome.appendingPathComponent("bin/crew")
+        try (version.map { CrewTestFiles.shim(version: $0) } ?? "#!/bin/sh\n").write(to: shim, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
+    }
+
+    func testTheKitVersionIsReadFromTheShimWithNoProcess() throws {
+        let shim = crewHome.appendingPathComponent("bin/crew")
+        try setKit("0.2.0")
+        XCTAssertEqual(CrewRuns.kitVersion(shim: shim), "0.2.0", "the form of the default CREW_HOME")
+        try "#!/bin/sh\nexec \"/usr/bin/python3\" -I \"/tmp/a kit/crewhome/kit/0.10.1/bin/crew\" \"$@\"\n"
+            .write(to: shim, atomically: true, encoding: .utf8)
+        XCTAssertEqual(CrewRuns.kitVersion(shim: shim), "0.10.1", "the absolute path of another CREW_HOME")
+        try "#!/bin/sh\necho hi\n".write(to: shim, atomically: true, encoding: .utf8)
+        XCTAssertNil(CrewRuns.kitVersion(shim: shim))
+        XCTAssertNil(CrewRuns.kitVersion(shim: crewHome.appendingPathComponent("bin/missing")))
+    }
+
+    func testTheFloorComparesVersionsAsNumbers() {
+        XCTAssertEqual(CrewRuns.minKit, "0.2.0")
+        for old in [nil, "0.1.0", "0.1.9", "0.0.9"] { XCTAssertFalse(CrewRuns.kitIsCurrent(old), "\(old ?? "nil")") }
+        for fine in ["0.2.0", "0.2.1", "0.10.0", "1.0.0"] { XCTAssertTrue(CrewRuns.kitIsCurrent(fine), fine) }
+    }
+
+    /// The floor sits in the one check every start passes, so each way in is refused on a kit below it, and
+    /// none is refused at it. A refused Approve keeps the plan, the card and the run that never started.
+    func testTheKitFloorRefusesEveryWayToStart() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["Plan ready.\n{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}", "Done."], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+
+        for old in [nil, "0.1.0"] {
+            try setKit(old)
+            let notice = CrewRuns.kitOldNotice
+            XCTAssertEqual(runs.approvePending(), notice, "approvePending, \(old ?? "no version")")
+            XCTAssertEqual(runs.approveExisting(taskID: "t-9", project: project.path, goal: "Plan"), notice)
+            XCTAssertEqual(runs.refusal(project: project.path), notice)
+            XCTAssertEqual(runs.startRefusal(project: project.path), CrewRuns.planWaits,
+                           "a plan that waits is named first, and it stays refused")
+            XCTAssertEqual(runs.pending?.taskID, "t-9", "a refused Approve keeps the plan")
+            XCTAssertNotNil(runs.card)
+            shown = []
+            runs.answer(choice, selected: [CrewRuns.approve])
+            XCTAssertEqual(shown, [notice], "answer: the notch says why")
+            XCTAssertEqual(runs.pending?.taskID, "t-9")
+            XCTAssertNil(runs.running)
+        }
+        runs.forgetPending()
+        try setKit("0.1.0")
+        XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.kitOldNotice)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.kitOldNotice, "the voice hand-off")
+        XCTAssertEqual(runs.approveExisting(taskID: "t-8", project: project.path, goal: "Other"), CrewRuns.kitOldNotice)
+        XCTAssertNil(runs.running)
+        var seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "no run started on an old kit")
+
+        // The text is read aloud by the voice hand-off and the notch, so it holds no command.
+        for word in ["python", "crew install", "crew run", "$", "/"] {
+            XCTAssertFalse(CrewRuns.kitOldNotice.contains(word), word)
+        }
+
+        for fine in ["0.2.0", "0.10.0"] {
+            try setKit(fine)
+            XCTAssertNil(runs.startRefusal(project: project.path), fine)
+        }
+        try setKit(CrewRuns.minKit)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        seen = await calls.seen
+        XCTAssertEqual(seen.count, 2)
+    }
+
+    func testAPlanIsApprovedAgainWhenTheKitIsNewEnough() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}", "Done."], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        try setKit("0.1.0")
+        XCTAssertEqual(runs.approvePending(), CrewRuns.kitOldNotice)
+        try setKit(CrewRuns.minKit)
+        XCTAssertNil(runs.approvePending())
+        await runs.job?.value
+        let seen = await calls.seen
+        XCTAssertEqual(Array(seen[1].arguments.suffix(3)), ["--task-id", "t-9", "--approved"])
     }
 
     /// The reserve of the run that this app just ended may still be open: the console says so with
@@ -584,6 +677,7 @@ final class CrewRunsTests: XCTestCase {
         let shim = crewHome.appendingPathComponent("bin/crew")
         try """
         #!/bin/sh
+        # kit/\(CrewRuns.minKit)/bin/crew: the version that the app's floor reads
         while [ $# -gt 0 ]; do [ "$1" = "--file" ] && file="$2"; shift; done
         case "$(cat "$file")" in
           Old) sleep 20 & pid=$!; trap 'kill $pid; sleep 1; echo Old.; exit 130' INT; wait $pid ;;

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from crew import init
+from crew import __version__, init
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INIT_DEFAULTS = dict(lead_name="Juno", project_name=None, personas="pm,qa,design,marketing,user,architect",
@@ -105,8 +105,8 @@ class TestInit(InitTestCase):
         self.assertEqual(len(lines), 2)
         self.assertIn(" -I ", lines[1])
         r = subprocess.run([shim, "--version"], stdout=subprocess.PIPE, universal_newlines=True)
-        self.assertEqual(r.stdout.strip(), "crew 0.1.0")
-        self.assertTrue(os.path.isfile(os.path.join(self.home, "kit", "0.1.0", "crew", "init.py")))
+        self.assertEqual(r.stdout.strip(), "crew " + __version__)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, "kit", __version__, "crew", "init.py")))
 
     def test_doctor_passes_after_init(self):
         if not os.path.isfile(os.path.join(KIT, "crew", "doctor.py")):
@@ -422,6 +422,24 @@ class TestKitCorrectness(InitTestCase):
         with mock.patch.object(init, "install_kit", side_effect=OSError("read-only")):
             self.assertEqual(self.call(init.run_install, force=False), 1)
         self.assertIn("cannot install", self.err)
+
+    def test_install_refuses_a_changed_kit_at_the_same_version(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.object(init.config, "crew_home", return_value=home):
+            shim = init.install_kit(False)
+            init.install_kit(False)  # the same source again is fine
+            stale = os.path.join(home, "kit", init.__version__, "crew", "config.py")
+            with open(stale, "a", encoding="utf-8") as fh:
+                fh.write("# stale\n")
+            before = open(shim, encoding="utf-8").read()
+            with self.assertRaises(ValueError):
+                init.install_kit(False)
+            self.assertEqual(open(shim, encoding="utf-8").read(), before)
+            self.assertEqual(self.call(init.run_install, force=False), 1)
+            self.assertIn("differs", self.err)
+            init.install_kit(True)  # --force replaces the stale copy
+            self.assertNotIn("# stale", open(stale, encoding="utf-8").read())
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ SIGNATURES = {
     "find_project": [("start", "POSITIONAL_OR_KEYWORD", E)],
     "load": [("project", "POSITIONAL_OR_KEYWORD", E)],
     "agent": [("cfg", "POSITIONAL_OR_KEYWORD", E), ("agent_id", "POSITIONAL_OR_KEYWORD", E)],
-    "account": [("cfg", "POSITIONAL_OR_KEYWORD", E)],
+    "account": [("cfg", "POSITIONAL_OR_KEYWORD", E), ("pinned", "POSITIONAL_OR_KEYWORD", True)],
     "path_matches": [("rel", "POSITIONAL_OR_KEYWORD", E), ("pattern", "POSITIONAL_OR_KEYWORD", E)],
     "rel_path": [("project", "POSITIONAL_OR_KEYWORD", E), ("path", "POSITIONAL_OR_KEYWORD", E),
                  ("cwd", "POSITIONAL_OR_KEYWORD", E)],
@@ -490,6 +490,57 @@ class TestSessions(Base):
                 self.assertEqual(config.account({"budget": {"account": "cfg"}}), "cfg")
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/Users/x/.claude"}):
             self.assertEqual(config.account(cfg), "claude")
+
+
+class TestConfigDir(Base):
+    def folder(self, name=".claude-shob"):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def cfg(self, value, **budget):
+        return {"budget": dict(config_dir=value, **budget)}
+
+    def test_unset_changes_nothing(self):
+        for cfg in ({}, {"budget": {}}, {"budget": {"config_dir": None}}):
+            self.assertIsNone(config.config_dir(cfg))
+            self.assertIsNone(config.config_dir_error(cfg))
+            self.assertEqual(config.claude_env(cfg), {})
+        self.assertEqual(config.account({"budget": {"config_dir": None}}), "default")
+
+    def test_a_folder_names_the_login_and_wins_over_every_other_name(self):
+        folder = self.folder()
+        cfg = self.cfg(folder, account="cfg-label")
+        with mock.patch.dict(os.environ, {"CREW_ACCOUNT": "env-label", "CLAUDE_CONFIG_DIR": "/Users/x/.claude-other"}):
+            self.assertEqual(config.account(cfg), "shob")
+            # a session that runs in its own login (the status line) does not take the pin
+            self.assertEqual(config.account(cfg, pinned=False), "cfg-label")
+            self.assertEqual(config.account(self.cfg(folder), pinned=False), "env-label")
+        self.assertEqual(config.claude_env(cfg), {"CLAUDE_CONFIG_DIR": folder})
+        self.assertIsNone(config.config_dir_error(cfg))
+
+    def test_tilde_expands_to_an_absolute_folder(self):
+        folder = self.folder()
+        with mock.patch.dict(os.environ, {"HOME": self.tmp}):
+            cfg = self.cfg("~/.claude-shob/")
+            self.assertEqual(config.config_dir(cfg), folder)  # no trailing slash
+            self.assertIsNone(config.config_dir_error(cfg))
+            self.assertEqual(config.claude_env(cfg), {"CLAUDE_CONFIG_DIR": folder})
+            self.assertIn("~/.claude-missing", config.config_dir_error(self.cfg("~/.claude-missing")))
+
+    def test_a_bad_value_is_an_error_and_makes_no_folder(self):
+        file_ = os.path.join(self.tmp, "a-file")
+        with open(file_, "w") as fh:
+            fh.write("x")
+        for bad in ("relative/folder", ".claude-shob", os.path.join(self.tmp, "missing"), file_, "", "/", 5, ["x"]):
+            with self.subTest(value=bad):
+                err = config.config_dir_error(self.cfg(bad))
+                self.assertEqual(err, "budget.config_dir must be an absolute folder that exists: %s" % (bad,))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "missing")))
+        self.assertFalse(os.path.exists("relative/folder"))
+
+    def test_the_default_is_unset(self):
+        self.assertIsNone(config.DEFAULTS["budget"]["config_dir"])
 
 
 class TestResolve(Base):

@@ -41,9 +41,7 @@ struct CrewSetupStage: View {
                     ? "Found on this Mac."
                     : "Not found. Install Claude Code, then open this page again.") { EmptyView() }
             case .kit:
-                SettingsRow("Crew kit", subtitle: step.done
-                    ? "Found at \(step.detail ?? "~/.crew/bin/crew")."
-                    : "Not found. In the app repo, run python3 crew-kit/bin/crew install.") { EmptyView() }
+                SettingsRow("Crew kit", subtitle: kitLine(step)) { EmptyView() }
             case .project:
                 SettingsRow("Project folder", subtitle: step.done
                     ? (step.detail ?? "") + " has a Crew."
@@ -53,6 +51,15 @@ struct CrewSetupStage: View {
                 CrewHandOffRow(state: state).disabled(!console.setup.contains { $0.kind == .project && $0.done })
             }
         }
+    }
+
+    /// A kit that is there but below `CrewRuns.minKit` has a path and is not done: the app refuses to start on it.
+    private func kitLine(_ step: CrewSetupStep) -> String {
+        if step.done { return "Found at \(step.detail ?? "~/.crew/bin/crew")." }
+        guard step.detail != nil else { return "Not found. In the app repo, run python3 crew-kit/bin/crew install." }
+        let found = console.probe.kitVersion.map { "Crew kit \($0) is" } ?? "The Crew kit is"
+        return "\(found) older than this app needs (\(CrewRuns.minKit)). "
+            + "From the branch of this build, run python3 crew-kit/bin/crew install."
     }
 
     /// One segment for each step: done in signal, the step to do now in ember, the rest faint.

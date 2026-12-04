@@ -148,7 +148,7 @@ final class CrewConsoleTests: XCTestCase {
         let claude = home.appendingPathComponent(".local/bin/claude")
         for file in [shim, claude] {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try "#!/bin/sh\n".write(to: file, atomically: true, encoding: .utf8)
+            try (file == shim ? CrewTestFiles.shim() : "#!/bin/sh\n").write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         }
         try crewWriteRoster(project, agents: crewSampleAgents)
@@ -244,6 +244,27 @@ final class CrewConsoleTests: XCTestCase {
         await console.tick()
         XCTAssertEqual(console.setup.map(\.done), [true, false, true, true], "the poll sees a kit that left")
         guard case .setup = console.stage else { return XCTFail("\(console.stage)") }
+    }
+
+    /// A kit below the floor is a kit that is there and not done: the Stage asks to reinstall, and the poll
+    /// sees the new kit when it arrives.
+    func testAKitBelowTheFloorIsASetupStepThatIsNotDone() async throws {
+        makeConsole()
+        XCTAssertEqual(console.stage, .idle)
+        XCTAssertEqual(console.probe, CrewConsole.Probe(claude: true, kit: console.probe.kit, kitVersion: CrewRuns.minKit))
+        let shim = crewHome.appendingPathComponent("bin/crew")
+        try CrewTestFiles.shim(version: "0.1.0").write(to: shim, atomically: true, encoding: .utf8)
+        await console.tick()
+        XCTAssertEqual(console.probe.kitVersion, "0.1.0")
+        XCTAssertEqual(console.setup.map(\.done), [true, false, true, true])
+        XCTAssertNotNil(console.setup[1].detail, "the kit is found, so the row says old and not missing")
+        guard case .setup = console.stage else { return XCTFail("\(console.stage)") }
+        XCTAssertNotNil(runs.start("Task", project: project.path), "and a start is refused on it")
+
+        try CrewTestFiles.shim().write(to: shim, atomically: true, encoding: .utf8)
+        await console.tick()
+        XCTAssertEqual(console.setup.map(\.done), [true, true, true, true])
+        XCTAssertEqual(console.stage, .idle)
     }
 
     func testNoProjectIsASetupStep() {

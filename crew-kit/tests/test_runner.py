@@ -182,6 +182,84 @@ class EnvTests(Case):
         self.assertEqual(config.read_session(sid)["run_id"], env["CREW_RUN_ID"])
 
 
+class ConfigDirTests(Case):
+    """budget.config_dir: every Claude child uses one login, and a bad value refuses the run."""
+
+    def setUp(self):
+        super().setUp()
+        self.login = os.path.join(self.root, ".claude-shob")
+        os.makedirs(self.login)
+        self.pin(self.login)
+
+    def pin(self, value, **more):
+        edit_cfg(self, lambda d: d["budget"].update(config_dir=value, **more))
+
+    def test_child_env_unit(self):
+        parent = {"CLAUDE_CONFIG_DIR": "/parent", "CLAUDE_CODE_OAUTH_TOKEN": "tok", "ANTHROPIC_API_KEY": "k",
+                  "ANTHROPIC_BASE_URL": "u", "PATH": "/bin", "CLAUDE_CODE_SSE_PORT": "1"}
+        self.assertEqual(runner.child_env(parent, {"CLAUDE_CONFIG_DIR": "/chosen", "CREW_AGENT": "nova"}),
+                         {"CLAUDE_CONFIG_DIR": "/chosen", "PATH": "/bin", "CREW_AGENT": "nova"})
+        self.assertEqual(runner.child_env(parent, {"CREW_AGENT": "nova"}),  # no key: as before
+                         {"CLAUDE_CONFIG_DIR": "/parent", "CLAUDE_CODE_OAUTH_TOKEN": "tok", "ANTHROPIC_API_KEY": "k",
+                          "ANTHROPIC_BASE_URL": "u", "PATH": "/bin", "CREW_AGENT": "nova"})
+
+    def test_a_run_uses_the_folder_and_its_name_is_the_account(self):
+        self.pin(self.login, account="cfg-label")  # CREW_ACCOUNT is "tester" in every case
+        dirty = {"CLAUDE_CONFIG_DIR": "/parent", "CLAUDE_CODE_OAUTH_TOKEN": "secret-value",
+                 "ANTHROPIC_API_KEY": "key-value", "ANTHROPIC_AUTH_TOKEN": "t", "ANTHROPIC_BASE_URL": "u"}
+        with mock.patch.dict(os.environ, dirty):
+            code, _, _ = self.call(runner.run_run, self.args(task_id="t-1"))
+        self.assertEqual(code, 0)
+        env = fake_claude.read_record(self.record)[0]["env"]
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], self.login)  # the key beats the parent value
+        self.assertEqual([k for k in env if "TOKEN" in k or k.startswith("ANTHROPIC")], [])
+        self.assertEqual(self.rows("run")[0]["account"], "shob")
+
+    def test_a_tilde_value_expands(self):
+        self.pin("~/.claude-shob")
+        with mock.patch.dict(os.environ, {"HOME": self.root}):
+            self.assertEqual(self.call(runner.run_run, self.args(task_id="t-1"))[0], 0)
+        self.assertEqual(fake_claude.read_record(self.record)[0]["env"]["CLAUDE_CONFIG_DIR"], self.login)
+
+    def test_a_loop_uses_the_folder_too(self):
+        make_l4(self)
+        self.fresh_snapshot()
+        os.environ["FAKE_CLAUDE_CRESULT"] = "no_change"
+        code, _, _ = self.call(runner.run_loop, argparse.Namespace(
+            goal="g", backlog=False, improve=False, until=None, max_iterations=1, max_usd=None, window=None,
+            dry_run=False, quiet=True))
+        self.assertEqual(code, 0)
+        self.assertEqual({r["env"]["CLAUDE_CONFIG_DIR"] for r in fake_claude.read_record(self.record)}, {self.login})
+
+    def test_a_bad_value_refuses_every_run_with_exit_2(self):
+        missing = os.path.join(self.root, "missing")
+        for bad in ("relative", missing, "~/nope", "", 7):
+            self.pin(bad)
+            for dry in (False, True):
+                with self.subTest(value=bad, dry_run=dry):
+                    code, out, err = self.call(runner.run_run, self.args(task_id="t-1", dry_run=dry))
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn("crew: budget.config_dir must be an absolute folder that exists", err)
+            loop = argparse.Namespace(goal="g", backlog=False, improve=False, until=None, max_iterations=1,
+                                      max_usd=None, window=None, dry_run=False, quiet=True)
+            self.assertEqual(self.call(runner.run_loop, loop)[0], 2)
+        self.assertFalse(os.path.exists(self.record))  # claude never started
+        self.assertEqual(self.rows(), [])
+        self.assertFalse(os.path.exists(missing))
+
+    def test_the_model_flag_has_no_rank_check_and_the_caps_bind_the_cost(self):
+        edit_cfg(self, lambda d: d["budget"].update(per_day_usd=1.0, per_task_usd=1.0))
+        # c-api runs on sonnet in crew.json. --model opus is accepted: the opus reserve ($1.00) uses the whole
+        # day cap, so the dollar cap refuses it (exit 5) and the sonnet run, with its $0.30 reserve, goes on.
+        code, _, err = self.call(runner.run_run, self.args(agent="c-api", model="opus", dry_run=True))
+        self.assertEqual(code, 5)
+        self.assertIn("no budget left", err)
+        argv = json.loads(self.call(runner.run_run, self.args(agent="c-api", model="sonnet", dry_run=True))[1]
+                          .splitlines()[0])
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--max-budget-usd") + 1]),
+                         ("sonnet", "0.70"))
+
+
 class ScenarioTests(Case):
     def run_one(self, scenario, **kw):
         os.environ["FAKE_CLAUDE_SCENARIO"] = scenario

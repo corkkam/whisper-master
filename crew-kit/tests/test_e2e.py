@@ -18,7 +18,7 @@ import tempfile
 import time
 import unittest
 
-from crew import events
+from crew import __version__, events
 from tests import fake_claude
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -124,7 +124,7 @@ class E2E(unittest.TestCase):
                     ".claude/agents/c-api.md", "api/INTERFACE.md", "api/DECISIONS.md"):
             self.assertTrue(os.path.isfile(os.path.join(self.project, rel)), rel)
         code, out, _ = self._crew([self.shim, "--version"])
-        self.assertEqual((code, out.strip()), (0, "crew 0.1.0"))
+        self.assertEqual((code, out.strip()), (0, "crew " + __version__))
         cfg = json.loads(fake_claude.read_text(os.path.join(self.project, ".crew", "crew.json")))
         self.assertIn("c-api", [a["id"] for a in cfg["agents"]])
         settings = json.loads(fake_claude.read_text(os.path.join(self.project, ".claude", "settings.json")))

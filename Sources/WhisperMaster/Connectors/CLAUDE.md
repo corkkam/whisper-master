@@ -674,8 +674,9 @@ session, and it never ships, starts or supervises kunai or Shed.
   **A hand-off is never an answer.** While a Crew plan waits, a hand-off starts nothing and says so
   (`CrewRuns.planWaits`): only an Approve click, on the notch card or in the Coding tab, passes
   `--approved`. Every start reads the STOP files and the ledger at the click (`CrewRuns.refusal()`),
-  because the console polls only while the Coding page shows. The child gets an allowlisted environment
-  (`CrewRuns.environment`). `swift test --filter CrewRunsTests` is the lock.
+  because the console polls only while the Coding page shows. The same check refuses a kit below
+  `CrewRuns.minKit` (0.2.0, the first with `budget.config_dir`, which pins the Claude login), read from the
+  shim with no process. The child gets an allowlisted environment (`CrewRuns.environment`). `swift test --filter CrewRunsTests` is the lock.
 - **`list_coding_tasks`** is `.read` and lists the sessions the client already holds
   (`AgentSurfaceController.heldSessions`, kunai's and Shed's, at most 10 rows). It opens no
   socket. It sets the taint flag: titles and status come from another program.
