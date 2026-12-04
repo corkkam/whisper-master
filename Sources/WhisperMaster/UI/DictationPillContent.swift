@@ -49,44 +49,48 @@ struct DictationPillContent: View {
         return false
     }
 
+    /// The one band the notch carries (`NotchBand`). Each `show*` below is a read of it, so two
+    /// are never true at once and no chain here says which sits above which.
+    private var notchBand: NotchBand { state.notchBand }
+
     /// A reminder that has come due — the app's own scheduled alert, which lands
     /// here rather than in Notification Centre. Outranks every hint below it: the
     /// user set it for a moment, and this band is the whole of its delivery.
     /// (`AppState.canShowDueReminderBanner` already yields it to the approval card
     /// and the undelivered hint, and pauses its clock while it does.)
-    private var showDueReminder: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && state.shouldShowDueReminderBanner }
+    private var showDueReminder: Bool { notchBand == .dueReminder }
 
     /// The "note saved / reminder set" confirmation after a spoken command routed
     /// into Notes & Reminders — highest priority, since the paste was suppressed
     /// and this is the user's only feedback that the words went somewhere.
-    private var showCommandConfirmation: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && state.shouldShowCommandConfirmation }
+    private var showCommandConfirmation: Bool { notchBand == .commandConfirmation }
 
     /// The "what's my day" answer — the immediate result of a connector query the
     /// user just asked for. Just under the command confirmation.
-    private var showDaySummary: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && state.shouldShowDaySummary }
+    private var showDaySummary: Bool { notchBand == .daySummary }
 
     /// The "nowhere to paste" hint — the immediate consequence of a dictation
     /// that had no target field.
     /// A write awaiting consent outranks every other banner. Burying a consent card
     /// under a day summary would either lose the write to its timeout or, worse, train
     /// the user to dismiss cards they never read.
-    private var showApproval: Bool { state.approvals.pending != nil }
+    private var showApproval: Bool { notchBand == .approval }
 
     /// A coding agent holding a turn open on a question. Directly below the connector
     /// approval and above everything else, because it is the same kind of thing: a
     /// caller suspended behind a card. It yields to the connector card because that
     /// one denies itself on a timeout, so it is the one that must not wait.
-    private var showAgentAsk: Bool { state.shouldShowAgentAsk }
+    private var showAgentAsk: Bool { notchBand == .agentAsk }
 
     /// The surface the user opened with a tap of the agent key: the session list, or
     /// one session's tail once they went in.
-    private var showAgentGlance: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentGlance }
+    private var showAgentGlance: Bool { notchBand == .agentGlance }
 
     /// Text the assistant wrote for the front app, waiting on a tap. Directly below
     /// the two cards with a caller suspended behind them, because it is consent too:
     /// the tap is what types it. `AppState.shouldShowAgentDraft` already yields it
     /// to both.
-    private var showDraft: Bool { state.shouldShowAgentDraft }
+    private var showDraft: Bool { notchBand == .draft }
 
     /// The draft's text column, at the bar's width: the band takes `.wide`.
     private var draftBodyWidth: CGFloat {
@@ -96,20 +100,15 @@ struct DictationPillContent: View {
     /// A revealed session mid-turn: the slim row, not the panel. See
     /// `AppState.shouldShowAgentWorking` for why a running turn must not hold a
     /// panel-height band open.
-    private var showAgentWorking: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentWorking }
+    private var showAgentWorking: Bool { notchBand == .agentWorking }
 
     /// A Shed agent mid-turn: harness glyph in the left wing, orb in the right. Only
     /// when nothing else owns the band, and it never takes clicks, so the hover panel
     /// still opens over it.
-    private var showShedWorking: Bool {
-        state.agents.shed.hasRunning && !bandIsBanner && !isFailed && state.download == nil
-            && !state.shouldShowLiveTranscript && !state.shouldShowPolishedBeat
-            && !state.shouldShowDeliveredBeat && !state.shouldShowReadyNotice
-            && state.preparingEngine == nil && state.phase == .idle
-    }
+    private var showShedWorking: Bool { notchBand == .shedWorking }
 
     /// The finished turn's answer, as one banner line.
-    private var showAgentReply: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentReply }
+    private var showAgentReply: Bool { notchBand == .agentReply }
 
     /// The agent sessions shown as context under the question. Resolved here as well
     /// as in the panel because the band's thickness depends on whether there are any.
@@ -166,8 +165,8 @@ struct DictationPillContent: View {
     ///
     /// **The lowest rung there is.** It is drawn only in the *row* form, so any
     /// banner that drops the band takes the whole surface and the day steps aside
-    /// without a rule of its own — it is not in `bandIsBanner`, not in
-    /// `notchIsOccupied`, and it never delays or outranks anything. `NowStore`
+    /// without a rule of its own — it is the `NotchBand.ambient` band, which does not block
+    /// the hover panel, and it never delays or outranks anything. `NowStore`
     /// already returns nil when there is nothing inside a horizon, so the common
     /// answer here is nil and the notch stays dark.
     private var nowItem: NowItem? {
@@ -178,17 +177,14 @@ struct DictationPillContent: View {
 
     /// A capture session exists (`MeetingController.holdsCapture`). The notch shows it
     /// whatever else it holds, and `hidePillWhenIdle` and `nowSurfaceEnabled` do not
-    /// govern it. Not in `bandIsBanner`, `notchIsOccupied` or any click path: it is a mark,
-    /// not a band, and the hover panel still opens over it.
+    /// govern it. It is a mark, not a band: it is in no `NotchBand` test and takes no click,
+    /// and the hover panel still opens over it.
     private var holdsCapture: Bool { state.meetings.holdsCapture }
 
     /// The notch at rest during a capture: the meeting mark and nothing else. A `.glyph`
     /// row with no orb, because nothing is running that an orb could claim. Every other
     /// state keeps its own form and the leading mark rides in its leading wing.
-    private var showCaptureOnly: Bool {
-        holdsCapture && !showShedWorking && !bandIsBanner && !isFailed && state.download == nil
-            && !hasContent && !showsReadyNotice
-    }
+    private var showCaptureOnly: Bool { notchBand == .captureOnly }
 
     /// Whether the leading mark owns the leading wing of a row, so the row views leave
     /// it empty and draw their state word as the chip. In a band form the mark sits in
@@ -198,12 +194,7 @@ struct DictationPillContent: View {
     /// Whether the ambient row is the *only* thing on the surface — the notch at
     /// rest with a meeting coming up. Its own branch because there is no orb and
     /// no state word to draw beside it.
-    private var showAmbientOnly: Bool {
-        nowItem != nil && !showShedWorking && !bandIsBanner && !isFailed && state.download == nil
-            && !state.shouldShowLiveTranscript && !state.shouldShowPolishedBeat
-            && !state.shouldShowDeliveredBeat && !state.shouldShowReadyNotice
-            && state.preparingEngine == nil && state.phase == .idle
-    }
+    private var showAmbientOnly: Bool { notchBand == .ambient }
 
     /// The leading slot, wired up. Nil in every band form, so a dropped banner is
     /// never asked to find room for it.
@@ -217,44 +208,37 @@ struct DictationPillContent: View {
             onJoin: onJoin)
     }
 
-    /// Whether the ambient row is showing something clickable, which is the only
-    /// reason the surface takes clicks while it is up. The predicate lives on
-    /// `AppState` so the window's own interactivity guard reads the same answer.
-    private var ambientHasControl: Bool {
-        ambientSlot != nil && state.ambientRowTakesClicks
-    }
-
     /// Read once per render rather than held: the elapsed labels in the context row
     /// only need to be right each time the band repaints, and a stored clock here
     /// would be a second thing to keep ticking.
     private var now: Date { AppClock.now }
 
-    private var showUndelivered: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showCommandConfirmation && !showDaySummary && state.shouldShowUndeliveredBanner }
+    private var showUndelivered: Bool { notchBand == .undelivered }
 
     /// Another session needs a permission, or finished while you were looking
     /// elsewhere. Below every band that carries consent, a schedule, or text that
     /// would otherwise be lost — this is only news.
-    private var showAgentNudge: Bool { state.shouldShowAgentNudge }
+    private var showAgentNudge: Bool { notchBand == .agentNudge }
 
     /// The "learned a word" confirmation — just under the undelivered hint.
-    private var showLearned: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && state.shouldShowLearnedBanner }
+    private var showLearned: Bool { notchBand == .learned }
 
     /// The one-shot "smart cleanup is ready" confirmation — just under the
     /// learned hint. (Model download *progress* never appears here.)
-    private var showCleanupReady: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && state.shouldShowCleanupReadyBanner }
+    private var showCleanupReady: Bool { notchBand == .cleanupReady }
 
     /// A call just started ("take notes?") or a meeting's notes were just filed.
     /// Above the Bluetooth hint: the offer is only useful in the first seconds of
     /// a call, and it retracts on its own.
-    private var showMeeting: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && state.shouldShowMeetingBanner }
+    private var showMeeting: Bool { notchBand == .meeting }
 
     /// The Bluetooth-mic hint takes precedence over the dictation indicator and
     /// uses a taller band to fit its text + button.
-    private var showBanner: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && !showMeeting && state.shouldShowBluetoothBanner }
+    private var showBanner: Bool { notchBand == .bluetooth }
 
     /// A gentle reminder — lower priority than the hints above, shown only when
     /// idle (`AppState.shouldShowReminder` already gates that).
-    private var showReminder: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && !showMeeting && !showBanner && state.shouldShowReminder }
+    private var showReminder: Bool { notchBand == .reminder }
 
     private var bandThickness: CGFloat {
         if showApproval, let approval = state.approvals.pending {
@@ -321,41 +305,12 @@ struct DictationPillContent: View {
     /// The wings are wider than half the notch body (190pt vs ~104pt either side),
     /// so the leading label and trailing orb land outside the camera housing
     /// without any special-casing.
-    private var isNotchRow: Bool {
-        // An agent mid-turn takes the same resting form a dictation does: the
-        // caption in one wing, the orb in the other, at menu-bar height. Rendering
-        // it as a dropped band put a slab of empty black under the bezel with a
-        // caption lost in it — nothing else in the app treats "working" that way.
-        if showAgentWorking || showShedWorking { return true }
-        // The day on its own is a menu-bar row like every other "nothing to read"
-        // state. Dropping a band for one line would put a slab of empty black
-        // under the bezel for the ten minutes before a meeting.
-        if showAmbientOnly || showCaptureOnly { return true }
-        // The notice is a sentence, too long for a wing: it drops a band.
-        if showsReadyNotice { return false }
-        guard bandIsDictation || isDeliveredBadge else { return false }
-        return transcriptModel.isEmpty
-    }
+    private var isNotchRow: Bool { notchBand.form(in: state) == .row }
 
     private var rowThickness: CGFloat { layout.rowThickness(for: geometry) }
 
     private var expandedHeight: CGFloat {
         isNotchRow ? rowThickness : geometry.notchHeight + bandThickness
-    }
-
-    /// Whether one of the banners is what the band is carrying. `band` below picks
-    /// them in this same order; this is the single "not the dictation indicator"
-    /// test the width, thickness and glow all read from.
-    private var bandIsBanner: Bool {
-        showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentWorking || showAgentReply || showDueReminder || showCommandConfirmation || showDaySummary || showUndelivered
-            || showAgentNudge || showLearned || showCleanupReady || showMeeting || showBanner || showReminder
-    }
-
-    /// Whether the band is the *transcript-bearing* dictation indicator. Narrower
-    /// than "not a banner": a failure and a model download both render through
-    /// `DictationStatusView` too, but each has its own width and thickness.
-    private var bandIsDictation: Bool {
-        !bandIsBanner && !isFailed && state.download == nil
     }
 
     /// A tap on the command-confirmation band goes where its target says. `.none` never
@@ -375,9 +330,9 @@ struct DictationPillContent: View {
     /// `.idle` whenever a banner is what's showing: the banners carry their own
     /// meaning and chrome, and lighting the band signal-green behind a Bluetooth
     /// warning would say two different things at once.
-    /// Gated on `bandIsBanner`, not `bandIsDictation`: a failure and a download are
-    /// dictation states that deserve their light (danger, and a quiet signal), even
-    /// though neither carries a transcript.
+    /// Gated on `notchBand.isBanner`: a failure and a download are dictation states that
+    /// deserve their light (danger, and a quiet signal), even though neither carries a
+    /// transcript.
     private var activity: NotchActivity {
         // The agent bands are the two banners that earn light: a finished reply is
         // a delivery (centre signal bloom, like the checkmark's), and a running
@@ -388,13 +343,13 @@ struct DictationPillContent: View {
         // under a full card of text — the design system's own warning about a
         // saturated hue at low alpha over pure black. Its character comes from
         // the rails and the type, not haze.
-        return bandIsBanner ? .idle : NotchActivity.resolve(from: state)
+        return notchBand.isBanner ? .idle : NotchActivity.resolve(from: state)
     }
 
-    /// The Ready notice: the lowest banner rung, drawn by `DictationStatusView`
-    /// after the delivered beat. Read from `activity`, so every band above it,
-    /// and any live work, already wins.
-    private var showsReadyNotice: Bool { activity == .readyNotice }
+    /// The Ready notice: the lowest banner rung (`NotchBand.readyNotice`), drawn by
+    /// `DictationStatusView` after the delivered beat. Every band above it, and any live
+    /// work, already wins.
+    private var showsReadyNotice: Bool { notchBand == .readyNotice }
 
     /// The words the band is carrying, resolved here rather than in the row so the
     /// band's thickness and the row's line count come from the same wrap — no
@@ -417,9 +372,7 @@ struct DictationPillContent: View {
     /// expanded surface, so the expanded width is the right width whenever the
     /// answer is used at all.
     private var transcriptModel: NotchTranscriptModel {
-        guard bandIsDictation,
-              state.shouldShowPolishedBeat,
-              let polished = state.polishedText
+        guard notchBand == .polished, let polished = state.polishedText
         else { return NotchTranscriptModel() }
         return .resolve(
             confirmed: polished,
@@ -437,34 +390,7 @@ struct DictationPillContent: View {
     /// The approval card is the one *banner* that takes the bar: it carries three
     /// buttons alongside its two lines, and at banner width the words and the
     /// answers were competing for the same ~200pt.
-    private var surfaceKind: NotchSurfaceWidth {
-        // The agent panel carries three buttons beside an unbounded command, or a
-        // column of model-authored options. Both need the bar, for the same reason
-        // the connector approval card does.
-        // The reply — collapsed or expanded — takes the bar: "show me the whole
-        // thing" at banner width was a skinny tower of over-wrapped text.
-        // The draft too: a paragraph at banner width is a tower of short lines.
-        if showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentWorking
-            || showAgentReply { return .wide }
-        // The day is a row in the wings, so it needs the bar's width even though
-        // nothing is running — at banner width the title runs under the housing.
-        if showAmbientOnly || showShedWorking { return .wide }
-        // At rest the mark is one dot in a badge-wide surface.
-        if showCaptureOnly { return .glyph }
-        guard bandIsDictation, !showsReadyNotice else { return .banner }
-        return .wide
-    }
-
-    /// The delivered beat: the one dictation state with nothing to read and nothing
-    /// running. It stays in the bar's row (`.wide`, no word), and the orb cross-fades to
-    /// a check in its own slot. A `.glyph` badge put the check behind the camera housing.
-    /// Mirrors `DictationStatusView`'s branch order, which puts the working states first.
-    private var isDeliveredBadge: Bool {
-        !state.shouldShowLiveTranscript
-            && !state.shouldShowPolishedBeat
-            && state.preparingEngine == nil
-            && state.shouldShowDeliveredBeat
-    }
+    private var surfaceKind: NotchSurfaceWidth { notchBand.width }
 
     /// Width of the black surface. The panel itself is always sized for the widest
     /// state, so the surface is framed inside it and centered on the notch.
@@ -556,47 +482,7 @@ struct DictationPillContent: View {
     }
 
     /// Whether the surface should be dropped down and visible.
-    private var isExpanded: Bool {
-        // Hints, the delivered beat, and the polish that runs on after a paste
-        // all show even when idle. The approval card leads that list because it is
-        // the one band with a *caller suspended behind it*: it was only ever on
-        // screen because `isPolishing` happened to be holding the band open for the
-        // agent loop around it, so anything that raised a card outside that window
-        // would have left a write waiting on a question nobody was shown, until it
-        // timed out and denied itself.
-        if showApproval
-            || showAgentAsk
-            || showDraft
-            || showAgentGlance
-            || showAgentWorking
-            || showAgentReply
-            || showDueReminder || showCommandConfirmation || showDaySummary || showUndelivered
-            || showAgentNudge || showLearned || showCleanupReady || showMeeting || showBanner || showReminder
-            || state.shouldShowDeliveredBeat || state.shouldShowLiveTranscript
-            || state.shouldShowPolishedBeat || showsReadyNotice { return true }
-        // The day is not the dictation indicator, so `hidePillWhenIdle` does not
-        // govern it — that switch means "do not show me the app at rest", and this
-        // has its own (`AppState.nowSurfaceEnabled`). Checked before that guard
-        // rather than after, or turning one off would silently disable the other.
-        // The capture mark ignores `hidePillWhenIdle` for the same reason: a recording is
-        // not the dictation indicator, and hiding it would hide a live mic.
-        if showAmbientOnly || showShedWorking || showCaptureOnly { return true }
-        guard hasContent else { return false }
-        if state.phase == .idle && state.hidePillWhenIdle { return false }
-        return true
-    }
-
-    /// Whether any state is worth surfacing at all.
-    private var hasContent: Bool {
-        if showAmbientOnly { return true }
-        if state.download != nil || state.preparingEngine != nil { return true }
-        if state.shouldShowDeliveredBeat { return true }
-        if state.shouldShowLiveTranscript || state.shouldShowPolishedBeat { return true }
-        switch state.phase {
-        case .recording, .preparingModels, .stopping, .failed: return true
-        case .idle: return false
-        }
-    }
+    private var isExpanded: Bool { notchBand.isExpanded(in: state) }
 
     var body: some View {
         let shape = NotchShape(
@@ -662,11 +548,9 @@ struct DictationPillContent: View {
         .clipShape(shape)
         .opacity(isExpanded ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // Only the interactive banners take clicks (the Bluetooth "use built-in"
-        // button, the tappable command confirmation, and the undelivered hint's
-        // Copy button); the dictation indicator stays click-through (the panel
-        // toggles ignoresMouseEvents to match).
-        .allowsHitTesting(showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentReply || showAgentWorking || showAgentNudge || showMeeting || showBanner || (showCommandConfirmation && state.commandConfirmationTarget != .none) || showUndelivered || showDueReminder || answerDocument != nil || ambientHasControl)
+        // Only the bands that take a click are hittable (`NotchBand.row.clicks`), plus the day
+        // item's control while its row is drawn. The dictation line stays click-through.
+        .allowsHitTesting(notchBand.isInteractive(in: state))
         // Appear *instantly* (no animation when expanding), animate only the
         // retract. A spring on the way in read as "the notch appears late" even
         // though the state flips synchronously on key-press. Banners (below) keep
