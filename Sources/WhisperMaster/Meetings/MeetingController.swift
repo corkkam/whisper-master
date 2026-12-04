@@ -337,7 +337,7 @@ final class MeetingController {
             calendarTitle: Self.calendarMeetingTitle(in: state.now.events, at: Date()))
         dismissPrompt()
         lastError = nil
-        let session = MeetingSession(call: call)
+        let session = MeetingSession(call: call, glossary: state.customVocabulary)
         self.session = session
         sessionUserID = state.notesStore.currentUserID
         window.show()
