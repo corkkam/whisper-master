@@ -43,11 +43,9 @@ final class ShedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie, completionHandler: load)
     }
 
-    private static let unavailablePage = """
-        <body style='font:15px -apple-system;margin:48px;color:#888'>
-        Shed is not running on this Mac. Install or start Shed, or set its address in
-        Settings, under Coding agents. Then open this tab again.</body>
-        """
+    // Blank: the tab shows `CodingSetupView` or the Crew console when Shed does not
+    // answer, so this only covers the moment before the next probe flips the tab.
+    private static let unavailablePage = "<body></body>"
 
     // The web view stays on Shed's own origin (scheme, host and port): the cookie is not
     // port-scoped, and the page has the open panel. A clicked web link that leaves Shed

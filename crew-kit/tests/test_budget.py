@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -45,7 +46,8 @@ class PreflightTests(Case):
         p = pre(self)
         res = self.rows("reserve")
         self.assertEqual(len(res), 1)
-        self.assertEqual(set(res[0]), {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd"})
+        self.assertEqual(set(res[0]), {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd", "pid"})
+        self.assertEqual(res[0]["pid"], os.getpid())
         self.assertEqual(res[0]["run_id"], p.run_id)
         sess = config.read_session(p.session_id)
         self.assertEqual(set(sess), {"v", "session", "agent", "project", "task_id", "run_id", "purpose",
@@ -286,6 +288,57 @@ class CommandTests(Case):
         argv = fake_claude.read_record(self.record)[0]["argv"]
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "haiku")
+
+    def login(self, name=".claude-shob", **more):
+        folder = os.path.join(self.root, name)
+        os.makedirs(folder)
+        edit_cfg(self, lambda d: d["budget"].update(config_dir=folder, **more))
+        return folder
+
+    def test_probe_uses_the_folder_and_never_waits_at_a_limit(self):
+        folder = self.login(account="cfg-label")
+        dirty = {"CLAUDE_CONFIG_DIR": "/parent", "CLAUDE_CODE_OAUTH_TOKEN": "secret-value", "ANTHROPIC_API_KEY": "k"}
+        with mock.patch.dict(os.environ, dirty):
+            self.assertTrue(budget.run_probe(self.project, self.cfg()))
+        rec = fake_claude.read_record(self.record)[0]
+        self.assertEqual(rec["env"]["CLAUDE_CONFIG_DIR"], folder)
+        self.assertEqual([k for k in rec["env"] if "TOKEN" in k or k.startswith("ANTHROPIC")], [])
+        argv = rec["argv"]
+        self.assertEqual(argv[argv.index("--settings") + 1], '{"autoContinueAtUsageLimit":false}')
+        self.assertEqual(self.rows("run")[0]["account"], "shob")
+        self.assertIsNotNone(budget.read_snapshot("shob"))  # the reading belongs to the chosen login
+        self.assertIsNone(budget.read_snapshot("tester"))
+
+    def test_probe_without_the_key_keeps_the_parent_login(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/parent", "ANTHROPIC_API_KEY": "k"}):
+            self.assertTrue(budget.run_probe(self.project, self.cfg()))
+        env = fake_claude.read_record(self.record)[0]["env"]
+        self.assertEqual((env["CLAUDE_CONFIG_DIR"], "ANTHROPIC_API_KEY" in env), ("/parent", True))
+
+    def test_probe_refuses_a_bad_folder(self):
+        edit_cfg(self, lambda d: d["budget"].update(config_dir="relative"))
+        code, _, err = self.call(budget.run_budget, self.args(json=True, task=None, runs=None, probe=True))
+        self.assertEqual(code, 2)
+        self.assertIn("crew: budget.config_dir must be an absolute folder that exists: relative", err)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(budget.run_probe(self.project, self.cfg()))
+        self.assertFalse(os.path.exists(self.record))  # claude never started
+        self.assertEqual(self.rows(), [])
+
+    def test_budget_reports_the_folder_name_as_the_account(self):
+        self.login(account="cfg-label")
+        _, out, _ = self.call(budget.run_budget, self.args(json=True, task=None, runs=None, probe=False))
+        self.assertEqual(json.loads(out)["account"], "shob")
+
+    def test_statusline_writes_under_the_login_of_its_own_session(self):
+        self.login()
+        raw = json.dumps({"rate_limits": {"five_hour": {"used_percentage": 5, "resets_at": 9999999999}}})
+        env = {"CLAUDE_CONFIG_DIR": "/Users/x/.claude-other"}
+        with mock.patch.dict(os.environ, env), mock.patch("sys.stdin", io.StringIO(raw)):
+            os.environ.pop("CREW_ACCOUNT")
+            self.assertEqual(self.call(budget.run_statusline, self.args(install=False))[0], 0)
+        self.assertIsNotNone(budget.read_snapshot("other"))
+        self.assertIsNone(budget.read_snapshot("shob"))  # a session in another login does not write the pinned file
 
     def test_probe_skipped_on_overage_and_at_l0(self):
         self.fresh_snapshot(overage=True)

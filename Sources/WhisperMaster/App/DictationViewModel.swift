@@ -151,6 +151,10 @@ final class DictationViewModel {
         self.textInjector = textInjector
         // The Desk's answer to a hand-off is read out like any assistant answer.
         state.agents.onDeskReply = { [weak self] raw in self?.speakDeskReply(raw) }
+        // A Crew run's final text lands like any assistant answer: notch, log, voice.
+        state.agents.crewRuns.onResult = { [weak self] task, text, from in
+            self?.presentAnswer(question: task, answer: text, provenance: from)
+        }
     }
 
     /// Read out the opening sentence of the Desk's reply, the band's own headline.
@@ -1958,7 +1962,10 @@ final class DictationViewModel {
             // dev flag and its own consent, and never offered to a capture kept local.
             coding: .live(agents: state.agents, folderSetting: state.agentDefaultDirectory,
                           consented: FeatureFlags.agentEndpointAvailable && state.deskHandOffAllowed,
-                          staysLocal: keptLocal))
+                          staysLocal: keptLocal,
+                          // The Crew project is the one the console saved (`pinnedProject`), else
+                          // the newest in the events, so the faces need not be on.
+                          crewConsented: FeatureFlags.crewAvailable && state.crewHandOffAllowed))
         // The orb shows the thinking figure while the loop runs — the paste is
         // suppressed, so without it the notch sits silent through a multi-second
         // tool call and reads as having dropped the command. `isPolishing` is what
@@ -2448,6 +2455,10 @@ final class DictationViewModel {
         AgentEndpoint.setAPIKey(nil)
         state.connectedTool.consentedTo = nil
         state.deskHandOffAllowed = false
+        state.crewHandOffAllowed = false
+        // The next account must not approve a plan that this one left waiting. A run already in flight may
+        // keep going and may still end on a new plan or an answer, which shows for whoever is signed in.
+        state.agents.crewRuns.forgetPending()
     }
 
     func pasteLastTranscript() {
