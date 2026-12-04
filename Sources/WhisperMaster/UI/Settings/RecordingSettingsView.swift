@@ -17,10 +17,9 @@ struct RecordingSettingsView: View {
                                 + "Double-tap to keep dictating hands-free.") {
                     hotkeyMenu
                 }
-                if showsFnConflictHint {
-                    fnConflictHint
-                } else if showsFnClaimedNote {
-                    fnClaimedNote
+                fnTapStatusNote
+                if showsOldClaimNote {
+                    oldClaimNote
                 }
                 RowDivider()
                 SettingsRow("Hold-to-talk",
@@ -43,102 +42,90 @@ struct RecordingSettingsView: View {
         }
     }
 
-    // MARK: - fn key conflict
+    // MARK: - The Globe key
 
-    /// The fn key is the default, but macOS may already act on it (emoji picker,
-    /// input-source switch, its own dictation on a double-press). We can't consume
-    /// the key without a HID tap that would break fn+F-key and fn+arrow, so the
-    /// honest fix is to point at the one system setting that clears it.
-    private var showsFnConflictHint: Bool {
-        // `fnConflictToken` is read for its dependency, not its value: the answer
-        // comes from `CFPreferences`, which SwiftUI cannot observe, so touching the
-        // token is what re-evaluates this after our own write.
-        _ = fnConflictToken
-        return state.hotkey == .fn && FnKeyBehavior.conflictsWithPushToTalk
-    }
-
-    /// Shown once the app has taken the Globe key and the setting actually reads back
-    /// as ours. **Changing a system-wide preference silently would be the wrong kind
-    /// of helpful** — the note is how the user finds out it happened, and the button
-    /// beside it is how they undo it.
-    private var showsFnClaimedNote: Bool {
-        _ = fnConflictToken
-        return state.hotkey == .fn && FnKeyBehavior.claimedPreviousBehavior != nil
-    }
-
-    private var fnClaimedNote: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.success)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("The Globe key is yours alone — Typing.sucks turned off "
-                    + "\(FnKeyBehavior.claimDescription) so it can't fire on the "
-                    + "double-tap that latches hands-free.")
-                    .font(Typography.subheadline)
-                    .foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !isSnapshot {
-                    Button("Give it back to macOS") {
-                        FnKeyBehavior.restoreSystemFnBehavior()
-                        fnConflictToken += 1
-                        Analytics.shared.send(.fnKeyClaim(restored: true))
-                    }
-                    .textButton()
-                }
-            }
+    /// What `FnKeyTap` is doing, in plain words. While the tap holds the key the
+    /// line is quiet (no box, no button); when it does not, macOS can also act on the
+    /// Globe key, and the box says so and where to fix it. Not verified on hardware yet.
+    @ViewBuilder
+    private var fnTapStatusNote: some View {
+        switch state.fnKeyTapStatus {
+        case .notNeeded:
+            EmptyView()
+        case .live:
+            Text("While Typing.sucks is open, the Globe key only dictates. "
+                + "Choose another key to keep the macOS Globe action.")
+                .font(Typography.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+        case .needsAccessibility:
+            fnTapWarning("macOS can also open the emoji picker when you press the Globe key. "
+                + "Allow Accessibility and Typing.sucks stops it.")
+        case .failed:
+            fnTapWarning("Typing.sucks cannot hold the Globe key right now, so macOS can also "
+                + "act on it. Switch Accessibility off and on for Typing.sucks, or choose "
+                + "another key.")
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                .fill(Theme.successSoft)
-        )
     }
 
-    /// Bumped after we write the system pref so `showsFnConflictHint` — which reads
-    /// `CFPreferences`, not observable state — is re-evaluated and the hint clears.
-    @State private var fnConflictToken = 0
-    /// Set when the write went through but the setting didn't read back as changed,
-    /// so we say "log out" instead of pretending it worked.
-    @State private var fnFixNeedsLogout = false
-
-    private var fnConflictHint: some View {
+    private func fnTapWarning(_ message: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.warning)
             VStack(alignment: .leading, spacing: 8) {
-                Text("macOS still uses the Globe key — \(FnKeyBehavior.conflictDescription), "
-                    + "including on the double-tap that latches hands-free. "
-                    + "Turn that off and the key is yours alone.")
+                Text(message)
                     .font(Typography.subheadline)
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if fnFixNeedsLogout {
-                    Text("Set, but macOS is still holding the old value — "
-                        + "it'll take effect after you log out and back in.")
-                        .font(Typography.subheadline)
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !isSnapshot {
-                    HStack(spacing: 12) {
-                        Button("Turn it off") {
-                            fnFixNeedsLogout = !FnKeyBehavior.stopSystemFromUsingFnKey()
-                            fnConflictToken += 1
-                        }
-                        .secondaryButton()
-                        Button("Open Keyboard settings") { FnKeyBehavior.openKeyboardSettings() }
-                            .textButton()
+                HStack(spacing: 12) {
+                    Button("Open Accessibility settings") {
+                        PermissionsManager().openAccessibilitySettings()
                     }
+                    .secondaryButton()
+                    Button("Open Keyboard settings") { FnKeyBehavior.openKeyboardSettings() }
+                        .textButton()
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(Theme.warningSoft)
         )
+    }
+
+    /// Bumped after we undo the old claim, so `showsOldClaimNote` — which reads
+    /// `UserDefaults`, not observable state — is re-evaluated and the note clears.
+    @State private var claimToken = 0
+
+    /// True on an install whose earlier build set the system Globe preference.
+    private var showsOldClaimNote: Bool {
+        _ = claimToken
+        return FnKeyBehavior.claimedPreviousBehavior != nil
+    }
+
+    /// One plain note, no success colour: the person is told what an earlier version
+    /// did and can undo it. Nothing writes that preference any more.
+    private var oldClaimNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("An earlier version set a macOS preference for the Globe key. "
+                + "Typing.sucks does not need it now.")
+                .font(Typography.subheadline)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Undo that change") {
+                FnKeyBehavior.restoreSystemFnBehavior()
+                claimToken += 1
+                Analytics.shared.send(.fnKeyClaim(restored: true))
+            }
+            .textButton()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
     }
 
     @ViewBuilder

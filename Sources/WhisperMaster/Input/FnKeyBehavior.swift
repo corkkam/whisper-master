@@ -1,20 +1,17 @@
 import AppKit
 
-/// What macOS itself does when the Globe/**fn** key is pressed.
+/// What macOS itself does when the Globe/**fn** key is pressed, and the undo for the
+/// one change that older builds made to it.
 ///
-/// The fn key is the best push-to-talk key on a MacBook — it's under your thumb
-/// and no app binds it mid-sentence — but the system may already claim it (emoji
-/// picker, input-source switch, or Apple's own dictation on a double-press). Our
-/// monitors are *passive* observers of `flagsChanged`: they see the key without
-/// consuming it, so a system action fires alongside ours. Swallowing the event
-/// would need a HID-level tap that also breaks fn+F-key and fn+arrow behaviour,
-/// which isn't worth it — so instead we detect the collision and say so.
+/// The Globe key's system action (emoji picker, input-source switch, Apple's own
+/// dictation) is stopped by `FnKeyTap`, an event tap that swallows the key while it
+/// is ours. **The app writes no system setting any more.** Builds before the tap set
+/// `AppleFnUsageType` to 0 in `NSGlobalDomain` once, and recorded that they had
+/// (below). This file reads the key and undoes only that recorded write.
 ///
-/// The preference lives in `NSGlobalDomain` as `AppleFnUsageType`. It is read and
-/// written through `CFPreferences` against `kCFPreferencesAnyApplication` rather
-/// than `UserDefaults.standard`: standard *reads* fall through to the global domain
-/// but standard *writes* land in our own app domain, where nothing would ever look
-/// for them, and its cached reads wouldn't reflect our own write.
+/// The preference is read through `CFPreferences` against
+/// `kCFPreferencesAnyApplication` (the global domain our old builds wrote), not
+/// `UserDefaults.standard`, whose writes land in our own app domain.
 enum FnKeyBehavior: Int {
     case doNothing = 0
     case changeInputSource = 1
@@ -23,9 +20,8 @@ enum FnKeyBehavior: Int {
 
     private static let defaultsKey = "AppleFnUsageType" as CFString
 
-    /// The system's current setting. An absent key means macOS is applying its own
-    /// default, which is *not* "do nothing" on any Mac with a Globe key — so treat
-    /// unset as a live conflict rather than quietly assuming we're in the clear.
+    /// The global value, or nil when the key is absent (macOS then applies its own
+    /// default, which is *not* "do nothing" on a Mac with a Globe key).
     static var current: FnKeyBehavior? {
         let value = CFPreferencesCopyValue(
             defaultsKey,
@@ -36,107 +32,69 @@ enum FnKeyBehavior: Int {
         return FnKeyBehavior(rawValue: raw)
     }
 
-    /// Sets "Press 🌐 key to: Do Nothing" so the key belongs to push-to-talk alone —
-    /// the one-tap version of the trip through System Settings that the hint offers
-    /// beside it.
-    ///
-    /// This is the *only* thing that stops the emoji picker from firing on a fn tap
-    /// (and so from firing twice on the hands-free double-tap). Our monitors are
-    /// passive observers of `flagsChanged` and cannot swallow the key; consuming it
-    /// would take a HID-level `CGEventTap` that also breaks fn+F-key and fn+arrow.
-    ///
-    /// Writing another app's domain needs the app to be **un-sandboxed** (it is) and
-    /// still can't be verified from the write itself — `CFPreferencesSynchronize`
-    /// reports the flush, not whether the input-method agent has picked the value up
-    /// — so the caller re-reads `current` and reports what it actually sees.
-    /// - Returns: true if the setting now reads back as `.doNothing`.
-    @discardableResult
-    static func stopSystemFromUsingFnKey() -> Bool {
-        CFPreferencesSetValue(
-            defaultsKey,
-            doNothing.rawValue as CFNumber,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesAnyHost)
-        CFPreferencesSynchronize(
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesAnyHost)
-        // The agents that own the Globe key (HIToolbox / the text-input menu) read
-        // this on a global-preferences change, so nudge them rather than making the
-        // user log out. Best-effort: no reply, and no way to confirm delivery.
-        DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("AppleKeyboardPreferencesChangedNotification"),
-            object: nil,
-            userInfo: nil,
-            deliverImmediately: true)
-        return current == .doNothing
-    }
+    // MARK: - Undoing an old claim
 
-    /// True when pressing fn will also do something of the system's own.
-    static var conflictsWithPushToTalk: Bool {
-        current != .doNothing
-    }
-
-    // MARK: - Claiming the key
-
-    /// Records that *we* turned the system behaviour off, and what it was before.
-    /// Two keys rather than one: "did we do this" has to survive the user setting
-    /// the pref back by hand, or we'd silently re-claim the key every launch and
-    /// there would be no way for them to keep the emoji picker.
+    /// Records that an older build set the key to 0, and what it was before. Two keys
+    /// rather than one so a person who set the pref back by hand is not overruled.
+    /// Nothing writes these any more; they are only read and then cleared.
     private static let claimedKey = "WhisperMaster.fnUsage.claimed.v1"
     private static let previousKey = "WhisperMaster.fnUsage.previous.v1"
 
-    /// What the system did with the Globe key before we claimed it, if we did.
+    /// What the system did with the Globe key before an older build claimed it, if one did.
     static var claimedPreviousBehavior: FnKeyBehavior? {
         guard UserDefaults.standard.bool(forKey: claimedKey) else { return nil }
         return FnKeyBehavior(rawValue: UserDefaults.standard.integer(forKey: previousKey))
     }
 
-    /// Take the Globe key for push-to-talk: set "Press 🌐 key to: Do Nothing" once,
-    /// remembering what it was so it can be handed back.
-    ///
-    /// **Why this is automatic rather than a prompt.** The key is only claimed when
-    /// the user has already chosen fn as their push-to-talk key, and the collision it
-    /// removes isn't cosmetic: the hands-free gesture is a *double*-tap, so on a
-    /// stock Mac latching hands-free opened and closed the emoji picker on the way,
-    /// stealing focus from whatever the dictation was aimed at. Asking permission for
-    /// each of those taps is the wrong shape — the choice of key *is* the consent.
-    ///
-    /// **It happens exactly once.** If the user later puts the emoji picker back, we
-    /// leave it: `claimed` stays true, so this returns without touching anything, and
-    /// the Settings hint takes over offering the manual fix. Reclaiming on every
-    /// launch would be an app overruling a person about their own keyboard.
-    ///
-    /// - Returns: true if this call is what changed the setting.
-    @discardableResult
-    static func claimFnKeyForPushToTalk() -> Bool {
-        guard !UserDefaults.standard.bool(forKey: claimedKey) else { return false }
-        guard let previous = current else {
-            // Unset means macOS is applying its own (non-"do nothing") default, so
-            // there *is* a conflict — but we don't know which behaviour to hand back.
-            // Claim it and record the emoji picker, which is that default.
-            UserDefaults.standard.set(true, forKey: claimedKey)
-            UserDefaults.standard.set(showEmoji.rawValue, forKey: previousKey)
-            return stopSystemFromUsingFnKey()
-        }
-        guard previous != .doNothing else { return false }
-        UserDefaults.standard.set(true, forKey: claimedKey)
-        UserDefaults.standard.set(previous.rawValue, forKey: previousKey)
-        return stopSystemFromUsingFnKey()
+    /// What `restoreSystemFnBehavior()` does to the system key, as a pure decision.
+    enum RestoreStep: Equatable {
+        /// No recorded claim: the value, if any, is not ours to touch.
+        case nothing
+        /// A claim is recorded but the global value is no longer 0, so a person or
+        /// another tool has set it since. Drop our record, leave the value.
+        case clearClaimOnly
+        /// The key was absent before we wrote 0. Delete it.
+        case deleteKey
+        /// The key held this value before we wrote 0. Put it back.
+        case write(FnKeyBehavior)
     }
 
-    /// Give the Globe key back to macOS — the undo for `claimFnKeyForPushToTalk`,
-    /// offered in Recording settings so a claim we made automatically is always one
-    /// click from being reversed.
+    static func restoreStep(claimed: Bool, previous: FnKeyBehavior, current: FnKeyBehavior?) -> RestoreStep {
+        guard claimed else { return .nothing }
+        guard current == .doNothing else { return .clearClaimOnly }
+        return previous == .showEmoji ? .deleteKey : .write(previous)
+    }
+
+    /// Undo the one write our older builds made, and only that write: it acts only
+    /// when the claim is recorded and the global value is still 0. A claim recorded
+    /// when the key was absent (or was the emoji picker, macOS's default) deletes the
+    /// key; any other recorded value is written back. Both claim records are cleared.
     ///
-    /// - Returns: true if the setting now reads back as the restored behaviour.
+    /// Not verified on hardware yet: whether a running HIToolbox picks the change up
+    /// before the next login.
     @discardableResult
-    static func restoreSystemFnBehavior() -> Bool {
-        let previous = claimedPreviousBehavior ?? .showEmoji
+    static func restoreSystemFnBehavior() -> RestoreStep {
+        let step = restoreStep(
+            claimed: UserDefaults.standard.bool(forKey: claimedKey),
+            previous: claimedPreviousBehavior ?? .showEmoji,
+            current: current)
+        switch step {
+        case .deleteKey: setGlobal(nil)
+        case let .write(behavior): setGlobal(behavior.rawValue as CFNumber)
+        case .nothing, .clearClaimOnly: break
+        }
+        if step != .nothing {
+            UserDefaults.standard.removeObject(forKey: claimedKey)
+            UserDefaults.standard.removeObject(forKey: previousKey)
+        }
+        return step
+    }
+
+    /// Sets the global value, or deletes the key when `value` is nil.
+    private static func setGlobal(_ value: CFPropertyList?) {
         CFPreferencesSetValue(
             defaultsKey,
-            previous.rawValue as CFNumber,
+            value,
             kCFPreferencesAnyApplication,
             kCFPreferencesCurrentUser,
             kCFPreferencesAnyHost)
@@ -144,35 +102,13 @@ enum FnKeyBehavior: Int {
             kCFPreferencesAnyApplication,
             kCFPreferencesCurrentUser,
             kCFPreferencesAnyHost)
+        // Best-effort nudge to the agents that read the setting. No reply, and no
+        // way to confirm delivery.
         DistributedNotificationCenter.default().postNotificationName(
             NSNotification.Name("AppleKeyboardPreferencesChangedNotification"),
             object: nil,
             userInfo: nil,
             deliverImmediately: true)
-        // Forget the claim either way: the user has asked for the system behaviour
-        // back, and leaving the flag set would let a later launch reclaim it.
-        UserDefaults.standard.set(false, forKey: claimedKey)
-        return current == previous
-    }
-
-    /// One line naming what we took, for the settings hint after a claim.
-    static var claimDescription: String {
-        switch claimedPreviousBehavior {
-        case .changeInputSource: "switching your input source"
-        case .startDictation: "Apple's own dictation"
-        default: "the emoji picker"
-        }
-    }
-
-    /// One line naming what else the key currently does, for the settings hint.
-    static var conflictDescription: String {
-        switch current {
-        case .changeInputSource: "it also switches your input source"
-        case .showEmoji: "it also opens the emoji picker"
-        case .startDictation: "it also starts Apple's dictation"
-        case .doNothing: ""
-        case nil: "macOS may also act on it"
-        }
     }
 
     /// Opens System Settings on the Keyboard pane, where "Press 🌐 key to" lives.

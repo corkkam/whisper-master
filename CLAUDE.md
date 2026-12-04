@@ -840,7 +840,8 @@ shortcut at all**.
   the *release* (`agentTapMaxHold`, 0.35s) rather than by delaying the start, because
   starting on the press is what keeps the first word of a real dictation.
   **Off by default**: reserving a modifier on every Mac for a server almost nobody
-  runs is exactly the quiet imposition the fn-claim rules exist to prevent. A key that
+  runs is exactly the quiet imposition the Globe-key rules exist to prevent (while fn
+  is a hotkey, `FnKeyTap` takes the key from macOS). A key that
   collides with push-to-talk resolves to nil (`effectiveAgentHotkey`) and the monitor
   comes down — dictation wins, and Settings says so rather than leaving a picker that
   silently does nothing.
@@ -906,7 +907,7 @@ One push-to-talk key (`WhisperMaster.hotkey.v1`, default Globe/`fn`) with three
 gestures — hold, double-tap to latch hands-free, double-tap again to stop — plus
 the held **fn + control** chord that is the single entry point to the assistant.
 Details (`HotkeyGesture`, `ModifierChordMonitor`, `routeCommandCapture`'s three
-tiers, the one-time `AppleFnUsageType` claim):
+tiers, `FnKeyTap` — the event tap that holds the Globe key while it is a hotkey, and the undo for the old one-time `AppleFnUsageType` claim):
 **`Sources/WhisperMaster/Input/CLAUDE.md`**.
 
 **⚠️ Holding the push-to-talk key dictates and does nothing else — no path may
