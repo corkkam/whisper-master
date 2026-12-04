@@ -149,6 +149,29 @@ struct MeetingNotesGenerator {
         return [warning, model, notesFooter].compactMap { $0 }.joined(separator: "\n\n") + own
     }
 
+    /// What the user has typed under "## My notes" in a note body: the text after the
+    /// last "\n\n## My notes\n", the same split `finalBody` uses. Empty when there is
+    /// none. The notes pass reads it from the stored note when it writes, so what the
+    /// user typed while the model ran is kept.
+    static func ownNotesBlock(in body: String) -> String {
+        guard let split = body.range(of: "\n\n" + ownNotesHeading + "\n", options: .backwards) else { return "" }
+        return String(body[split.upperBound...])
+    }
+
+    /// The body the notes pass writes over the placeholder. `finalNotes` is called with
+    /// no own notes; the block comes from `currentBody`, the note as stored at write time.
+    static func passBody(_ outcome: Outcome, currentBody: String, warning: String?, hasAudio: Bool) -> String {
+        let own = ownNotesBlock(in: currentBody)
+        switch outcome {
+        case .notes(let notes):
+            return appendingOwnNotes(finalBody(notes: notes, warning: warning), own)
+        case .nothingClear:
+            return nothingClearBody(ownNotes: own, warning: warning, hasAudio: hasAudio)
+        case .failed:
+            return notesFailedBody(ownNotes: own, warning: warning, hasAudio: hasAudio)
+        }
+    }
+
     /// Split a rendered transcript into map chunks on turn boundaries.
     static func chunks(_ transcript: String, maxWords: Int = chunkWords) -> [String] {
         let turns = transcript.components(separatedBy: "\n\n").filter { !$0.isEmpty }
