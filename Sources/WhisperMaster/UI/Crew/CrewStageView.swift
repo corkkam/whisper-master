@@ -492,7 +492,7 @@ struct CrewStageView: View {
             CrewConstellation(items: team, asleep: true, compact: true)
             if !console.stoppedByApp {
                 HStack(spacing: 12) {
-                    Text((console.stopInfo ?? CrewStop(at: nil, word: "", byApp: false)).summary(now: Date()))
+                    Text((console.stopInfo ?? CrewStop(at: nil, word: "", byApp: false)).summary(now: AppClock.now))
                         .font(Typography.monoSmall)
                         .foregroundStyle(CrewInk.secondary)
                         .lineLimit(2)

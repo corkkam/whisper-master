@@ -1568,6 +1568,8 @@ enum SnapshotMode {
     /// reads files, runs the kit and polls, so none of that starts here: each state is seeded
     /// through `seedCrewConsole`, and the view reads only what was seeded.
     private static func renderCrewConsole(_ dir: URL, viewModel: DictationViewModel) {
+        // The foreign STOP line reads the clock. Pin it for that one shot, so two runs write the same bytes.
+        defer { AppClock.pinned = nil }
         let draft = "Review the settings page and add a toggle"
         let shots: [(name: String, shot: CrewShot, width: CGFloat, open: Bool, draft: String)] = [
             ("setup", .setup, 1100, false, ""),
@@ -1589,6 +1591,7 @@ enum SnapshotMode {
         for (name, shot, width, open, text) in shots {
             let state = AppState()
             seedCrewConsole(state, shot)
+            AppClock.pinned = shot == .stoppedForeign ? snapshotNow : nil
             render(
                 VStack(alignment: .leading, spacing: 26) {
                     VStack(alignment: .leading, spacing: 7) {
@@ -1739,7 +1742,7 @@ enum SnapshotMode {
             extras.stopped = shot == .stopped || shot == .stoppedForeign
             if shot == .stopped { extras.stopInfo = CrewStop(at: now.addingTimeInterval(-300), word: "app", byApp: true) }
             if shot == .stoppedForeign {
-                extras.stopInfo = CrewStop(at: now.addingTimeInterval(-600), word: "account-pin", byApp: false)
+                extras.stopInfo = CrewStop(at: snapshotNow.addingTimeInterval(-600), word: "account-pin", byApp: false)
             }
             state.agents.crew.seedTeamForSnapshot(project: project, team: members, extras)
         }

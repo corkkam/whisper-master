@@ -5,7 +5,8 @@
 #   bash Scripts/crew-console-live.sh [setup | hashes | all]
 #
 # setup   makes the stub kit, a project with a pinned crew.json and a login folder under $CREW_HOME.
-# hashes  prints the sha256 of the real ~/.crew/STOP, the real events file and the typing-sucks crew.json.
+# hashes  prints the sha256 of the real ~/.crew/STOP, the real events file, the typing-sucks crew.json and ledger,
+#         and of the typing-sucks task folder names.
 # all     (the default) hashes, setup, the checklist, a wait for Enter, and the hashes again. The two sets
 #         of hashes must match: this run changed nothing real.
 #
@@ -47,6 +48,8 @@ hashes() {
   echo "STOP        $(hash_of "$real_home/STOP")"
   echo "events      $(hash_of "$real_home/events.jsonl")"
   echo "crew.json   $(hash_of "$typing_sucks/.crew/crew.json")"
+  echo "ledger      $(hash_of "$typing_sucks/.crew/ledger.jsonl")"
+  echo "tasks       $(ls -1 "$typing_sucks/.crew/tasks" 2>/dev/null | shasum -a 256 | cut -d' ' -f1)"
 }
 
 setup() {
@@ -116,6 +119,8 @@ EOF
       esac
       shift
     done
+    # A run writes a ledger row and a task folder into the folder it starts in. Refuse any folder but the live project.
+    case "$(pwd -P)" in "$here/live/"*) ;; *) echo "crew: the stub runs only inside $here/live" >&2; exit 2 ;; esac
     if [ "$dry" = 1 ]; then
       echo "[\"/u/.local/bin/claude\", \"-p\", \"--max-budget-usd\", \"$capusd\", \"--model\", \"$model\", \"--effort\", \"$effort\"]"
       echo "[crew] task_id=t-live run_id=r-live level=$level cap_usd=$capusd approved=false purpose=task"
@@ -161,7 +166,8 @@ Launch the Dev build from THIS Terminal (not from Claude Code), with the same CR
 
 In the app: Coding, project menu, Add folder, choose
   $project
-(Add folder saves that path in the Dev build's own list.) Then check:
+(Add folder saves that path in the Dev build's own list.) Do not pick the real typing-sucks project: the stub
+refuses to run outside that folder. Then check:
 
   1. The header chip says "Runs as login". Edit $project/.crew/crew.json: remove the budget.config_dir line.
      Within 2 s the chip says "Login not pinned", the task box locks and offers a Copy button. Put the line back: it clears.

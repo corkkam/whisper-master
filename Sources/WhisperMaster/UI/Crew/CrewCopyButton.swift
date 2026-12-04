@@ -16,5 +16,12 @@ struct CrewCopyButton: View {
         }
         .outlinedButton()
         .onChange(of: text) { _, _ in copied = false }
+        // The label goes back after two seconds. The task ends on its own if the view goes away.
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
+        .accessibilityHint("Copies the command to the clipboard")
     }
 }
