@@ -190,7 +190,7 @@ actor CrewHistory {
             else { continue }
             index += 1
             let runID = row["run_id"] as? String
-            let taskID = (row["task_id"] as? String).flatMap(Self.isSafe)
+            let taskID = (row["task_id"] as? String).flatMap(Self.taskID)
             switch kind {
             case "reserve":
                 if let runID { reserves[runID] = (at, (row["pid"] as? Int).flatMap { Int32(exactly: $0) }.flatMap { $0 > 0 ? $0 : nil }) }
@@ -281,6 +281,12 @@ actor CrewHistory {
 
     private static func taskPath(_ project: String, _ task: String) -> String {
         (project as NSString).appendingPathComponent(".crew/tasks/" + task)
+    }
+
+    /// A task id as the kit accepts it (`TASK_ID_RE` in `crew/route.py`), or nil. It becomes part of a path
+    /// and of an argument, whether it comes from the ledger or from the lead's own stdout.
+    static func taskID(_ id: String) -> String? {
+        id.range(of: "\\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\z", options: .regularExpression) != nil ? id : nil
     }
 
     /// A ledger id becomes part of a path, so it must be one plain name.

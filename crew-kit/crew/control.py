@@ -24,17 +24,17 @@ def _project(need: bool = True):
 
 
 # Set in a run and in a Claude Code session. A pty wrapper gives an agent a TTY, so the TTY alone proves nothing.
-# shortcut: `env -u` strips these, so this raises the bar and does not close it; a nonce that only the
-# owner's terminal holds would close it, if agents start to do that.
+# shortcut: `env -u` strips these, so this raises the bar and does not close it (the red line in redlines.py denies
+# the plain spellings); a nonce that only the owner's terminal holds would close it, if agents start to do that.
 AGENT_ENV = ("CREW_AGENT", "CREW_RUN_ID", "CREW_TASK_ID", "CLAUDECODE")
 
 
 def _person(cmd: str) -> bool:
     """Only a person at a terminal may run this command. The Bash tool of an agent has no TTY."""
-    for name in AGENT_ENV:
-        if os.environ.get(name):
-            _err("crew: %s needs a person, and %s says an agent session runs this" % (cmd, name))
-            return False
+    if any(os.environ.get(name) for name in AGENT_ENV):
+        # The text must not name the variable: that tells an agent what to unset.
+        _err("crew: %s needs a person, and the environment says an agent session runs this" % cmd)
+        return False
     try:
         if sys.stdin.isatty():
             return True

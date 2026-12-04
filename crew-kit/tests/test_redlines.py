@@ -150,6 +150,39 @@ class RedlineTests(unittest.TestCase):
                              "python3 script.py", "cat scripts/run.sh", "git log -- script", "echo script -q",
                              'git commit -m "script -q /dev/null crew autonomy L3"'])
 
+    def test_wrappers_with_a_value_and_shell_keywords_do_not_hide_a_red_line(self):
+        # review of PR 103: an option that takes a value, a wrapper that was not listed, a shell keyword, a brace,
+        # "!", python by path and "script" with no space after it all got past the command-position rule
+        agent_env = "-u CREW_AGENT -u CREW_RUN_ID -u CREW_TASK_ID -u CLAUDECODE"
+        self.assert_denied([
+            "env %s /usr/bin/script -q /dev/null ~/.crew/bin/crew resume" % agent_env,
+            "env %s /usr/bin/script -q /dev/null crew autonomy L1" % agent_env,
+            "env -u X script -q /dev/null crew autonomy L3", "env -u X claude -p hi",
+            "nice -n 10 crew autonomy L5 --days 7", "nice -n 10 claude -p hi", "sudo -u me crew config set task_cap_usd 9",
+            "sudo -u me script -q /dev/null crew autonomy L3", "env -C /tmp crew resume", "env -i crew autonomy L5",
+            "env -u A -u B env -u C crew resume", "nice -n 5 env -u A sudo -u me crew resume",
+            "env -u CLAUDECODE crew config set task_cap_usd 9",
+            "caffeinate crew config set task_cap_usd 9", "caffeinate script -q /dev/null crew autonomy L3",
+            "arch -arm64 crew config set task_cap_usd 9", "arch -arm64 script -q /dev/null crew autonomy L3",
+            "stdbuf -oL crew config set task_cap_usd 9", "unbuffer crew config set task_cap_usd 9",
+            "timeout 5 crew config set task_cap_usd 9", "timeout -s KILL 5 crew config set task_cap_usd 9",
+            "timeout 5 script -q /dev/null crew autonomy L3",
+            "caffeinate script -q /dev/null env %s crew autonomy L5 --days 7" % agent_env,
+            "if true; then crew config set task_cap_usd 9; fi", "if true; then script -q /dev/null crew resume; fi",
+            "for i in 1; do crew config set task_cap_usd 9; done", "while true; do crew autonomy L5; done",
+            "until false; do crew resume; done", "if x; then\ncrew resume\nfi", "x; else crew resume",
+            "{ crew autonomy L5 --days 7; }", "{ script -q /dev/null crew autonomy L3; }",
+            "! crew config set task_cap_usd 9", "echo hi | script", "script;", "script",
+            "cd crew-kit && python3 bin/crew config set task_cap_usd 9", "python3 crew-kit/bin/crew config set task_cap_usd 9",
+            "python3 -mcrew.cli config set task_cap_usd 9", "python3 -W ignore -m crew.cli config set task_cap_usd 9",
+            "/usr/bin/python3 -m crew.cli config set task_cap_usd 9"])
+        self.assert_allowed(["bash Scripts/dev-install.sh", "npm run script", "swift test", "cat scripts/x.sh",
+                             "git diff -- Scripts/", "rg config", "git config --get user.name", "env -u FOO echo hi",
+                             "git log -- script", "python3 script.py", "echo env -u x script", "./script.sh",
+                             "nice -n 10 make", "sudo -u me ls", "timeout 5 make test", "caffeinate swift build",
+                             "arch -arm64 swift test", "env -u FOO swift test", "python3 -W ignore -m unittest discover",
+                             "git commit -m 'crew config notes'", "make !crew config"])
+
     def test_deletes_of_work_in_every_spelling(self):
         # review kit-safety 7
         self.assert_denied(["rm -r -f ../wt", "rm --recursive --force x", "rm -Rf x", "git clean -d -f",
@@ -167,7 +200,11 @@ class RedlineTests(unittest.TestCase):
     def test_no_catastrophic_backtracking(self):
         # review kit-safety 6: 60 repeated "-C" tokens must not hang the guard
         cmds = ["git" + " -C" * 60 + " x", "git" + " -C" * 60 + " x; git push origin dev",
-                "gh" + " -R" * 60 + " x", "git" + " --x" * 60 + " Z", "env" + " -x" * 60 + " Z"]
+                "gh" + " -R" * 60 + " x", "git" + " --x" * 60 + " Z", "env" + " -x" * 60 + " Z",
+                # an option value that is itself a wrapper: both readings must not both continue
+                "env" + " -x env" * 60 + " Z", "env" + " -u /usr/bin/env" * 60 + " Z", "nice" + " -n timeout" * 60 + " Z",
+                "timeout" + " -s 5" * 60 + " Z", "python3" + " -W" * 60 + " Z", "python3" + " -W x" * 60 + " Z",
+                "if " * 60 + "Z", "env -i " * 60 + "Z"]
         start = time.perf_counter()
         for cmd in cmds:
             redlines.check(cmd, [])

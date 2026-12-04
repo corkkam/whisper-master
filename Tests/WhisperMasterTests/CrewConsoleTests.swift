@@ -320,10 +320,98 @@ final class CrewConsoleTests: XCTestCase {
         await console.tick()
         console.selectedTaskID = "t-term"
         console.approve()
-        XCTAssertEqual(console.notice, CrewConsole.planWaits)
+        XCTAssertEqual(console.notice, CrewRuns.planWaits)
         XCTAssertEqual(run.calls.count, 1, "nothing started")
         XCTAssertEqual(runs.pending?.taskID, "t-mine", "the app's own plan and its card stay")
         XCTAssertNotNil(runs.card)
+    }
+
+    /// The voice hand-off and the notch Approve call `CrewRuns` and never the console: both are refused by
+    /// the same check that refuses Send.
+    func testStopAndATerminalRunRefuseTheVoiceHandOffAndTheNotchApprove() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}")
+        console.send("Cut the latency")
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
+
+        try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
+        await console.tick()
+        XCTAssertTrue(console.external)
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(runs.pending?.taskID, "t-9", "no second writer beside a run from a terminal")
+        XCTAssertNotNil(runs.card)
+        XCTAssertEqual(run.calls.count, 1)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.planWaits)
+        console.approve()
+        XCTAssertEqual(console.notice, CrewRuns.terminalRunNotice)
+        XCTAssertEqual(run.calls.count, 1)
+
+        // The terminal run ends and STOP is set: the console, the notch and the voice are all refused.
+        try append(ledgerRow("t-term", "r-9", result: "changed", at: "2026-12-03T11:55:00.000Z"))
+        await console.tick()
+        XCTAssertFalse(console.external)
+        crew.stopAll()
+        await crew.step()
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(runs.pending?.taskID, "t-9", "the waiting plan does not vanish under STOP")
+        XCTAssertEqual(runs.approvePending(), CrewRuns.allStoppedNotice)
+        console.approve()
+        XCTAssertEqual(console.notice, CrewRuns.allStoppedNotice)
+        XCTAssertEqual(run.calls.count, 1)
+
+        console.resume()
+        await crew.step()
+        runs.answer(choice, selected: [CrewRuns.approve])
+        await runs.job?.value
+        XCTAssertEqual(run.calls.count, 2)
+        XCTAssertEqual(Array(try XCTUnwrap(run.calls.last).arguments.suffix(3)), ["--task-id", "t-9", "--approved"])
+    }
+
+    /// The plan was approved in a terminal, as the lead's text says to do: Approve here must not run it a
+    /// second time, and the notch card goes.
+    func testAPlanThatATerminalApprovedIsDroppedAndApproveCannotRunItAgain() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "Plan.\n{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}")
+        console.send("Cut the latency")
+        await runs.job?.value
+        await console.job?.value
+        XCTAssertNotNil(runs.card)
+        try append(ledgerRow("t-9", "r-1", result: "needs_approval", at: "2026-12-03T11:00:00.000Z"))
+        await console.tick()
+        XCTAssertEqual(runs.pending?.taskID, "t-9", "the ledger shows it waiting")
+        guard case .deciding = console.stage else { return XCTFail("\(console.stage)") }
+
+        try append(reserveRow("t-9", "r-2", at: "2026-12-03T11:30:00.000Z"))
+        try append(ledgerRow("t-9", "r-2", result: "changed", at: "2026-12-03T11:40:00.000Z"))
+        await console.tick()
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.ask)
+        XCTAssertNotEqual(console.stage, .running)
+        console.selectedTaskID = "t-9"
+        guard case .finished(let task) = console.stage else { return XCTFail("\(console.stage)") }
+        XCTAssertEqual(task.state, .changed)
+        console.approve()
+        XCTAssertEqual(run.calls.count, 1, "the finished task did not run again")
+    }
+
+    func testAnApproveClickActsOnThePlanItShowedAndOnNoOther() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}")
+        console.send("Cut the latency")
+        await runs.job?.value
+        console.approve(taskID: "t-other")
+        XCTAssertEqual(run.calls.count, 1, "the focus is not the plan that the button showed")
+        XCTAssertNotNil(runs.pending)
+        console.approve(taskID: "t-9")
+        await runs.job?.value
+        XCTAssertEqual(run.calls.count, 2)
     }
 
     func testTheRunThisAppStartedIsTheRunningStage() {
@@ -390,7 +478,7 @@ final class CrewConsoleTests: XCTestCase {
         guard case .deciding(let early) = console.stage else { return XCTFail("\(console.stage)") }
         XCTAssertEqual(early.id, "t-9")
         console.send("A second task")
-        XCTAssertEqual(console.notice, "The Crew has a plan that waits for you.", "Send does not answer for the person")
+        XCTAssertEqual(console.notice, CrewRuns.planWaits, "Send does not answer for the person")
 
         try append(ledgerRow("t-9", "r-1", result: "needs_approval"))
         await console.tick()

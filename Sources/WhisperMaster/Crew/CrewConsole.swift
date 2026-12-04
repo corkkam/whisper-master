@@ -54,7 +54,7 @@ final class CrewConsole {
     }
 
     nonisolated static let noPlan = "No plan on disk"
-    nonisolated static let planWaits = "The Crew has a plan that waits for you."
+    nonisolated static let chooseProject = "Choose a project first."
     /// How long the ledger may still show the run that this app just ended as open.
     nonisolated static let settleSeconds = 10.0
     nonisolated static let pollSeconds = 2.0
@@ -211,6 +211,9 @@ final class CrewConsole {
         agents.pinnedProject = saved.project
         runs.depth = saved.depth
         runs.onEnd = { [weak self] in self?.runEnded() }
+        // The facts that `CrewRuns.refusal()` needs, so the voice hand-off and the notch card are refused too.
+        runs.allStopped = { [weak self] in self?.isStopped ?? false }
+        runs.terminalRun = { [weak self] in self?.external ?? false }
     }
 
     // MARK: Lifecycle
@@ -259,9 +262,13 @@ final class CrewConsole {
     }
 
     private func readHistory(_ project: String) async {
+        // A plan that this app took while the read ran may be newer than the read, so only a plan that
+        // it already held before the read is checked against it.
+        let held = runs.pending?.taskID
         let snapshot = await history.read(project: project, dismissed: Set(prefs.dismissed), now: clock())
         guard project == self.project else { return }  // the project changed during the read
         if snapshot.tasks != tasks { tasks = snapshot.tasks }
+        if let held, runs.pending?.taskID == held { runs.reconcile(snapshot.tasks, project: project) }
         if snapshot.inFlight != inFlight { inFlight = snapshot.inFlight }
         if settlingUntil != nil, !snapshot.inFlight || !settling { settlingUntil = nil }
     }
@@ -341,42 +348,27 @@ final class CrewConsole {
                         state: .waiting, at: clock(), costUSD: 0, runCount: 1)
     }
 
-    /// Why Send does nothing, or nil.
-    private var sendRefusal: String? {
-        if project == nil { return "Choose a project first." }
-        if isStopped { return "Every Crew run is stopped. Resume first." }
-        if external, runs.running == nil { return "A run from a terminal is working in this project." }
-        return nil
-    }
-
+    /// Send a new task. `CrewRuns.start` refuses it while a plan waits, a run works, or every run is stopped.
     func send(_ text: String) {
         notice = nil
-        if let refusal = sendRefusal ?? (runs.pending != nil ? Self.planWaits : nil) {
-            notice = refusal
-        } else if let project, let refusal = runs.start(text, project: project) {
-            notice = refusal
+        if let project {
+            if let refusal = runs.start(text, project: project) { notice = refusal } else { selectedTaskID = nil }
         } else {
-            selectedTaskID = nil
+            notice = Self.chooseProject
         }
     }
 
-    /// Approve the plan the Stage shows. A note goes with it as the answer to the open question.
-    func approve(note: String = "") {
+    /// Approve the plan the Stage shows. A note goes with it as the answer to the open question. `taskID`
+    /// is the plan the button showed: a click acts on that plan only, never on a focus that a poll changed.
+    func approve(note: String = "", taskID: String? = nil) {
         notice = nil
-        guard let task = focus, task.state == .waiting || task.id == runs.pending?.taskID else { return }
-        if let refusal = sendRefusal { notice = refusal; return }
+        guard let task = focus, taskID == nil || taskID == task.id,
+              task.state == .waiting || task.id == runs.pending?.taskID else { return }
+        if project == nil { notice = Self.chooseProject; return }
         let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
         var refusal: String?
         if runs.pending?.taskID == task.id {
-            if runs.running != nil {
-                refusal = CrewRuns.busy
-            } else if !text.isEmpty {
-                refusal = runs.start(text, project: task.project)
-            } else if case .choice(let choice)? = runs.card {
-                runs.answer(choice, selected: [CrewRuns.approve])
-            }
-        } else if runs.pending != nil {
-            refusal = Self.planWaits  // the app's own waiting plan and its card would be dropped
+            refusal = runs.approvePending(answer: text)
         } else if let goal = task.plan?.goal ?? task.plan?.title {
             refusal = runs.approveExisting(taskID: task.id, project: task.project, goal: goal, answer: text)
         } else {
@@ -390,9 +382,7 @@ final class CrewConsole {
     /// Set the plan aside. The app writes nothing into the project: the choice is a pref.
     func notNow() {
         guard let task = focus, task.state == .waiting || task.id == runs.pending?.taskID else { return }
-        if runs.pending?.taskID == task.id, case .choice(let choice)? = runs.card {
-            runs.answer(choice, selected: [CrewRuns.notNow])
-        }
+        if runs.pending?.taskID == task.id { runs.forgetPending() }
         update { $0.dismiss(task.id) }
         if let index = tasks.firstIndex(where: { $0.id == task.id }), tasks[index].needsYou { tasks[index].needsYou = false }
         selectedTaskID = nil

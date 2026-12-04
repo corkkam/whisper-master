@@ -7,10 +7,12 @@ import Observation
 ///
 /// - One run at a time, because the crew has one writer.
 /// - A run that ends with `needs_approval` becomes `pending` and raises a choice card
-///   (`ask`). **Approve and continue**, or a task handed off while the run waits, starts
-///   the same task again with `--task-id <id> --approved`, the spoken answer added to
-///   the task text. **Not now** drops it. **Skip** only hides the card; a click on a
-///   face shows it again.
+///   (`ask`). **Approve and continue** starts the same task again with
+///   `--task-id <id> --approved`, a note from the console added to the task text. It is the
+///   only way `--approved` goes out: a task handed off while the run waits starts nothing
+///   (`planWaits`), so a spoken word can never approve a plan. **Not now** drops it. **Skip**
+///   only hides the card; a click on a face shows it again.
+/// - Every start passes `refusal()`: the console, the voice hand-off and the notch card.
 /// - Every other result goes to `onResult`, which shows the final text on the notch
 ///   and reads its first sentence aloud.
 /// - `depth` adds flags to a new run. `cancel()` stops the run in flight, and the run
@@ -46,6 +48,11 @@ final class CrewRuns {
     nonisolated static let notNow = "Not now"
     nonisolated static let busy = "The Crew is still on the last task, so this one wasn't sent."
     nonisolated static let notInstalled = "Crew is not installed on this Mac, so nothing was sent."
+    nonisolated static let planWaits = "The Crew has a plan that waits for you, so nothing was started. "
+        + "Approve or decline it in the Coding tab or on the notch first."
+    nonisolated static let planGone = "That plan is no longer waiting."
+    nonisolated static let allStoppedNotice = "Every Crew run is stopped. Resume first."
+    nonisolated static let terminalRunNotice = "A run from a terminal is working in this project."
 
     /// The run in flight.
     private(set) var running: Run?
@@ -65,6 +72,10 @@ final class CrewRuns {
 
     /// A run is over, by its end or by `cancel()`. The console reads the ledger at once.
     @ObservationIgnored var onEnd: (@MainActor () -> Void)?
+    /// What only the console knows, for `refusal()`: the STOP file is set, or a run from a terminal
+    /// works in the project. A start with neither wired (a test, a bare controller) is not refused.
+    @ObservationIgnored var allStopped: @MainActor () -> Bool = { false }
+    @ObservationIgnored var terminalRun: @MainActor () -> Bool = { false }
     /// Show a final text: the task, the text, and where it came from.
     @ObservationIgnored var onResult: ((_ task: String, _ text: String, _ from: String) -> Void)?
     /// The run's work, so a test can wait for it.
@@ -104,17 +115,24 @@ final class CrewRuns {
 
     // MARK: Actions
 
-    /// Start `task` in `project`, or, while a run waits, send it as the answer. Nil
-    /// when it went, else why not.
+    /// Start `task` in `project`. While a plan waits it starts nothing: a new task is not an
+    /// answer, and only `approvePending` passes `--approved`. Nil when it went, else why not.
     func start(_ task: String, project: String) -> String? {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "The task is empty." }
+        if let refusal = startRefusal() { return refusal }
+        begin(Run(task: text, project: project), answer: nil)
+        return nil
+    }
+
+    /// Approve the plan this app holds, from the console or the card on the notch: the only start
+    /// that sends `--approved` for it. A note is the answer to its open question. Nil when it went,
+    /// else why not. A refusal keeps the plan.
+    func approvePending(answer: String? = nil) -> String? {
+        guard let waiting = pending else { return Self.planGone }
         if let refusal = refusal() { return refusal }
-        if let waiting = pending {
-            begin(waiting, answer: text)
-        } else {
-            begin(Run(task: text, project: project), answer: nil)
-        }
+        let note = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        begin(waiting, answer: note?.isEmpty == false ? note : nil)
         return nil
     }
 
@@ -124,6 +142,8 @@ final class CrewRuns {
     func approveExisting(taskID: String, project: String, goal: String, answer: String? = nil) -> String? {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "The task is empty." }
+        // The plan this app holds and its card would be dropped.
+        if let waiting = pending, waiting.taskID != taskID { return Self.planWaits }
         if let refusal = refusal() { return refusal }
         let note = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
         begin(Run(task: text, project: project, taskID: taskID), answer: note?.isEmpty == false ? note : nil)
@@ -144,19 +164,34 @@ final class CrewRuns {
     }
 
     /// Answer the card, on the notch or in the Coding tab. An empty selection is Skip:
-    /// the run keeps waiting.
+    /// the run keeps waiting. A refused Approve keeps the plan and says why on the notch.
     func answer(_ choice: AgentChoice, selected: [String]) {
         guard choice.requestID == card?.requestID, let waiting = pending else { return }
         ask = nil
         switch selected.first {
         case Self.approve?:
-            if running == nil { begin(waiting, answer: nil) }
+            if let refusal = approvePending() { onResult?(waiting.task, refusal, Self.from(waiting)) }
         case Self.notNow?:
-            pending = nil
-            card = nil
+            forgetPending()
         default:
             break
         }
+    }
+
+    /// The ledger shows that the plan this app holds is no longer waiting: it ran, ended or was set
+    /// aside (a terminal approved it, say). Approve would run a finished task again, so the plan and
+    /// its card go. A task the ledger does not list yet is left alone.
+    func reconcile(_ tasks: [CrewTask], project: String) {
+        guard let waiting = pending, waiting.project == project,
+              let task = tasks.first(where: { $0.id == waiting.taskID }), !task.needsYou else { return }
+        forgetPending()
+    }
+
+    /// Drop the plan that waits and its card.
+    func forgetPending() {
+        pending = nil
+        ask = nil
+        card = nil
     }
 
     /// A click on a face: the waiting question again, else the last result.
@@ -182,9 +217,7 @@ final class CrewRuns {
     // MARK: One run
 
     private func begin(_ run: Run, answer: String?) {
-        pending = nil
-        ask = nil
-        card = nil
+        forgetPending()
         running = run
         runningSince = Date()
         lastStartedAt = runningSince
@@ -211,10 +244,17 @@ final class CrewRuns {
         }
     }
 
-    private func refusal() -> String? {
+    /// The one check every start passes, the console's, the voice hand-off's and the notch card's:
+    /// one writer, no STOP, no run from a terminal, a kit that is there. Nil when a run may begin.
+    func refusal() -> String? {
         if running != nil { return Self.busy }
+        if allStopped() { return Self.allStoppedNotice }
+        if terminalRun() { return Self.terminalRunNotice }
         return FileManager.default.isExecutableFile(atPath: shim.path) ? nil : Self.notInstalled
     }
+
+    /// `refusal()`, and a plan that waits: a new task never answers for the person.
+    func startRefusal() -> String? { pending != nil ? Self.planWaits : refusal() }
 
     private func finish(_ run: Run, _ output: Output, token: Int) {
         guard token == self.token else { return }  // cancelled, or a newer run began
@@ -222,8 +262,10 @@ final class CrewRuns {
         running = nil
         runningSince = nil
         let result = CrewResult(output: output.stdout)
-        let from = "Crew · \(AgentSession.repoName(fromPath: run.project))"
-        if result.word == "needs_approval", let id = result.taskID ?? run.taskID {
+        let from = Self.from(run)
+        // A continued run keeps the id it was given; the lead's own line only names a new task's.
+        let taskID = run.taskID ?? result.taskID
+        if result.word == "needs_approval", let id = taskID {
             let waiting = Run(task: run.task, project: run.project, taskID: id)
             let plan = try? String(contentsOfFile: run.project + "/.crew/tasks/\(id)/plan.md", encoding: .utf8)
             // A gate plan asks an open question; a fast-path plan only states its goal.
@@ -238,7 +280,7 @@ final class CrewRuns {
         }
         let text = result.text.isEmpty ? Self.failureLine(output) : result.text
         lastResult = text
-        lastTaskID = result.taskID ?? run.taskID
+        lastTaskID = taskID
         onResult?(run.task, text, from)
     }
 
@@ -326,6 +368,10 @@ final class CrewRuns {
         return "The Crew run ended with no answer (exit \(output.status))."
     }
 
+    nonisolated static func from(_ run: Run) -> String {
+        "Crew · \(AgentSession.repoName(fromPath: run.project))"
+    }
+
     /// The receiver's name on the approval card and in the tool result.
     nonisolated static func destination(project: String) -> String {
         "the Crew in \(AgentSession.repoName(fromPath: project))"
@@ -343,9 +389,11 @@ final class CrewRuns {
     // MARK: The process
 
     /// Run `crew run` to its end. Both pipes are read to the end before the wait, or
-    /// a full pipe would block the child.
+    /// a full pipe would block the child. A process that outlived the child may hold stderr
+    /// open for good, so the stderr read gets `stderrGrace` seconds after the child exits.
     nonisolated static func runProcess(_ arguments: [String], _ folder: String,
-                                       _ environment: [String: String], child: RunChild) async -> Output {
+                                       _ environment: [String: String], child: RunChild,
+                                       stderrGrace: TimeInterval = 2) async -> Output {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process()
@@ -373,7 +421,7 @@ final class CrewRuns {
                 continuation.resume(returning: Output(
                     status: process.terminationStatus,
                     stdout: String(decoding: outData, as: UTF8.self),
-                    stderr: String(decoding: errData.wait(), as: UTF8.self)))
+                    stderr: String(decoding: errData.wait(grace: stderrGrace), as: UTF8.self)))
             }
         }
     }
@@ -411,20 +459,32 @@ final class RunChild: @unchecked Sendable {
     }
 }
 
-/// Reads one pipe to its end on its own thread.
+/// Reads one pipe to its end on its own thread, keeping what arrives as it arrives.
 private final class PipeReader: @unchecked Sendable {
+    private let lock = NSLock()
     private var data = Data()
     private let done = DispatchSemaphore(value: 0)
 
     init(_ handle: FileHandle) {
         DispatchQueue.global(qos: .utility).async {
-            self.data = handle.readDataToEndOfFile()
+            // `availableData` blocks until bytes come, and is empty at the end of the pipe.
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                self.lock.lock()
+                self.data.append(chunk)
+                self.lock.unlock()
+            }
             self.done.signal()
         }
     }
 
-    func wait() -> Data {
-        done.wait()
+    /// What was read, once the pipe ends or after `grace` seconds, whichever comes first. The thread
+    /// that is still reading ends when the last process that holds the pipe does.
+    func wait(grace: TimeInterval) -> Data {
+        _ = done.wait(timeout: .now() + grace)
+        lock.lock()
+        defer { lock.unlock() }
         return data
     }
 }
@@ -443,7 +503,7 @@ struct CrewResult: Equatable, Sendable {
             let line = lines[index].trimmingCharacters(in: .whitespaces)
             if let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] {
                 word = object["crew_result"] as? String
-                taskID = object["task_id"] as? String
+                taskID = (object["task_id"] as? String).flatMap(CrewHistory.taskID)  // it becomes a path and an argument
             }
             lines.remove(at: index)
         }

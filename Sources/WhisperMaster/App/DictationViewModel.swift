@@ -2452,6 +2452,9 @@ final class DictationViewModel {
         state.connectedTool.consentedTo = nil
         state.deskHandOffAllowed = false
         state.crewHandOffAllowed = false
+        // The next account must not approve a plan that this one left waiting. A run already in flight may
+        // keep going and may still end on a new plan or an answer, which shows for whoever is signed in.
+        state.agents.crewRuns.forgetPending()
     }
 
     func pasteLastTranscript() {

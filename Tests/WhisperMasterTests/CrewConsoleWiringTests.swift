@@ -15,6 +15,19 @@ final class CrewConsoleWiringTests: XCTestCase {
         XCTAssertFalse(state.crewConsoleOpen)
     }
 
+    /// The next account must not approve a plan that the last one left waiting.
+    func testSignOutDropsTheWaitingPlanAndItsCard() {
+        let viewModel = DictationViewModel()
+        let runs = viewModel.state.agents.crewRuns
+        runs.seedForSnapshot(waiting: CrewRuns.Run(task: "Cut it", project: "/p", taskID: "t-1"),
+                             question: "Which?", lastResult: "Plan.")
+        XCTAssertNotNil(runs.pending)
+        viewModel.handleSignOut()
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.ask)
+    }
+
     func testTheConsoleWorksOnTheCrewThatTheControllerOwns() {
         let state = AppState()
         state.agents.crew.pinnedProject = "/Users/you/code/app"

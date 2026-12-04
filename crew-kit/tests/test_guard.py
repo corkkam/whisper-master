@@ -301,6 +301,20 @@ class BashTests(GuardCase):
         self.assertEqual(self.bash("script -q /dev/null crew autonomy L3"), "denied: red line")
         self.assertEqual(self.bash("/usr/bin/script -q /dev/null crew config set task_cap_usd 9"), "denied: red line")
 
+    def test_red_line_through_a_wrapper_option_a_keyword_or_a_brace(self):
+        # review of PR 103: these spellings ran `crew autonomy` and `crew resume` under a pty with the agent variables unset
+        for cmd in ("env -u CREW_AGENT -u CLAUDECODE /usr/bin/script -q /dev/null crew resume",
+                    "env -u CLAUDECODE script -q /dev/null crew autonomy L5 --days 7",
+                    "caffeinate script -q /dev/null crew autonomy L3", "nice -n 10 crew autonomy L5 --days 7",
+                    "if true; then crew config set task_cap_usd 9; fi", "{ crew autonomy L5 --days 7; }",
+                    "! crew config set task_cap_usd 9", "timeout 5 script -q /dev/null crew resume",
+                    "cd crew-kit && python3 bin/crew config set task_cap_usd 9", "echo hi | script"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash(cmd), "denied: red line")
+        for cmd in ("env -u FOO echo hi", "git log -- script", "python3 script.py", "git config --get user.name"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd))
+
     def test_extra_deny_bash(self):
         self.write_cfg(CREW, guard={"protected": [], "deny_bash": [r"\bterraform\b"]})
         self.assertEqual(self.bash("terraform apply"), "denied: red line")

@@ -324,7 +324,7 @@ RUN_LIMIT = timedelta(hours=24)  # a run that lives longer is a reused pid, not 
 def _pid_alive(pid) -> bool:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError, ValueError):  # a pid above 2**31 - 1 is no process
         return False
     except OSError:  # EPERM: the process exists
         return True

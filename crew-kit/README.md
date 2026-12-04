@@ -93,7 +93,7 @@ Each `crew run` writes `.crew/tasks/<task_id>/run-<run_id>.json` after its ledge
 | 10 | A run is in flight: `crew autonomy` and `crew config set` refuse, because a change to `crew.json` during a run is a breach |
 | 130 | The run was stopped (SIGINT or STOP) |
 
-A run is in flight when a `reserve` row under 30 minutes old has no `run` row with its `run_id`.
+A run is in flight when a `reserve` row has no `run` row with its `run_id`, its `pid` names a live process, and the row is under 24 hours old. A `reserve` row with no `pid` (an older kit) counts for 30 minutes.
 
 ## Add a persona
 

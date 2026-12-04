@@ -146,7 +146,9 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(shown, ["Done: headline changed."])
     }
 
-    func testASpokenTaskWhileWaitingIsTheAnswer() async throws {
+    /// The consent is the Approve click. A spoken hand-off while a plan waits is not an answer: it starts
+    /// nothing, says so, and leaves the plan and its card as they were.
+    func testASpokenTaskWhileWaitingStartsNothingAndNeverApproves() async throws {
         let calls = Calls()
         let runs = makeRuns([
             "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-2\"}",
@@ -154,15 +156,181 @@ final class CrewRunsTests: XCTestCase {
         ], calls: calls)
         XCTAssertNil(runs.start("Pick a headline", project: project.path))
         await runs.job?.value
+        let card = runs.card
         XCTAssertNotNil(runs.ask)
 
-        XCTAssertNil(runs.start("Use the second one", project: "/somewhere/else"))
+        XCTAssertEqual(runs.start("no, don't do that", project: "/somewhere/else"), CrewRuns.planWaits)
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.planWaits)
+        XCTAssertNil(runs.running)
+        XCTAssertEqual(runs.pending?.taskID, "t-2")
+        XCTAssertEqual(runs.card, card)
+        XCTAssertNotNil(runs.ask, "the card is still up")
+        var seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "nothing was started")
+
+        // Only the click passes --approved, and a note rides along as the answer.
+        XCTAssertNil(runs.approvePending(answer: "  Use the second one "))
         await runs.job?.value
-        let seen = await calls.seen
-        XCTAssertEqual(seen[1].folder, project.path, "the answer goes to the waiting task's project")
+        seen = await calls.seen
+        XCTAssertEqual(seen.count, 2)
+        XCTAssertEqual(seen[1].folder, project.path, "the approval goes to the waiting task's project")
         XCTAssertTrue(seen[1].task.hasPrefix("Pick a headline"))
         XCTAssertTrue(seen[1].task.contains("The owner's answer to the open question: Use the second one"))
-        XCTAssertTrue(seen[1].arguments.contains("--approved"))
+        XCTAssertEqual(Array(seen[1].arguments.suffix(3)), ["--task-id", "t-2", "--approved"])
+        XCTAssertFalse(seen[0].arguments.contains("--approved"))
+        XCTAssertEqual(runs.approvePending(), CrewRuns.planGone, "no plan waits any more")
+    }
+
+    /// One check for every start: STOP and a run from a terminal refuse the voice hand-off and the notch
+    /// Approve as they refuse the console, and a refused Approve keeps the plan.
+    func testTheSharedCheckRefusesEveryWayToStart() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-3\"}"], calls: calls)
+        var stopped = false, terminal = false
+        runs.allStopped = { stopped }
+        runs.terminalRun = { terminal }
+        stopped = true
+        XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.allStoppedNotice)
+        stopped = false
+        terminal = true
+        XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.terminalRunNotice)
+        XCTAssertEqual(runs.approveExisting(taskID: "t-8", project: project.path, goal: "Other"),
+                       CrewRuns.terminalRunNotice)
+        terminal = false
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+
+        stopped = true
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.allStoppedNotice], "the notch says why")
+        XCTAssertEqual(runs.pending?.taskID, "t-3", "a refused Approve keeps the plan")
+        XCTAssertNotNil(runs.card)
+        XCTAssertNil(runs.ask, "like Skip: the card leaves the notch and a click on a face brings it back")
+        XCTAssertNil(runs.running)
+        XCTAssertEqual(runs.approvePending(), CrewRuns.allStoppedNotice)
+        stopped = false
+        terminal = true
+        XCTAssertEqual(runs.approvePending(), CrewRuns.terminalRunNotice)
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "no second writer, no run under STOP")
+    }
+
+    func testAnotherPlanIsNotApprovedWhileThisAppHoldsOne() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-1\"}"], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.approveExisting(taskID: "t-other", project: project.path, goal: "Other"),
+                       CrewRuns.planWaits)
+        XCTAssertEqual(runs.pending?.taskID, "t-1")
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1)
+    }
+
+    // MARK: The ledger and the plan this app holds
+
+    private func waitingTask(_ id: String, state: CrewTask.State = .waiting, needsYou: Bool = true) -> CrewTask {
+        CrewTask(id: id, project: project.path, title: id, state: state, at: Date(), costUSD: 0, runCount: 1,
+                 needsYou: needsYou)
+    }
+
+    func testAPlanThatTheLedgerShowsFinishedIsDropped() async throws {
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}"], calls: Calls())
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertNotNil(runs.ask)
+
+        runs.reconcile([waitingTask("t-9")], project: project.path)
+        XCTAssertNotNil(runs.pending, "the ledger still shows the plan waiting")
+        runs.reconcile([waitingTask("t-other", state: .changed, needsYou: false)], project: project.path)
+        XCTAssertNotNil(runs.pending, "another task says nothing about this one, and a row not read yet is no news")
+        runs.reconcile([waitingTask("t-9", state: .changed, needsYou: false)], project: "/another/project")
+        XCTAssertNotNil(runs.pending, "a read of another project says nothing about this one")
+
+        runs.reconcile([waitingTask("t-9", state: .changed, needsYou: false)], project: project.path)
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.ask)
+        XCTAssertEqual(runs.approvePending(), CrewRuns.planGone, "Approve can no longer run it again")
+    }
+
+    func testAPlanThatWasResumedOrSetAsideIsDropped() async throws {
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}"], calls: Calls())
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        // A terminal approved it and its run works now: still "waiting" in the last row, but no longer open.
+        runs.reconcile([waitingTask("t-9", state: .waiting, needsYou: false)], project: project.path)
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+    }
+
+    func testForgetPendingDropsThePlanAndItsCard() async throws {
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}"], calls: Calls())
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        runs.forgetPending()
+        XCTAssertNil(runs.pending)
+        XCTAssertNil(runs.card)
+        XCTAssertNil(runs.ask)
+    }
+
+    // MARK: The task id from the lead
+
+    func testATaskIdFromTheLeadMustBeOneThatTheKitWouldMake() {
+        func id(_ value: String) -> String? {
+            let line = "{\"crew_result\": \"needs_approval\", \"task_id\": \(String(decoding: try! JSONEncoder().encode(value), as: UTF8.self))}"
+            return CrewResult(output: line).taskID
+        }
+        XCTAssertEqual(id("t-20261203-1000-abcd"), "t-20261203-1000-abcd")
+        XCTAssertEqual(id("fix.hero_2"), "fix.hero_2")
+        XCTAssertNil(id("../../../other"))
+        XCTAssertNil(id("a/b"))
+        XCTAssertNil(id("-x"), "a leading dash would read as a flag")
+        XCTAssertNil(id("_x"))
+        XCTAssertNil(id(""))
+        XCTAssertNil(id("t-1\n"), "a trailing line break is not a name")
+        XCTAssertNil(id(String(repeating: "a", count: 65)))
+        XCTAssertEqual(id(String(repeating: "a", count: 64))?.count, 64)
+        XCTAssertEqual(CrewResult(output: "{\"crew_result\": \"needs_approval\"}").word, "needs_approval")
+    }
+
+    func testAnUnsafeIdFromTheLeadIsNoIdAndAContinuedRunKeepsItsOwn() async throws {
+        let runs = makeRuns([
+            "Plan.\n{\"crew_result\": \"needs_approval\", \"task_id\": \"../../x\"}",
+            "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-1\"}",
+            "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-other\"}",
+        ], calls: Calls())
+        var shown: [String] = []
+        runs.onResult = { _, text, _ in shown.append(text) }
+        XCTAssertNil(runs.start("One", project: project.path))
+        await runs.job?.value
+        XCTAssertNil(runs.pending, "a plan with no usable id cannot wait")
+        XCTAssertNil(runs.lastTaskID)
+        XCTAssertEqual(shown, ["Plan."])
+
+        XCTAssertNil(runs.start("Two", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.taskID, "t-1")
+        XCTAssertNil(runs.approvePending())
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.taskID, "t-1", "the id the app gave the run wins over the lead's own line")
+    }
+
+    // MARK: A child that leaves a helper behind
+
+    func testTheStderrWaitIsBoundedWhenAHelperKeepsThePipeOpen() async throws {
+        let begun = Date()
+        // The shell exits at once. Its background `sleep` still holds stderr, so the pipe never ends.
+        let output = await CrewRuns.runProcess(
+            ["/bin/sh", "-c", "echo out; echo err >&2; sleep 20 >&2 &"], "/tmp", [:], child: RunChild(),
+            stderrGrace: 0.3)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 10, "the run ended, it did not wait for the helper")
+        XCTAssertEqual(output.status, 0)
+        XCTAssertEqual(output.stdout, "out\n")
+        XCTAssertEqual(output.stderr, "err\n", "what arrived before the deadline is kept")
     }
 
     func testNotNowDropsTheTaskAndSkipKeepsIt() async throws {
@@ -440,6 +608,41 @@ final class CrewRunsTests: XCTestCase {
     }
 
     // MARK: The hand-off
+
+    /// A plan waits: the person is told before the card, and nothing starts even if the card is answered.
+    func testTheVoiceHandOffIsRefusedWhileAPlanWaits() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-6\"}"], calls: calls)
+        XCTAssertNil(runs.start("First", project: project.path))
+        await runs.job?.value
+        var cards = 0
+        let runner = DelegateToolRunner(
+            environment: DelegateToolRunner.Environment(
+                tools: [DelegateToolCatalog.delegateTask], deskFolder: project.path,
+                destination: CrewRuns.destination(project: project.path),
+                handOff: { task, folder in runs.start(task, project: folder) },
+                refusal: { runs.startRefusal() }),
+            requestApproval: { _ in cards += 1; return .allowedOnce })
+
+        let (result, handOff) = await runner.run(ToolCall(tool: "delegate_task", arguments: ["task": "no, stop"]))
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.text, CrewRuns.planWaits)
+        XCTAssertNil(handOff)
+        XCTAssertEqual(cards, 0, "no card asks for what cannot run")
+
+        // The plan appears while the card is up: the start refuses it too.
+        let late = DelegateToolRunner(
+            environment: DelegateToolRunner.Environment(
+                tools: [DelegateToolCatalog.delegateTask], deskFolder: project.path,
+                handOff: { task, folder in runs.start(task, project: folder) }),
+            requestApproval: { _ in .allowedOnce })
+        let (lateResult, _) = await late.run(ToolCall(tool: "delegate_task", arguments: ["task": "no, stop"]))
+        XCTAssertFalse(lateResult.ok)
+        XCTAssertEqual(lateResult.text, CrewRuns.planWaits)
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "nothing was started and nothing was approved")
+        XCTAssertEqual(runs.pending?.taskID, "t-6")
+    }
 
     func testDelegateIsOfferedForTheCrewWithItsConsent() {
         let offered = { (consented: Bool, local: Bool) in

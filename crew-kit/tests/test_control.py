@@ -213,7 +213,8 @@ class AutonomyTests(Case):
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: "1"}):
                 code, _, err = self.set("L2")
                 self.assertEqual(code, 2)
-                self.assertIn(name, err)
+                self.assertIn("an agent session", err)
+                self.assertNotIn(name, err)  # the refusal must not tell an agent which variable to unset
         self.assertEqual(self.autonomy()["level"], "L3")
 
     def test_l5_needs_days_up_to_seven(self):
@@ -351,7 +352,8 @@ class ConfigTests(Case):
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: "1"}):
                 code, out, err = self.set("4.0")
                 self.assertEqual((code, json.loads(out)["ok"]), (2, False))
-                self.assertIn(name, err)
+                self.assertIn("an agent session", err)
+                self.assertNotIn(name, err)
         self.assertEqual(self.text(), before)
 
     def test_open_reserve_refuses_and_an_old_one_does_not(self):

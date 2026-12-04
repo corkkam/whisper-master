@@ -334,6 +334,14 @@ class TestRunInFlight(Base):
         self.reserve_with_pid("r1", 1, gone.pid)
         self.assertFalse(config.run_in_flight(self.proj))
 
+    def test_a_pid_too_big_for_the_system_is_not_a_run(self):
+        # a damaged or hand-edited ledger must not make `crew autonomy` and `crew config set` raise
+        for pid in (2 ** 31, 2 ** 40, 10 ** 30):
+            with self.subTest(pid=pid):
+                self.reserve_with_pid("r-%d" % pid, 1, pid)
+                self.assertFalse(config._pid_alive(pid))
+                self.assertFalse(config.run_in_flight(self.proj))
+
     def test_a_pid_does_not_hold_a_reserve_for_ever(self):
         self.reserve_with_pid("r1", 25 * 60, os.getpid())  # a reused pid, not a run
         self.assertFalse(config.run_in_flight(self.proj))

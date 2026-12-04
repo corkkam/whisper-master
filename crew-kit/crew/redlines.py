@@ -11,20 +11,29 @@ _I = re.IGNORECASE
 # a VAR=value word
 _VAR = r"[A-Za-z_][A-Za-z0-9_]*=\S*\s+"
 # wrapper words that run the next word: "env claude", "/usr/bin/env claude", "xargs crew".
-_WRAP = r"(?:(?:[^\s=]*/)?(?:env|exec|command|builtin|time|nice|nohup|xargs|sudo|npx|bunx)\s+(?:-\S+\s+)*(?:" + _VAR + r")*)*"
+_WORDS = r"env|exec|command|builtin|time|nice|nohup|xargs|sudo|npx|bunx|caffeinate|arch|stdbuf|unbuffer"
+# One option. It may take a value ("env -u NAME", "nice -n 10", "sudo -u me"), so one word after it is eaten too,
+# unless that word is a wrapper: then both readings would continue and the search could grow exponentially.
+_OPT = r"-\S+\s+(?:(?!(?:[^\s=]*/)?(?:" + _WORDS + r"|timeout)\s)[^\s-]\S*\s+)?"
+# "timeout" has a positional duration after its options: "timeout 5 crew config set".
+_WRAP = (r"(?:(?:[^\s=]*/)?(?:(?:" + _WORDS + r")\s+(?:" + _OPT + r")*"
+         r"|timeout\s+(?:" + _OPT + r")*\S+\s+)(?:" + _VAR + r")*)*")
 # a shell that runs a string: "bash -c 'crew autonomy L5'", "sh -lc \"claude -p hi\"".
 _SHELL = r"(?:(?:[^\s=]*/)?(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*['\"]?\s*(?:" + _VAR + r")*" + _WRAP + r")?"
-# command position: line start, after a separator or a subshell opener, after optional VAR=value words,
-# wrapper words and one "sh -c" string. It keeps words inside commit messages from matching.
-CMD = r"(?:^|[;&|(\n]|\$\(|`)\s*(?:" + _VAR + r")*" + _WRAP + _SHELL
+# command position: line start, after a separator, a subshell opener, a "{" or "!" word or a shell keyword, after
+# optional VAR=value words, wrapper words and one "sh -c" string. It keeps words inside commit messages from matching.
+_KEYWORDS = r"(?:(?:if|then|do|else|elif|while|until)\s+)*"
+CMD = r"(?:^|[;&|(\n]|\$\(|`|(?<!\S)[{!](?=\s))\s*" + _KEYWORDS + r"(?:" + _VAR + r")*" + _WRAP + _SHELL
 # git and gh with global options before the subcommand ("git -C . reset", "gh -R a/b pr merge").
 # The alternatives are disjoint, so a run of "-C" tokens cannot backtrack exponentially.
 GIT = (r"\bgit\b(?:\s+(?:-C\s+(?:\"[^\"]*\"|'[^']*'|(?![\"'-])\S+)"
        r"|--(?:git-dir|work-tree|namespace|exec-path|super-prefix|config-env)\s+(?![\"'-])\S+"
        r"|-[\w-]+(?:=\S+)?))*\s+")
 GH = r"\bgh\b(?:\s+-[\w-]+(?:=\S+|\s+(?![\"'-])\S+)?)*\s+"
-# a crew binary: the shim, a path, or "python3 -m crew.cli".
-CREW = r"(?:(?:[^\s=]*/)?crew|(?:[^\s=]*/)?python[\d.]*\s+(?:-\S+\s+)*-m\s+crew(?:\.cli)?)\s+"
+# a crew binary: the shim, a path, "python3 -m crew.cli", "python3 -mcrew.cli" or "python3 bin/crew".
+# The two python option forms are disjoint ("-W x" or any other option), so "-W -W -W" cannot backtrack exponentially.
+CREW = (r"(?:(?:[^\s=]*/)?crew|(?:[^\s=]*/)?python[\d.]*\s+(?:-[WX]\s+\S+\s+|-(?![WX]\s)\S+\s+)*"
+        r"(?:-m\s*crew(?:\.cli)?|(?:[^\s=]*/)?crew))\s+")
 # hosts that send messages to people or change remote state (also checked on WebFetch URLs)
 HOSTS = [r"api\.github\.com", r"api\.linear\.app", r"api\.telegram\.org", r"hooks\.slack\.com",
          r"discord(?:app)?\.com/api/webhooks"]
@@ -86,9 +95,9 @@ PATTERNS = [
     r"--approved\b",
     CMD + r"(nohup|setsid|launchctl|crontab|at|batch|disown|screen|tmux)\b",
     # script runs a command under a pty, so it gives `crew autonomy` and `crew config set` the TTY they need.
-    # This catches the plain spelling only: eval, a quoted name or a python pty get past a regex. The kit's
+    # This is a bar, not a fence: eval, a quoted name or a python pty get past a regex. The kit's
     # own check (control._person) also refuses a caller whose environment says it is an agent.
-    CMD + r"(?:[^\s=]*/)?script\s",
+    CMD + r"(?:[^\s=]*/)?script(?![\w./-])",
     r"(?<![&>|])&\s*$",
     # Crew control. "crew stop --clear" is added by build-notes.
     r"\.crew/STOP",

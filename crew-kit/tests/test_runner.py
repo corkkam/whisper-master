@@ -419,7 +419,7 @@ class RecordTests(Case):
         subprocess.run(cmd, cwd=cwd or self.project, check=True, capture_output=True)
 
     def repo(self, files, cwd=None):
-        """Commit files (name -> bytes) in a new repo and return the commit."""
+        """Commit files (name -> bytes) in a new repo and return its snapshot (what a run takes before it starts)."""
         cwd = cwd or self.project
         os.makedirs(cwd, exist_ok=True)
         self.git("init", "-q", cwd=cwd)
@@ -429,7 +429,7 @@ class RecordTests(Case):
                 fh.write(data)
         self.git("add", "-A", cwd=cwd)
         self.git("commit", "-q", "-m", "base", cwd=cwd)
-        return runner._git_head(cwd)
+        return runner._git_snapshot(cwd)
 
     def test_record_holds_the_task_the_answer_and_the_outcome(self):
         code, _, _ = self.run_one(task="fix the bug")
@@ -524,40 +524,105 @@ class RecordTests(Case):
         self.assertEqual((len(rec["task"]), len(rec["result"]), rec["truncated"]), (4096, 8192, True))
 
     def test_files_and_untracked_in_a_git_repo(self):
-        self.repo({".gitignore": b".crew/\n", "a.txt": b"1\n"})
-        fake_claude.write_text(os.path.join(self.project, "new.txt"), "x")
+        self.repo({".gitignore": b".crew/\n", "a.txt": b"1\n", "b.txt": b"1\n"})
+        # the work tree is dirty before the run, as the workspace root is: none of this is the run's work
+        with open(os.path.join(self.project, "b.txt"), "a") as fh:
+            fh.write("2\n")
+        fake_claude.write_text(os.path.join(self.project, "old.txt"), "x")
         os.environ["FAKE_CLAUDE_TOUCH"] = os.path.join(self.project, "a.txt")  # the fake appends one line
         self.run_one()
         rec = self.read_rec()
         self.assertEqual(rec["files"], [{"path": "a.txt", "added": 1, "removed": 0}])
-        self.assertEqual(rec["untracked"], 1)
+        self.assertEqual(rec["untracked"], 0)
+        os.environ["FAKE_CLAUDE_TOUCH"] = os.path.join(self.project, "new.txt")  # the fake creates a file
+        self.run_one(task_id="t-2")
+        rec = self.read_rec("t-2")
+        self.assertEqual(rec["files"], [])  # a.txt is still dirty from run 1, with the same content
+        self.assertEqual(rec["untracked"], 1)  # new.txt
+
+    def test_a_run_that_changes_nothing_records_no_files(self):
+        self.repo({".gitignore": b".crew/\n", "a.txt": b"1\n"})
+        with open(os.path.join(self.project, "a.txt"), "a") as fh:
+            fh.write("2\n")
+        fake_claude.write_text(os.path.join(self.project, "old.txt"), "x")
+        self.run_one()
+        rec = self.read_rec()
+        self.assertEqual((rec["files"], rec["untracked"]), ([], 0))
+
+    def test_a_file_that_was_dirty_or_untracked_counts_only_when_its_content_changed(self):
+        self.repo({"a.txt": b"1\n", "b.txt": b"1\n", "c.txt": b"1\n"})
+        for name, data in (("b.txt", "2\n"), ("old.txt", "x")):
+            fake_claude.write_text(os.path.join(self.project, name), data)
+        snap = runner._git_snapshot(self.project)
+        self.assertEqual((set(snap["dirty"]), set(snap["untracked"])), ({"b.txt"}, {"old.txt"}))
+        self.assertEqual(runner._git_changes(self.project, snap), ([], 0))
+        # the same bytes written again are not a change; other bytes are
+        fake_claude.write_text(os.path.join(self.project, "b.txt"), "2\n")
+        fake_claude.write_text(os.path.join(self.project, "old.txt"), "x")
+        self.assertEqual(runner._git_changes(self.project, snap), ([], 0))
+        fake_claude.write_text(os.path.join(self.project, "b.txt"), "3\n")
+        fake_claude.write_text(os.path.join(self.project, "old.txt"), "y")
+        fake_claude.write_text(os.path.join(self.project, "new.txt"), "z")
+        fake_claude.write_text(os.path.join(self.project, "c.txt"), "9\n")
+        files, untracked = runner._git_changes(self.project, snap)
+        self.assertEqual([f["path"] for f in files], ["b.txt", "c.txt"])
+        self.assertEqual(untracked, 2)  # old.txt and new.txt
+        os.remove(os.path.join(self.project, "a.txt"))  # a deleted tracked file is a change too
+        self.assertEqual([f["path"] for f in runner._git_changes(self.project, snap)[0]], ["a.txt", "b.txt", "c.txt"])
+
+    def test_git_names_come_back_unquoted(self):
+        name = "caf" + chr(233) + ' "q".md'
+        snap = self.repo({name: b"1\n"})
+        with open(os.path.join(self.project, name), "ab") as fh:
+            fh.write(b"2\n")
+        self.assertEqual(runner._git_changes(self.project, snap)[0], [{"path": name, "added": 1, "removed": 0}])
+
+    def test_git_runs_no_command_that_the_repo_names(self):
+        snap = self.repo({"a.txt": b"1\n"})
+        marker, hook = os.path.join(self.root, "ran"), os.path.join(self.root, "fsmonitor.sh")
+        fake_claude.write_text(hook, "#!/bin/sh\ntouch '%s'\nexit 1\n" % marker)
+        os.chmod(hook, 0o755)
+        self.git("config", "core.fsmonitor", hook)
+        with open(os.path.join(self.project, "a.txt"), "a") as fh:
+            fh.write("2\n")
+        subprocess.run(["git", "diff", "--numstat", "HEAD"], cwd=self.project, capture_output=True)
+        if not os.path.exists(marker):
+            self.skipTest("this git does not run a core.fsmonitor hook")
+        os.remove(marker)
+        runner._git_snapshot(self.project)
+        self.assertEqual(runner._git_changes(self.project, snap)[0], [{"path": "a.txt", "added": 1, "removed": 0}])
+        self.assertFalse(os.path.exists(marker))
 
     def test_git_changes_binary_cap_and_folder_prefix(self):
         files = {"f%02d.txt" % i: b"x\n" for i in range(31)}
         files["b.bin"] = b"\x00\x01\x02"
-        head = self.repo(files)
+        snap = self.repo(files)
         for name in files:
             with open(os.path.join(self.project, name), "ab") as fh:
                 fh.write(b"\x00\x09" if name == "b.bin" else b"y\n")
-        got, untracked = runner._git_changes(self.project, head)
+        got, untracked = runner._git_changes(self.project, snap)
         self.assertEqual((len(got), untracked), (30, 0))  # the first 30 by path
         self.assertEqual(got[0], {"path": "b.bin", "added": 0, "removed": 0})  # a binary file shows "-" in git
         self.assertEqual(got[1], {"path": "f00.txt", "added": 1, "removed": 0})
 
     def test_git_changes_in_a_subfolder_lists_that_folder_only(self):
         sub = os.path.join(self.root, "repo", "proj")
-        head = self.repo({"proj/a.txt": b"1\n", "outside.txt": b"1\n"}, cwd=os.path.dirname(sub))
+        self.repo({"proj/a.txt": b"1\n", "outside.txt": b"1\n"}, cwd=os.path.dirname(sub))
+        snap = runner._git_snapshot(sub)  # the paths of a snapshot are relative to the folder it was taken in
         for rel in ("proj/a.txt", "outside.txt"):
             with open(os.path.join(os.path.dirname(sub), rel), "ab") as fh:
                 fh.write(b"2\n")
-        self.assertEqual(runner._git_changes(sub, head)[0], [{"path": "a.txt", "added": 1, "removed": 0}])
+        self.assertEqual(runner._git_changes(sub, snap)[0], [{"path": "a.txt", "added": 1, "removed": 0}])
 
     def test_git_changes_is_none_outside_a_repo_or_without_a_commit(self):
         self.assertEqual(runner._git_changes(self.project, None), (None, None))
-        self.assertEqual(runner._git_changes(self.project, "deadbeef"), (None, None))
+        self.assertEqual(runner._git_changes(self.project, {"head": "deadbeef", "dirty": {}, "untracked": {}}),
+                         (None, None))
         self.assertIsNone(runner._git_head(self.project))
+        self.assertIsNone(runner._git_snapshot(self.project))
         self.git("init", "-q")  # a repo with no commit has no HEAD
         self.assertIsNone(runner._git_head(self.project))
+        self.assertIsNone(runner._git_snapshot(self.project))
 
 
 class SigintTests(Case):

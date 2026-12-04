@@ -75,6 +75,9 @@ struct DelegateToolRunner {
         }
         /// The sessions the agent surface holds (`AgentSurfaceController.heldSessions`).
         var sessions: @MainActor () -> [AgentSession] = { [] }
+        /// Why a hand-off cannot go now, asked before the card so nobody agrees to what cannot run. Nil
+        /// when it may. `handOff` checks again, since the card waits for a person.
+        var refusal: @MainActor () -> String? = { nil }
 
         /// The environment for one chord capture.
         /// kunai's Desk wins when both routes are open; the Crew takes the task otherwise.
@@ -98,7 +101,8 @@ struct DelegateToolRunner {
                         ? agents.crewRuns.start(task, project: folder)
                         : await agents.handToDesk(task, folder: folder)
                 },
-                sessions: { [weak agents] in agents?.heldSessions ?? [] })
+                sessions: { [weak agents] in agents?.heldSessions ?? [] },
+                refusal: { [weak agents] in toCrew ? agents?.crewRuns.startRefusal() : nil })
         }
     }
 
@@ -129,6 +133,7 @@ struct DelegateToolRunner {
         guard !AgentDraft.hasHiddenCharacters(task) else {
             return (.failure("The task has characters the card can't show, so it wasn't handed off."), nil)
         }
+        if let reason = environment.refusal() { return (.failure(reason), nil) }
         let destination = environment.destination ?? AgentDesk.destination(folder: folder)
         // No grants are passed: a hand-off asks every time, so a grant can never answer.
         if case .refused(let reason) = WriteAuthorizer.authorize(

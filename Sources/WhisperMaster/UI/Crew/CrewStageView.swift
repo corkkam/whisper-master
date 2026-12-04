@@ -357,7 +357,7 @@ struct CrewStageView: View {
             }
             HStack(spacing: 12) {
                 Button("Approve and continue") {
-                    console.approve(note: note)
+                    console.approve(note: note, taskID: task.id)
                     if console.notice == nil { note = "" }
                 }
                 .primaryButton()
