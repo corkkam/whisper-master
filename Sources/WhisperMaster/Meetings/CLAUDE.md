@@ -221,7 +221,7 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   session record, and change `MeetingNoteViewTests.testTheTimeClickIsOffUntilTheRealCallPassesTheSeekBar` in the
   same change. `MeetingNoteReaderTests.testTheNoteFormatIsTheFrozenOneFiveZeroSet` locks the stored format.
 - **The meeting view opens from `AppState.requestedMeetingID`** (`UI/Meetings/MeetingNoteView.swift`, see
-  `UI/CLAUDE.md`). The ready banner, a meeting card in Notes and Edit on a meeting note set it, and
+  `UI/CLAUDE.md`). The ready banner, a meeting card in Notes, a row of the Meetings list and Edit on a meeting note set it, and
   `SettingsView` reads it once and clears it. `MeetingNoteReader.openableMeeting(id:in:)` returns a note only
   when it is stored, not deleted and a meeting note, so a missing or deleted id opens the list. The view adds
   no stored field.
