@@ -479,7 +479,14 @@ struct DictationPillContent: View {
         if showAgentReply, state.agents.replyExpanded { return expandedReplyWidth }
         if answerDocument != nil { return expandedAnswerWidth }
         return layout.surfaceWidth(
-            for: geometry, surfaceKind, stateLabel: stateLabel, extraWing: extraWing)
+            for: geometry, surfaceKind, stateLabel: stateLabel, extraWing: extraWing,
+            minimumWing: state.notchWingHold.mark)
+    }
+
+    /// The wing this frame needs, for `NotchWingHold`. Only the bar has a wing that
+    /// follows its words, so every other surface asks for none.
+    private var neededWing: CGFloat {
+        surfaceKind == .wide ? layout.wideWing(forStateLabel: stateLabel, extra: extraWing) : 0
     }
 
     /// The trailing cluster's allowance. Charged only when the state word is
@@ -544,7 +551,8 @@ struct DictationPillContent: View {
     private var rowLabelMaxWidth: CGFloat {
         layout.rowLabelMaxWidth(
             for: geometry,
-            wing: layout.wideWing(forStateLabel: stateLabel, extra: extraWing))
+            wing: layout.wideWing(
+                forStateLabel: stateLabel, extra: extraWing, atLeast: state.notchWingHold.mark))
     }
 
     /// Whether the surface should be dropped down and visible.
@@ -692,6 +700,10 @@ struct DictationPillContent: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: state.shouldShowDeliveredBeat)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: state.shouldShowPolishedBeat)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showsReadyNotice)
+        // One run, one width: the wing only grows while the bar is open, and starts over
+        // when it closes.
+        .onChange(of: neededWing, initial: true) { _, wing in state.notchWingHold.raise(to: wing) }
+        .onChange(of: isExpanded) { _, open in if !open { state.notchWingHold.release() } }
     }
 
     @ViewBuilder

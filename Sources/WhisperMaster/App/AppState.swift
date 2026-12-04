@@ -390,6 +390,10 @@ final class AppState {
     /// "smart cleanup is ready" notch banner. Transient (never persisted),
     /// auto-expired by the AppDelegate refresh loop after `cleanupReadyBannerDuration`.
     var cleanupModelReadyAt: Date?
+    /// The widest bar wing this run has needed (`NotchWingHold`). Transient. **The one
+    /// value the pill view writes**, from `onChange`: it is layout memory with no other
+    /// reader than the view, and the view model has no label to measure.
+    var notchWingHold = NotchWingHold()
     /// When the Ready notice went up: setup closed before the speech files were
     /// ready, and they now are. Transient (never persisted), written only by the
     /// view model and only on change. While a higher band holds the notch, the
