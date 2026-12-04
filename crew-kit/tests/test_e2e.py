@@ -18,7 +18,7 @@ import tempfile
 import time
 import unittest
 
-from crew import events
+from crew import __version__, events
 from tests import fake_claude
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -34,7 +34,7 @@ RUN_KEYS = {"t", "v", "ts", "run_id", "task_id", "loop_id", "purpose", "agent", 
             "effort", "session_id", "cap_usd", "autonomous", "subtype", "is_error", "num_turns", "cost_usd",
             "cost_estimated", "duration_ms", "model_usage", "subagents", "win_before", "win_after",
             "hash_changes", "crew_result", "outcome", "exit_code"}
-RESERVE_KEYS = {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd"}
+RESERVE_KEYS = {"t", "v", "ts", "run_id", "task_id", "loop_id", "agent", "cap_usd", "pid"}
 EVENT_ROW_KEYS = {"t", "v", "ts", "kind", "detail", "run_id", "loop_id", "level_from", "level_to"}
 EVENT_KEYS = {"v", "ts", "src", "event", "session", "agent", "project", "tool", "kind", "note", "agents"}
 TS = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
@@ -124,7 +124,7 @@ class E2E(unittest.TestCase):
                     ".claude/agents/c-api.md", "api/INTERFACE.md", "api/DECISIONS.md"):
             self.assertTrue(os.path.isfile(os.path.join(self.project, rel)), rel)
         code, out, _ = self._crew([self.shim, "--version"])
-        self.assertEqual((code, out.strip()), (0, "crew 0.1.0"))
+        self.assertEqual((code, out.strip()), (0, "crew " + __version__))
         cfg = json.loads(fake_claude.read_text(os.path.join(self.project, ".crew", "crew.json")))
         self.assertIn("c-api", [a["id"] for a in cfg["agents"]])
         settings = json.loads(fake_claude.read_text(os.path.join(self.project, ".claude", "settings.json")))

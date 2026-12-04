@@ -1,13 +1,13 @@
 ---
 component: Input
 owner: c-input
-interface_version: 1
-last_verified: 2026-11-27
-verified_by: cd whisper-master && swift test --filter HotkeyGestureTests --filter SelectionContextTests --filter RefinementDiffTests --filter CorrectionDetectorTests --filter TerminalAppsTests
+interface_version: 2
+last_verified: 2026-12-04
+verified_by: cd whisper-master && swift test --disable-keychain --filter 'HotkeyGestureTests|SelectionContextTests|RefinementDiffTests|CorrectionDetectorTests|TerminalAppsTests|PasteboardSnapshotTests|PasteKeyCodeTests'
 ---
 # Input interface
 
-Bare file names are inside `whisper-master/Sources/WhisperMaster/Input/`.
+Paths start at `whisper-master/Sources/WhisperMaster/`. A bare file name is in `Input/`.
 
 ## Purpose
 
@@ -18,8 +18,10 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - `HotkeyManager` (`@MainActor`) watches `.flagsChanged` and emits `Event` (`start`, `stop`, `handsFree`, `toggle`). `HotkeyOption` lists the keys: `fn`, `rightOption`, `leftOption`, `rightCommand`. Methods: `init(hotkey:latchesOnDoubleTap:holdToTalk:onEvent:)`, `setHotkey(_:)`, `resetGesture()`.
 - `HotkeyGesture` is the pure recogniser: `press(now:)`, `release(now:)`, `flush(now:)`, `reset()`.
 - `ModifierChord.command` is the fn + control chord. `ModifierChordMonitor` emits `.engaged` and `.released`.
-- `FnKeyBehavior` reads and writes the system `AppleFnUsageType`: `current`, `claimFnKeyForPushToTalk()`, `restoreSystemFnBehavior()`, `conflictsWithPushToTalk`.
-- `TextInjector` (actor): `inject`, `pressCommandV`, `deleteBackward`, `moveLeft`.
+- `FnKeyBehavior` reads and writes `AppleFnUsageType`, the one system value this folder writes, through `CFPreferences`: `current`, `claimFnKeyForPushToTalk()`, `restoreSystemFnBehavior()`, `conflictsWithPushToTalk`.
+- `TextInjector` (actor): `inject`, `pressCommandV(keyCode:)`, `deleteBackward`, `moveLeft`.
+- `PasteboardSnapshot` (main actor): `capture(from:maxBytes:budget:)` and `restore(to:ifChangeCountIs:)`. A capture is `.empty`, `.items` or `.unrestorable(string:)`.
+- `PasteKeyCode`: `resolve(translate:)` (pure) and `current()` (main actor).
 - `FocusedElementInspector`: `editableTarget()`, `focusHasNoTextTarget()`, `focusedElement()`, `selectedRange(of:)`, `stringValue(of:)`.
 - `InPlaceRefiner.apply(pasted:refined:element:injector:)` and `RefinementDiff.plan` and `caretEdit`.
 - `TerminalApps`: `bundleIDs`, `isTerminal(bundleID:)`, `frontmostIsTerminal()`, `secureKeyboardEntryEnabled()`.
@@ -31,7 +33,6 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - In: modifier-key events, the front app's AX tree, the pasteboard, the finished transcript.
 - Out: recording events, synthesized key events, text in the front app, `SelectionContext`, learned word fixes.
 - The model sees at most 8,000 selection characters. A run of 40 or more repeated characters becomes a placeholder.
-- The system key setting `AppleFnUsageType` is the one system value this folder writes. It goes through `CFPreferences`.
 
 ## Errors and invariants
 
@@ -40,33 +41,32 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - Start the recording first, then begin the selection read.
 - Set the AX timeout per element, never on the system-wide element.
 - Re-read `AppleFnUsageType` after a write. Never report unverified success.
-- Claim the Globe key once, only when the user chose fn, and record the old value. The claim runs after sign-in.
+- Claim the Globe key once, only when the user chose fn, and record the old value.
 - Terminals always take the clipboard plus Command-V path.
+- Snapshot before the transcript write. Restore only if `changeCount` is unchanged.
+- Past 100 MB or 250 ms the snapshot is `.unrestorable`. Never leave the transcript on the clipboard.
+- One paste at a time. Send the V key from `PasteKeyCode.current()`, not 0x09.
 - `InPlaceRefiner` edits only when the same element has focus, the caret is collapsed, and the text before the caret equals the pasted text. Tail rewrites stop at 80 characters.
 - Auto-learn stays conservative: similarity at least 0.3 and at least 3 words.
 - Secure Keyboard Entry blocks synthesized keys. Code cannot bypass it.
 
 ## Architecture
 
-- `HotkeyManager` feeds raw flag changes into `HotkeyGesture`, which decides the event.
 - One `HotkeyManager` serves push-to-talk. A second one serves the optional coding-agent key.
-- The chord monitor is separate. `AppDelegate.setupHotkey()` installs it with no dependence on the agent key.
-- After dictation, `TextInjector` pastes the text. `InPlaceRefiner` may then rewrite it through AX.
-- `CorrectionLearner` polls the field after a paste and reports one fixed word.
-- Chrome and Electron hide the AX tree, so selection reads there return unknown.
+- `AppDelegate.setupHotkey()` installs the chord monitor with no dependence on the agent key.
+- After dictation, `TextInjector` pastes, `InPlaceRefiner` may rewrite through AX, and `CorrectionLearner` reports one fixed word.
+- Chrome and Electron hide the AX tree: selection reads there return unknown.
 - No test covers `FnKeyBehavior`, `TextInjector`, `InPlaceRefiner`, `ModifierChordMonitor` or `CorrectionLearner`. Check them by hand.
 
 ## Do not
 
-- Do not infer intent from the words. Holding the push-to-talk key dictates and nothing else.
-- Do not call `DayQueryDetector.matches` outside `routeCommandCapture`.
+- Do not read `NSPasteboard` off the main actor. It raises an `NSException`.
+- Do not infer intent from the words. Holding the push-to-talk key dictates and nothing else. Call `DayQueryDetector.matches` only in `routeCommandCapture`.
 - Do not read a selection in a private app or under secure input. Never persist selection text.
-- Do not reuse the defaults key `WhisperMaster.dayQueryHotkey.v1`.
 - Do not rename a `HotkeyOption` case. The raw value is stored, and a rename resets users to `.fn`.
-- Do not run blanket `swiftformat`. Use `@MainActor` for AppKit code.
 
 ## Used by
 
-- `whisper-master/Sources/WhisperMaster/App/`: `AppDelegate` builds the managers and the chord monitor. `AppState` stores `HotkeyOption`. `DictationViewModel` pastes, refines and learns.
-- `whisper-master/Sources/WhisperMaster/UI/Settings/` and `whisper-master/Sources/WhisperMaster/UI/Onboarding/` use `FnKeyBehavior`, `ModifierChord` and `HotkeyOption`.
-- `whisper-master/Sources/WhisperMaster/Connectors/` uses `TerminalApps`, the selection types and `privateApps`.
+- `App/`: `AppDelegate` builds the managers and the chord monitor. `AppState` stores `HotkeyOption`. `DictationViewModel` pastes, refines and learns.
+- `UI/Settings/` and `UI/Onboarding/` use `FnKeyBehavior`, `ModifierChord` and `HotkeyOption`.
+- `Connectors/` uses `TerminalApps`, the selection types and `privateApps`.

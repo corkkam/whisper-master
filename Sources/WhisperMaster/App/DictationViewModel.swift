@@ -21,6 +21,9 @@ final class DictationViewModel {
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
     private var preparationTask: Task<Void, Never>?
+    /// The paste in flight, if any. The next `pasteViaClipboard` awaits it before it takes its
+    /// snapshot, or it would save the first transcript as "the user's clipboard".
+    private var pendingPaste: Task<Void, Never>?
     /// This session's audio, kept in memory in case the capture turns into a spoken
     /// note — a note the user made by voice keeps the recording, so they can hear
     /// what they actually said rather than trusting the transcript alone.
@@ -148,6 +151,10 @@ final class DictationViewModel {
         self.textInjector = textInjector
         // The Desk's answer to a hand-off is read out like any assistant answer.
         state.agents.onDeskReply = { [weak self] raw in self?.speakDeskReply(raw) }
+        // A Crew run's final text lands like any assistant answer: notch, log, voice.
+        state.agents.crewRuns.onResult = { [weak self] task, text, from in
+            self?.presentAnswer(question: task, answer: text, provenance: from)
+        }
     }
 
     /// Read out the opening sentence of the Desk's reply, the band's own headline.
@@ -1955,7 +1962,10 @@ final class DictationViewModel {
             // dev flag and its own consent, and never offered to a capture kept local.
             coding: .live(agents: state.agents, folderSetting: state.agentDefaultDirectory,
                           consented: FeatureFlags.agentEndpointAvailable && state.deskHandOffAllowed,
-                          staysLocal: keptLocal))
+                          staysLocal: keptLocal,
+                          // The Crew project is the one the console saved (`pinnedProject`), else
+                          // the newest in the events, so the faces need not be on.
+                          crewConsented: FeatureFlags.crewAvailable && state.crewHandOffAllowed))
         // The orb shows the thinking figure while the loop runs — the paste is
         // suppressed, so without it the notch sits silent through a multi-second
         // tool call and reads as having dropped the command. `isPolishing` is what
@@ -2373,8 +2383,9 @@ final class DictationViewModel {
         }
         // Real ⌘V (text is already on the clipboard) so it lands in web/Electron
         // apps too. Left on the clipboard on purpose — this is a recovery action.
+        let keyCode = PasteKeyCode.current()
         Task { [textInjector] in
-            await textInjector.pressCommandV()
+            await textInjector.pressCommandV(keyCode: keyCode)
         }
     }
 
@@ -2444,6 +2455,10 @@ final class DictationViewModel {
         AgentEndpoint.setAPIKey(nil)
         state.connectedTool.consentedTo = nil
         state.deskHandOffAllowed = false
+        state.crewHandOffAllowed = false
+        // The next account must not approve a plan that this one left waiting. A run already in flight may
+        // keep going and may still end on a new plan or an answer, which shows for whoever is signed in.
+        state.agents.crewRuns.forgetPending()
     }
 
     func pasteLastTranscript() {
@@ -2894,19 +2909,30 @@ final class DictationViewModel {
     }
 
     /// Paste `text` with a real ⌘V — a system paste that lands in web/Electron
-    /// apps, unlike synthesized per-character key events. Saves and restores the
-    /// user's clipboard around the paste, and only restores if the transcript is
-    /// still there, so it never clobbers something copied in the meantime.
+    /// apps, unlike synthesized per-character key events. Snapshots every item and type on
+    /// the clipboard first (`PasteboardSnapshot`), and puts them back 600 ms after the ⌘V
+    /// — but only when `changeCount` is still the one our own write left, so a copy the
+    /// person made in the meantime is never clobbered. One paste at a time: a second call
+    /// waits for the first to finish restoring before it snapshots.
     private func pasteViaClipboard(_ text: String) async {
-        let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        copyToClipboard(text, concealed: true)
-        await textInjector.pressCommandV()
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        if pasteboard.string(forType: .string) == text {
-            pasteboard.clearContents()
-            if let saved { pasteboard.setString(saved, forType: .string) }
+        let earlier = pendingPaste
+        let paste = Task { [self] in
+            await earlier?.value
+            await pasteOnce(text)
         }
+        pendingPaste = paste
+        await paste.value
+    }
+
+    private func pasteOnce(_ text: String) async {
+        let pasteboard = NSPasteboard.general
+        // Before anything is written: afterwards it would be the transcript that gets saved.
+        let snapshot = PasteboardSnapshot.capture(from: pasteboard)
+        copyToClipboard(text, concealed: true)
+        let ours = pasteboard.changeCount
+        await textInjector.pressCommandV(keyCode: PasteKeyCode.current())
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        snapshot.restore(to: pasteboard, ifChangeCountIs: ours)
     }
 }
 

@@ -14,12 +14,32 @@ Crew is a per-project agent team. One lead agent takes every task. It plans the 
 ## Install
 
 ```sh
-python3 crew-kit/bin/crew install          # copies the kit to ~/.crew/kit/0.1.0/ and writes ~/.crew/bin/crew
+python3 crew-kit/bin/crew install          # copies the kit to ~/.crew/kit/0.2.0/ and writes ~/.crew/bin/crew
 export PATH="$HOME/.crew/bin:$PATH"        # add this line to your shell profile
-crew --version                             # crew 0.1.0
+crew --version                             # crew 0.2.0
 ```
 
 `crew install --force` replaces an installed copy of the same version. The hooks call `~/.crew/bin/crew`, so a removed worktree does not break them.
+
+**Version rule.** Each change of kit behaviour raises `__version__` in `crew/__init__.py`. A new version installs to a new folder, so `crew install` leaves the copy that a run uses alone (unless you set `--force`). The Typing.sucks app reads the version from the shim (`~/.crew/bin/crew` names `kit/<version>/bin/crew`). It refuses to start, approve or hand off a run when that version is below `0.2.0`, and it tells the person to reinstall the kit. Raise the number in the app (`CrewRuns.minKit`) when the app starts to need a new kit behaviour.
+
+## Choose the Claude login
+
+By default a Crew run uses the Claude login of the process that starts it. The Typing.sucks app passes no login, so its runs use the default one (`~/.claude`), which may not be the login that you want for this project. Set one folder of Claude sign-in data for the whole project:
+
+```sh
+crew config set config_dir ~/.claude-shob      # a person at a terminal, never while a run is in flight
+crew config get config_dir
+```
+
+The value is `budget.config_dir` in `.crew/crew.json`. When it is set:
+
+- `~` is expanded. The result must be an absolute path of a folder that exists. If not, every `crew run`, `crew loop` and `crew budget --probe` refuses with exit 2 and a plain message. The kit never creates the folder and never falls back to another login.
+- The kit sets `CLAUDE_CONFIG_DIR` to that folder for every Claude child: the run and the budget probe. It drops `CLAUDE_CODE_OAUTH_TOKEN` and every `ANTHROPIC_*` variable from the child environment, so a token or an API key of the parent cannot override the folder.
+- The account label in the ledger and in `crew budget` is the folder name (`.claude-shob` gives `shob`). `budget.account` and `CREW_ACCOUNT` are ignored. The status line of a session still writes under the login of that session.
+- The probe also sets `autoContinueAtUsageLimit` to false, so it never waits at a limit.
+
+When the key is not set, nothing changes, and `crew doctor` warns. A set value that is not a folder is a `crew doctor` error.
 
 ## Set up a project
 
@@ -43,6 +63,9 @@ Other flags: `--no-agents-block` writes the block to `.crew/agents-block.pending
 ```sh
 crew run "Add a regression test for the double-press hotkey bug"
 crew run --task-id <task_id> --approved "<task>"   # after a needs_approval stop
+crew run --model sonnet --effort low "<task>"      # the lead's model and effort for this run only
+crew config set task_cap_usd 4.0                   # the dollar stop of one task (a person at a terminal)
+crew config set config_dir ~/.claude-shob          # the Claude login of every run (a person at a terminal)
 claude --agent lead                                # an interactive session with the lead
 crew status
 crew budget
@@ -61,13 +84,38 @@ You can dictate the task. Hold the Typing.sucks key in the terminal, say the tas
 | `crew add-persona ID --name NAME --consult-on TAGS` | Add a persona agent |
 | `crew doctor` | Check the crew files, hooks and limits. Exit 7 on an error |
 | `crew route --type T --paths P --tags T` | Show who writes, who joins the huddle and why |
-| `crew run "TASK"` | Run the lead on one task in a fresh context |
+| `crew run "TASK" [--model M] [--effort E]` | Run the lead on one task in a fresh context. `--model` (`opus`, `sonnet`, `haiku`) and `--effort` change that run only, never `crew.json` |
 | `crew loop` | Run the lead in a loop (levels L4 and L5 only) |
 | `crew autonomy LEVEL [--days N]` | Set the autonomy level. Only a person can run it |
+| `crew config get\|set task_cap_usd [VALUE] [--json]` | Show or set the dollar stop of one task. `set` writes `budget.per_task_usd` and the lead's `max_budget_usd` together. Only a person can run `set` |
+| `crew config get\|set config_dir [FOLDER] [--json]` | Show or set `budget.config_dir`, the Claude login folder of every Crew child (see above). Only a person can run `set`. `get --json` also shows the cap |
 | `crew budget`, `crew status`, `crew memory AGENT` | Show spend and windows, agent activity, and the files an agent loads |
 | `crew check-public --text-file F` | Exit 7 when the text has a word that must not go in a public repo |
 | `crew stop`, `crew resume` | Set or clear the STOP file |
 | `crew hook event`, `crew hook guard`, `crew hook session-start` | Hook commands. The hooks call them |
+
+## Run record
+
+Each `crew run` writes `.crew/tasks/<task_id>/run-<run_id>.json` after its ledger row, also for `needs_approval`. The file has mode 0600 and holds the task text (4 KiB at most), the answer (8 KiB at most), the branch, the pull request link and the changed files (30 at most, from `git diff --numstat`). The folder is in `.crew/.gitignore`. A write error never fails a run.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success. For `run`, also `needs_approval` |
+| 1 | The Claude run failed (outcome `error` or `crash`) |
+| 2 | Usage error or invalid input. Also a `budget.config_dir` that is not an absolute folder that exists |
+| 3 | STOP is set |
+| 4 | Autonomy level refuses |
+| 5 | A budget cap refuses |
+| 6 | The plan window is unknown or over its limit |
+| 7 | `crew doctor` found an error |
+| 8 | Not inside a project (no `.crew/crew.json` above the current folder) |
+| 9 | The run ended on its budget cap (outcome `budget`) |
+| 10 | A run is in flight: `crew autonomy` and `crew config set` refuse, because a change to `crew.json` during a run is a breach |
+| 130 | The run was stopped (SIGINT or STOP) |
+
+A run is in flight when a `reserve` row has no `run` row with its `run_id`, its `pid` names a live process, and the row is under 24 hours old. A `reserve` row with no `pid` (an older kit) counts for 30 minutes.
 
 ## Add a persona
 
