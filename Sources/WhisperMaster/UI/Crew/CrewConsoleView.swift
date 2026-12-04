@@ -1,26 +1,29 @@
 import SwiftUI
 
 /// The Crew console: one page with one loop. Say a task, watch it, decide, review it and find it
-/// again. The composer sits above the Stage (under it while a plan waits, where it is the note for
-/// Approve), which shows the one state that matters, and a right column holds the task list and the limits. Under 860 pt the columns stack. Before the Crew can
-/// run, the page is the setup list alone.
+/// again. The composer sits above the Stage and never moves: while a plan waits it is a locked row, and the
+/// note for Approve is in the Stage. The Stage shows the one state that matters, and a right column holds the
+/// task list and the limits. Under 860 pt the columns stack. Before the Crew can run, the page is the setup
+/// list alone.
 ///
 /// Every start, stop and answer goes through `CrewConsole`, and so through `CrewRuns`, the paths
 /// that the chord and the rail use: the page adds no second way to run.
 struct CrewConsoleView: View {
     let state: AppState
     let console: CrewConsole
-    /// What the snapshot renderer needs: a plan drawn open, and a task already typed.
+    /// What the snapshot renderer needs: a plan drawn open.
     var planOpenAtStart = false
     @Environment(\.isSnapshot) private var isSnapshot
-    @State private var draft: String
-    @State private var note = ""
+    /// Where the typing goes: the task box or the Stage note. The text is in `console.drafts`, which outlives
+    /// this view. The focus does not: a page change, and a resize across 860 or 620 pt (`ViewThatFits` builds
+    /// `main` again), drop it. Setting it again on the new copy works, but the field then selects all its text
+    /// and the next key replaces the draft, so the page does not do that.
+    @FocusState private var focus: CrewFocus?
 
-    init(state: AppState, console: CrewConsole, planOpenAtStart: Bool = false, initialDraft: String = "") {
+    init(state: AppState, console: CrewConsole, planOpenAtStart: Bool = false) {
         self.state = state
         self.console = console
         self.planOpenAtStart = planOpenAtStart
-        _draft = State(initialValue: initialDraft)
     }
 
     private var crew: CrewAgents { state.agents.crew }
@@ -60,7 +63,14 @@ struct CrewConsoleView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear {
             console.handOffAllowed = state.crewHandOffAllowed
-            if !isSnapshot { console.start() }
+            if !isSnapshot {
+                console.start()
+                focus = focusTarget
+            }
+        }
+        // A plan that appears has its note focused, and a run that ends has the task box focused.
+        .onChange(of: focusTarget) { _, target in
+            if !isSnapshot, let target { focus = target }
         }
         .onDisappear { if !isSnapshot { console.stop() } }
         .onChange(of: state.crewHandOffAllowed) { _, allowed in console.handOffAllowed = allowed }
@@ -68,20 +78,20 @@ struct CrewConsoleView: View {
 
     private var main: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xl) {
-            // While a plan waits the box is the note for Approve, so it sits under the plan, by the button.
-            if !isDeciding { composer }
+            composer
             CrewStageView(
                 console: console, team: crew.team, running: runs.running, since: runs.runningSince,
-                question: question, note: $note, planOpenAtStart: planOpenAtStart, runAgain: { draft = $0 })
-            if isDeciding { composer }
+                question: question, note: Bindable(console.drafts).note, field: $focus,
+                planOpenAtStart: planOpenAtStart,
+                runAgain: { console.drafts.draft = $0; focus = .task })
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var composer: some View {
         CrewComposer(
-            console: console, leadName: leadName, draft: $draft, note: $note, lockedBy: lockedBy,
-            noteMode: isDeciding, primary: sendIsPrimary, send: send)
+            console: console, leadName: leadName, draft: Bindable(console.drafts).draft, focus: $focus,
+            lockedBy: lockedBy, primary: sendIsPrimary, send: { console.sendDraft() })
     }
 
     private var side: some View {
@@ -109,15 +119,18 @@ struct CrewConsoleView: View {
         return false
     }
 
-    /// Why the task box does nothing now.
+    /// Why Send does nothing now.
     private var lockedBy: String? {
         if console.isStopped { return "Every Crew run is stopped. Resume first." }
         switch console.stage {
-        case .running: return "\(leadName ?? "The Crew") is working. Your draft waits here."
-        case .external: return "A run from a terminal works in this project."
+        case .running: return "\(leadName ?? "The Crew") is working. Send after it ends."
+        case .external: return "A run from a terminal works in this project. Send after it ends."
+        case .deciding: return "Answer the plan first. Your draft waits here."
         default: return console.project == nil ? "Choose a project first." : nil
         }
     }
+
+    private var focusTarget: CrewFocus? { CrewFocus.target(stage: console.stage, stopped: console.isStopped) }
 
     /// One primary button for the page: Resume while stopped, Approve while a plan waits, else Send.
     private var sendIsPrimary: Bool { !console.isStopped && !isDeciding }
@@ -126,10 +139,5 @@ struct CrewConsoleView: View {
     private var question: String? {
         if case .choice(let choice)? = runs.card { return choice.primary?.text }
         return nil
-    }
-
-    private func send() {
-        console.send(draft)
-        if console.notice == nil { draft = "" }
     }
 }
