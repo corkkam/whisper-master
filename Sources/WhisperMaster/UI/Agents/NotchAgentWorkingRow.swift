@@ -52,14 +52,7 @@ struct NotchAgentWorkingRow: View {
             }
 
             if let onStop {
-                Button(action: onStop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.Notch.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .accessibilityLabel("Stop this turn")
+                NotchButton(symbol: "stop.fill", label: "Stop this turn", fill: .soft, action: onStop)
             }
 
             OrbView(level: 0, mode: .working, diameter: orbSize, preset: .small)
@@ -118,9 +111,9 @@ struct NotchAgentWorkingRow: View {
         return "\(subject) · \(widestStatus)"
     }
 
-    /// The longest `AgentSession.statusLabel` can get: "Working" plus an elapsed
-    /// stamp. Wider than "Needs you" or "Starting", so it bounds them all.
-    static let widestStatus = "Working 00m 00s"
+    /// The longest `AgentSession.statusLabel` can get: "Working" plus whole minutes.
+    /// Wider than "Needs you" or "Starting", so it bounds them all.
+    static let widestStatus = "Working 00m"
 
     /// The bar's wing is capped, so an over-long caption truncates — and with the
     /// subject leading, what got cut was the elapsed time at the end rather than the

@@ -44,6 +44,9 @@ struct NotchPayloadText: View {
                 }
             }
         }
+        // The caption face, set here and not inherited: the banner's sub-line is 12pt
+        // regular, and the line estimate was measured on 10.5pt semibold.
+        .font(Typography.notchCaption)
         .foregroundStyle(Theme.Notch.text)
     }
 

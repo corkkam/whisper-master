@@ -37,7 +37,7 @@ struct NotchApprovalBanner: View {
                 // Stacked, so the warning never takes width from the payload.
                 VStack(alignment: .leading, spacing: 1) {
                     if let warning = approval.readWarning {
-                        Text(warning).foregroundStyle(Theme.Notch.warning)
+                        Text(warning).font(Typography.notchCaption).foregroundStyle(Theme.Notch.warning)
                     }
                     if approval.scrollsDetail {
                         // Every write but the short closed list scrolls, so what is
@@ -49,6 +49,7 @@ struct NotchApprovalBanner: View {
                         // shrinks a little rather than lose its tail if a break falls
                         // badly. A one-line payload keeps its old rendering exactly.
                         Text(approval.detail)
+                            .font(Typography.notchCaption)
                             .foregroundStyle(Theme.Notch.text)
                             .lineLimit(approval.detailLines)
                             .minimumScaleFactor(approval.detailLines > 1 ? 0.75 : 1)
@@ -56,7 +57,7 @@ struct NotchApprovalBanner: View {
                 }
             },
             trailing: {
-                HStack(spacing: 6) {
+                HStack(spacing: NotchButton.spacing) {
                     choice("Once", .once, .allowedOnce)
                     if approval.offersAlways { choice("Always", .always, .allowedAlways) }
                     choice("No", .no, .denied)
@@ -66,7 +67,9 @@ struct NotchApprovalBanner: View {
 
     /// Height the warning line adds: one `notchCaption` line (10.5pt, ~12.5pt tall)
     /// plus the 1pt stack gap, rounded up. The band's height is decided before the
-    /// card lays out, so this is pinned rather than measured.
+    /// card lays out, so this is pinned rather than measured. The warning and the
+    /// payload keep the caption face when the banner's sub-line moved to 12pt regular,
+    /// because `ApprovalCopy.linkCharactersPerLine` was measured on it.
     static let warningLineHeight: CGFloat = NotchPayloadText.lineHeight
 
     /// How tall the band must be for this card. `DictationPillContent.bandThickness`
