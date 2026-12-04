@@ -117,6 +117,37 @@ final class CrewTellMeTests: XCTestCase {
         XCTAssertNil(state.activeDaySummary)
     }
 
+    // MARK: The wire from the route to the notch, the chime and the voice
+
+    /// A source scan, as for the hand-off below: a view model test runs with speech and sound off, so it cannot
+    /// see a wire that ignores `route.voice` or the chime. A speaking test would make a real sound.
+    func testTheViewModelPassesTheRouteToTheNotchTheChimeAndTheVoice() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(
+            contentsOf: root.appendingPathComponent("Sources/WhisperMaster/App/DictationViewModel.swift"),
+            encoding: .utf8)
+        func flat(_ part: Substring) -> String { part.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+        let start = try XCTUnwrap(text.range(of: "crewRuns.onResult = {"))
+        let end = try XCTUnwrap(text.range(of: "crewRuns.onNotice = {", range: start.upperBound..<text.endIndex))
+        let result = flat(text[start.upperBound..<end.lowerBound])
+        XCTAssertTrue(result.contains("CrewTellMe.route( spoken: spoken, pref: self.state.agents.crewConsole.tellMe"))
+        XCTAssertTrue(result.contains("showOnNotch: route.notch, speak: route.voice)"), "the route reaches presentAnswer")
+
+        let noticeEnd = try XCTUnwrap(text.range(of: "\n    }\n", range: end.upperBound..<text.endIndex))
+        XCTAssertTrue(flat(text[end.upperBound..<noticeEnd.lowerBound]).contains("speak: false)"), "a notice never speaks")
+
+        let body = try XCTUnwrap(text.range(of: "private func presentAnswer("))
+        let bodyEnd = try XCTUnwrap(text.range(of: "static func bandLine", range: body.upperBound..<text.endIndex))
+        let present = text[body.upperBound..<bodyEnd.lowerBound]
+        let gate = try XCTUnwrap(present.range(of: "guard showOnNotch else { return }"))
+        let chime = try XCTUnwrap(present.range(of: "Feedback.delivered("))
+        let voice = try XCTUnwrap(present.range(of: "speak && speakAnswer("))
+        XCTAssertLessThan(gate.lowerBound, chime.lowerBound, "no chime without the notch")
+        XCTAssertLessThan(gate.lowerBound, voice.lowerBound, "no voice without the notch")
+    }
+
     // MARK: The voice hand-off says that the task was spoken
 
     /// A source scan: the live environment must start the Crew task as spoken. A real `CrewRuns` would run the

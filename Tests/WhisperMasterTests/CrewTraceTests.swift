@@ -230,6 +230,20 @@ final class CrewTraceTests: XCTestCase {
         XCTAssertFalse(CrewTrace().belongs(toRunStartedAt: started))
     }
 
+    /// A run of hours would draw hairlines 1 pt apart. The step grows so that at most 40 show.
+    func testTheHairlinesStayUnderFortyForAnyRun() {
+        XCTAssertEqual(CrewTraceStrip.hairlineStep(length: 300), 60, "5 minutes: one for each minute")
+        XCTAssertEqual(CrewTraceStrip.hairlineStep(length: 40 * 60), 60, "40 minutes: still each minute")
+        XCTAssertEqual(CrewTraceStrip.hairlineStep(length: 41 * 60), 120)
+        XCTAssertEqual(CrewTraceStrip.hairlineStep(length: 4 * 3600), 360)
+        for minutes in stride(from: 5.0, through: 24 * 60, by: 7) {
+            let length = minutes * 60
+            let step = CrewTraceStrip.hairlineStep(length: length)
+            XCTAssertEqual(step.truncatingRemainder(dividingBy: 60), 0, "a whole minute, \(minutes)")
+            XCTAssertLessThanOrEqual(length / step, 40, "\(minutes) minutes")
+        }
+    }
+
     // MARK: Words and what a mark holds
 
     func testTheSpokenLabelNamesWhoDidWhat() {

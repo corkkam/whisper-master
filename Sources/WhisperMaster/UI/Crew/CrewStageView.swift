@@ -294,6 +294,7 @@ struct CrewStageView: View {
             } else {
                 Text(since, style: .timer)
                     .font(Typography.monoSmall).monospacedDigit().foregroundStyle(CrewInk.tertiary)
+                    .fixedSize()
             }
         }
     }
@@ -322,8 +323,7 @@ struct CrewStageView: View {
                         .fixedSize()
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Last event, " + (isSnapshot ? "7 seconds" : "counting up") + " ago")
+            .accessibilityElement(children: .combine)
         }
     }
 

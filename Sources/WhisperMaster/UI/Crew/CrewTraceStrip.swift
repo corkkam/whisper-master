@@ -72,7 +72,7 @@ struct CrewMarkGlyph: View {
 /// What the run did, in time: one lane for each agent, one `Canvas`, and no clock. The lead has the first
 /// lane, then each agent that did something, in the order of its first mark, so a lane never moves. At
 /// most six lanes show, and a chip counts the rest. The axis starts at the run's start and is five minutes
-/// long or more, with a hairline at each minute and one still line at the last mark. A new event moves it,
+/// long or more, with a hairline at each minute (fewer than 41 in all) and one still line at the last mark. A new event moves it,
 /// and nothing else does.
 ///
 /// The marks hold no path and no text (`CrewTrace`), so the strip cannot show what an agent changed. It
@@ -92,6 +92,11 @@ struct CrewTraceStrip: View {
     static func height(lanes: Int) -> CGFloat {
         let count = CGFloat(max(1, lanes))
         return count * laneHeight + (count - 1) * laneGap
+    }
+
+    /// One hairline for each minute, and no more than 40 of them: a run of hours would draw a solid band.
+    static func hairlineStep(length: TimeInterval) -> TimeInterval {
+        max(60, (length / 40 / 60).rounded(.up) * 60)
     }
 
     /// The agent id of a face: the part of its key after the project.
@@ -141,11 +146,12 @@ struct CrewTraceStrip: View {
         }
         var minutes = Path()
         var second = 0.0
+        let step = Self.hairlineStep(length: axis.length)
         while second <= axis.length {
             let line = x(axis.from.addingTimeInterval(second))
             minutes.move(to: CGPoint(x: line, y: 0))
             minutes.addLine(to: CGPoint(x: line, y: size.height))
-            second += 60
+            second += step
         }
         context.stroke(minutes, with: .color(CrewInk.hairline), lineWidth: 1)
         if let last = trace.marks.map(\.to).max() {

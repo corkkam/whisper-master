@@ -35,6 +35,8 @@ struct CrewLimitsCard: View {
                             .foregroundStyle(console.limitsError != nil ? Theme.danger : Theme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    // Tell me is not a limit and no run locks it, so the lock reason above must not read as its own.
+                    RowDivider()
                     tellMe
                     if !stageHoldsStop {
                         Button("Stop all runs") { console.stopAll() }
