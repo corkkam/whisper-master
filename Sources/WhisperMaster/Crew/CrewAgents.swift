@@ -35,6 +35,8 @@ final class CrewAgents {
     private(set) var knownProjects: [String] = []
     /// What the run of `project` has done so far.
     private(set) var tally = CrewRunTally()
+    /// What the run of `project` did and when, as marks in time. The Stage draws it.
+    private(set) var trace = CrewTrace()
     /// The project that the console chose. It wins over the newest event and over a
     /// restart, and its crew shows with no events at all.
     var pinnedProject: String? {
@@ -59,6 +61,7 @@ final class CrewAgents {
     /// The newest event of each project that is not a kit test, and its tally.
     @ObservationIgnored private var seen: [String: Date] = [:]
     @ObservationIgnored private var tallies: [String: CrewRunTally] = [:]
+    @ObservationIgnored private var traces: [String: CrewTrace] = [:]
     @ObservationIgnored private var lastActiveAt: Date?
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -111,8 +114,10 @@ final class CrewAgents {
         stopped = false
         seen = [:]
         tallies = [:]
+        traces = [:]
         if !knownProjects.isEmpty { knownProjects = [] }
         if tally != CrewRunTally() { tally = CrewRunTally() }
+        if trace != CrewTrace() { trace = CrewTrace() }
         if !items.isEmpty { items = [] }
     }
 
@@ -147,6 +152,7 @@ final class CrewAgents {
             guard !Self.isScratch(event.project) || event.project == pinnedProject else { continue }
             seen[event.project] = max(seen[event.project] ?? .distantPast, event.ts)
             tallies[event.project, default: CrewRunTally()].apply(event)
+            traces[event.project, default: CrewTrace()].apply(event)
         }
         reducer.tick(now: now, globalStop: pass.stopped)
         rosters = pass.rosters
@@ -171,6 +177,8 @@ final class CrewAgents {
         if known != knownProjects { knownProjects = known }
         let counted = chosen.flatMap { tallies[$0] } ?? CrewRunTally()
         if counted != tally { tally = counted }
+        let drawn = chosen.flatMap { traces[$0] } ?? CrewTrace()
+        if drawn != trace { trace = drawn }
         let members = chosen.map { project in
             AgentRail.ordered((rosters[project] ?? .init()).byID.keys.sorted().compactMap { agent in
                 let key = CrewReducer.key(project: project, agent: agent)
@@ -233,11 +241,13 @@ final class CrewAgents {
     // MARK: Snapshots and tests
 
     func seedTeamForSnapshot(project: String, team: [AgentRailItem],
-                             stopped: Bool = false, tally: CrewRunTally = CrewRunTally()) {
+                             stopped: Bool = false, tally: CrewRunTally = CrewRunTally(),
+                             trace: CrewTrace = CrewTrace()) {
         self.project = project
         self.team = team
         self.stopped = stopped
         self.tally = tally
+        self.trace = trace
     }
 
     func seedForSnapshot(_ items: [AgentRailItem]) {

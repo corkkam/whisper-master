@@ -99,6 +99,7 @@ final class CrewConsole {
     var external: Bool { inFlight && !settling }
 
     var tally: CrewRunTally { agents.tally }
+    var trace: CrewTrace { agents.trace }
     var isStopped: Bool { agents.stopped }
     var project: String? { agents.project }
     var needsYou: [CrewTask] { tasks.filter(\.needsYou) }

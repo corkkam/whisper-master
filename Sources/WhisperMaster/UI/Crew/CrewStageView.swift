@@ -271,9 +271,14 @@ struct CrewStageView: View {
                 }
             }
             CrewConstellation(items: team, running: true)
-            Text("Now: \(leadName) \(CrewConstellationLayout.now(team))")
-                .font(Typography.subheadline)
-                .foregroundStyle(CrewInk.secondary)
+            traceStrip(external: external)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Now: \(leadName) \(CrewConstellationLayout.now(team))")
+                    .font(Typography.subheadline)
+                    .foregroundStyle(CrewInk.secondary)
+                Spacer(minLength: 0)
+                lastEvent
+            }
             tallyStrip(known: !external)
             if !external, let line = console.depthSummary {
                 Text(line).font(Typography.monoSmall).tracking(1).textCase(.uppercase)
@@ -287,9 +292,38 @@ struct CrewStageView: View {
             if isSnapshot {
                 readout("2:41")
             } else {
-                Text(since, style: .relative)
+                Text(since, style: .timer)
                     .font(Typography.monoSmall).monospacedDigit().foregroundStyle(CrewInk.tertiary)
             }
+        }
+    }
+
+    /// What the run did, in time. A run that this app started shows its own trace only: until its
+    /// `run.start` is read, the trace is the last run's, so it stays hidden.
+    @ViewBuilder private func traceStrip(external: Bool) -> some View {
+        let trace = console.trace
+        let mine = external || since.map { trace.belongs(toRunStartedAt: $0) } ?? false
+        if mine, trace.axis != nil {
+            CrewTraceStrip(trace: trace, team: team, external: external)
+        }
+    }
+
+    /// How long ago the newest event of the project came. It states a fact and never says "hung": a long
+    /// turn of thinking writes no event.
+    @ViewBuilder private var lastEvent: some View {
+        if let last = console.trace.lastAt {
+            HStack(spacing: 6) {
+                Text("Last event").monoLabel().foregroundStyle(CrewInk.tertiary)
+                if isSnapshot {
+                    readout("0:07")
+                } else {
+                    Text(last, style: .timer)
+                        .font(Typography.monoSmall).monospacedDigit().foregroundStyle(CrewInk.tertiary)
+                        .fixedSize()
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Last event, " + (isSnapshot ? "7 seconds" : "counting up") + " ago")
         }
     }
 
@@ -302,7 +336,7 @@ struct CrewStageView: View {
         return HStack(alignment: .top, spacing: 0) {
             ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
                 if index > 0 { Rectangle().fill(CrewInk.hairline).frame(width: 1, height: 38) }
-                count(cell.label, cell.count, alert: cell.alert, unread: unread)
+                count(cell.label, cell.count, alert: cell.alert, kind: cell.kind, unread: unread)
                     .padding(.leading, index > 0 ? 16 : 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -313,22 +347,28 @@ struct CrewStageView: View {
     }
 
     /// The four counts with a label that agrees with each number: "1 Test", "2 Tests". Blocked stays as it is.
-    static func tallyCells(_ tally: CrewRunTally) -> [(label: String, count: Int, alert: Bool)] {
-        func cell(_ one: String, _ many: String, _ count: Int, alert: Bool = false) -> (label: String, count: Int, alert: Bool) {
-            (count == 1 ? one : many, count, alert)
+    /// Each carries the shape of its mark in the strip, so the counters are its legend.
+    static func tallyCells(_ tally: CrewRunTally) -> [(label: String, count: Int, alert: Bool, kind: CrewTrace.Kind)] {
+        func cell(_ one: String, _ many: String, _ count: Int, _ kind: CrewTrace.Kind,
+                  alert: Bool = false) -> (label: String, count: Int, alert: Bool, kind: CrewTrace.Kind) {
+            (count == 1 ? one : many, count, alert, kind)
         }
-        return [cell("Edit", "Edits", tally.edits), cell("Test", "Tests", tally.tests),
-                cell("Huddle", "Huddles", tally.huddles), cell("Blocked", "Blocked", tally.blocked, alert: true)]
+        return [cell("Edit", "Edits", tally.edits, .edit), cell("Test", "Tests", tally.tests, .test),
+                cell("Huddle", "Huddles", tally.huddles, .huddle),
+                cell("Blocked", "Blocked", tally.blocked, .blocked, alert: true)]
     }
 
-    private func count(_ label: String, _ value: Int, alert: Bool, unread: Bool) -> some View {
+    private func count(_ label: String, _ value: Int, alert: Bool, kind: CrewTrace.Kind, unread: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(unread ? "\u{2014}" : "\(value)")
                 .font(Typography.metric)
                 .tracking(Typography.metricTracking)
                 .monospacedDigit()
-                .foregroundStyle(value == 0 || unread ? CrewInk.tertiary : (alert ? CrewInk.warning : CrewInk.text))
-            Text(label).monoLabel().foregroundStyle(CrewInk.tertiary)
+                .foregroundStyle(value == 0 || unread ? CrewInk.tertiary : (alert ? CrewInk.danger : CrewInk.text))
+            HStack(spacing: 6) {
+                CrewMarkGlyph(kind: kind)
+                Text(label).monoLabel().foregroundStyle(CrewInk.tertiary)
+            }
         }
     }
 
