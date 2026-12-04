@@ -125,6 +125,9 @@ extension NotchBand {
     }
 
     var isBanner: Bool { row.isBanner }
+
+    /// A band at rest. The wing mark of a run ends here (`NotchWingHold`), so the day row keeps its own width.
+    var isAtRest: Bool { [.shedWorking, .ambient, .captureOnly, .idle].contains(self) }
     var width: NotchSurfaceWidth { row.width }
 
     private static let banners = allCases.filter(\.isBanner)

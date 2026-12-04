@@ -217,6 +217,25 @@ final class NotchLookTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(state.notchWingHold.mark, layout.wideSideExtension)
     }
 
+    /// The day row stays open after a run, so the band at rest must drop the run's mark.
+    @MainActor
+    func testABandAtRestDropsTheWingMarkOfTheRun() {
+        let state = AppState()
+        state.hidePillWhenIdle = false
+        state.phase = .idle
+        XCTAssertTrue(state.notchBand.isAtRest)
+        let wide = layout.wideSideExtension + 80
+        state.raiseNotchWing(to: wide)
+        let panel = layout.panelSize(for: geometry)
+        let view = DictationPillContent(state: state, geometry: geometry)
+            .frame(width: panel.width, height: panel.height, alignment: .top)
+            .environment(\.isSnapshot, true)
+        _ = ImageRenderer(content: view).nsImage
+        XCTAssertLessThan(state.notchWingHold.mark, wide, "the run's mark was not dropped at rest")
+        XCTAssertFalse(NotchBand.listening.isAtRest)
+        XCTAssertTrue(NotchBand.ambient.isAtRest)
+    }
+
     // MARK: - Warm colours
 
     func testAnOverdueRingIsAmberAndNothingIsEmber() {

@@ -585,7 +585,9 @@ struct DictationPillContent: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: state.shouldShowPolishedBeat)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showsReadyNotice)
         // One run, one width: the wing only grows while the bar is open, and starts over
-        // when it closes.
+        // when it closes or comes to rest. The day row stays open after a run, so a close alone
+        // would hand it the run's widest wing.
+        .onChange(of: notchBand.isAtRest, initial: true) { _, rest in if rest { state.releaseNotchWing() } }
         .onChange(of: neededWing, initial: true) { _, wing in state.raiseNotchWing(to: wing) }
         .onChange(of: isExpanded) { _, open in if !open { state.releaseNotchWing() } }
     }
