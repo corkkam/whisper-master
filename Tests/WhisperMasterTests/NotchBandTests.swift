@@ -343,7 +343,8 @@ final class NotchBandTests: XCTestCase {
 
     /// A copy of the old `DictationPillContent` chain, `AppDelegate.setInteractive` list and
     /// `AppState.notchIsOccupied`, taken before the table replaced them. Do not edit it to follow
-    /// the table: it is the reference.
+    /// the table: it is the reference. The one change is the term for the reminder-time prompt,
+    /// which was deleted as dead code: nothing ever set `pendingReminderPrompt`.
     @MainActor
     private struct Legacy {
         let state: AppState
@@ -533,8 +534,7 @@ final class NotchBandTests: XCTestCase {
             if state.approvals.pending != nil || state.shouldShowAgentDraft { return true }
             if state.shouldShowAgentAsk || state.shouldShowAgentGlance || state.shouldShowAgentWorking
                 || state.shouldShowAgentReply { return true }
-            return state.shouldShowReminderTimePrompt
-                || state.shouldShowDueReminderBanner
+            return state.shouldShowDueReminderBanner
                 || state.shouldShowCommandConfirmation
                 || state.shouldShowDaySummary
                 || state.shouldShowBluetoothBanner
