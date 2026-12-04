@@ -131,6 +131,10 @@ final class DictationViewModel {
     /// Smooths the raw per-buffer mic level (fast attack, slow decay) so the
     /// notch wave breathes instead of snapping to zero between words.
     private var levelEnvelope = LevelEnvelope()
+    /// Reads the same raw level as the line above, before it is smoothed, and notices a
+    /// microphone that sends only silence (`SilenceWatch`). Held per session: reset at
+    /// start, read and reset at stop, reset by `teardownSession`.
+    private var silenceWatch = SilenceWatch()
     /// Auto-clears a lingering `.failed` phase back to `.idle` so a failure
     /// message doesn't sit in the notch forever.
     private var failedResetTask: Task<Void, Never>?
@@ -252,6 +256,9 @@ final class DictationViewModel {
         state.polishedAt = nil
         failedResetTask?.cancel()
         levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
+        state.undeliveredNeedsAccessibility = false
         // Start collecting this session's audio, in case it turns into a spoken note
         // (see `noteAudioWriter`).
         noteAudioWriter = SessionAudioWriter()
@@ -275,7 +282,7 @@ final class DictationViewModel {
             do {
                 let micAllowed = await microphoneCapture.ensurePermission()
                 guard micAllowed else {
-                    throw MicrophoneCaptureService.CaptureError.microphoneUnavailable
+                    throw MicrophoneCaptureService.CaptureError.permissionDenied
                 }
                 if await abortStartIfEndRequested() { return }
 
@@ -320,7 +327,10 @@ final class DictationViewModel {
                     levelHandler: { [weak self] level in
                         Task { @MainActor in
                             guard let self else { return }
-                            self.state.audioLevel = self.levelEnvelope.step(target: level)
+                            // The raw level goes to the watch first; the envelope is
+                            // only for the orb. An unmeasured buffer is 0 to the orb.
+                            self.observeSilence(level)
+                            self.state.audioLevel = self.levelEnvelope.step(target: level ?? 0)
                         }
                     }
                 )
@@ -346,6 +356,13 @@ final class DictationViewModel {
         // Capture session length now, at the user's stop, before the async
         // finalize work; cleared so a cancelled/failed run can't reuse it.
         let sessionDuration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        // What the microphone was doing, read now and cleared: the buffers of the release
+        // tail must not move it, and the label must not outlive the key. Only an empty
+        // transcript reads it (`showEmptyEndNotice`).
+        let silence = silenceWatch
+        let silentName = state.silentInputName
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
         // A trace is timestamped when the user *started speaking*, not when the
         // finalize happened to finish — otherwise a slow decode files the row minutes
         // after the words, and the list stops reading in the order things were said.
@@ -536,6 +553,8 @@ final class DictationViewModel {
                     // session still counted above, since a miss is worth inspecting.
                     Diagnostics.shared.finish(pasteOutcome: "empty", finalText: "")
                     state.statusMessage = "Finished local transcription."
+                    showEmptyEndNotice(
+                        silence: silence, inputName: silentName, sessionDuration: sessionDuration)
                     return
                 case .assistant:
                     reminderScheduler.noteUsed()
@@ -2190,12 +2209,14 @@ final class DictationViewModel {
         icon: String,
         detail: String = "Saved to Notes & Reminders",
         window: TimeInterval,
-        chime: Bool = true
+        chime: Bool = true,
+        target: NotchTapTarget = .notes
     ) {
         state.commandConfirmation = message
         state.commandConfirmationDetail = detail
         state.commandConfirmationIcon = icon
         state.commandConfirmationWindow = window
+        state.commandConfirmationTarget = target
         state.commandConfirmationAt = Date()
         if chime { Feedback.delivered(soundEnabled: state.soundEnabled) }
     }
@@ -2336,7 +2357,39 @@ final class DictationViewModel {
         recordingStartedAt = nil
         state.audioLevel = 0
         levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
         Diagnostics.shared.abandon()
+    }
+
+    /// One buffer's raw level, while a recording is live. A change in whether the
+    /// microphone is silent reads the input device's name once and sets or clears the
+    /// label (`NotchActivity.label`). It sets no device and reads no words.
+    private func observeSilence(_ level: Float?) {
+        guard state.phase == .recording else { return }
+        guard silenceWatch.observe(level: level, at: ProcessInfo.processInfo.systemUptime) else { return }
+        state.silentInputName = silenceWatch.isFiring ? AudioInputDevices.currentInputName() : nil
+    }
+
+    /// The band for a session that ended with no words. A microphone that sent only
+    /// silence names itself and opens Sound settings on a tap. One that had sound, after
+    /// a hold of more than 1.5 s, says "Heard nothing" and takes no tap. Anything else
+    /// stays quiet, as it always did. No chime: nothing succeeded. Every band passes its
+    /// `detail`, so none shows the "Saved to Notes" default.
+    func showEmptyEndNotice(silence: SilenceWatch, inputName: String?, sessionDuration: TimeInterval) {
+        switch silence.emptyEnd(sessionDuration: sessionDuration) {
+        case .noSound:
+            showCommandConfirmation(
+                SilenceWatch.headline(forInputNamed: inputName ?? ""), icon: "mic.slash",
+                detail: "Tap to open Sound settings", window: AppState.failedBannerDuration,
+                chime: false, target: .soundSettings)
+        case .heardNothing:
+            showCommandConfirmation(
+                "Heard nothing", icon: "waveform", detail: "",
+                window: AppState.heardNothingDuration, chime: false, target: .none)
+        case .nothing:
+            break
+        }
     }
 
     /// Called by the start Task after each await. When the person already let go, the
@@ -2675,13 +2728,24 @@ final class DictationViewModel {
         }
     }
 
-    private func handleFailure(_ error: Error) async {
+    func handleFailure(_ error: Error) async {
         microphoneCapture.stop()
         await transcriber.cancel()
         await MainActor.run {
             // A session that never produced a transcript can't be a command, so its
             // arms and latch die here and the notch stops claiming one is in flight.
             self.teardownSession()
+            // Access turned off is not a failure of ours, so it gets no red "Failed"
+            // line: the band names the cause and a tap opens the Privacy pane.
+            if case MicrophoneCaptureService.CaptureError.permissionDenied = error {
+                self.state.phase = .idle
+                self.state.statusMessage = "Microphone access is off."
+                self.showCommandConfirmation(
+                    "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
+                    window: AppState.failedBannerDuration, chime: false,
+                    target: .microphoneSettings)
+                return
+            }
             self.state.phase = .failed(error.localizedDescription)
             self.state.failedAt = Date()
             self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
@@ -2918,6 +2982,7 @@ final class DictationViewModel {
             // Nothing was typed anywhere, so this needs the same visible recovery
             // as the no-text-field case: the words on the band plus a Copy button.
             state.undeliveredText = deterministic
+            state.undeliveredNeedsAccessibility = true
             state.undeliveredTranscriptAt = Date()
             state.statusMessage = "Copied to clipboard, press ⌘V. Enable Accessibility for auto-paste."
             scheduleRefinement(pasted: deterministic, entryID: entryID, traceID: traceID, target: nil)

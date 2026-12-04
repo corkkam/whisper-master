@@ -14,6 +14,12 @@ struct DictationPillContent: View {
     /// Settings → Notes & Reminders, so a spoken reminder's default time is one
     /// click from editable and a reminder that just fired is one click from done.
     var onOpenNotes: () -> Void = {}
+    /// Tap action for a confirmation whose target is a System Settings pane
+    /// (`NotchTapTarget.microphoneSettings`, `.soundSettings`). Injected for the same
+    /// reason as `onCopyUndelivered`: the view stays AppKit-free.
+    var onOpenSystemSettings: (NotchTapTarget) -> Void = { _ in }
+    /// The undelivered banner's **Open Settings** when Accessibility is off.
+    var onOpenAccessibility: () -> Void = {}
     /// Puts the transcript that couldn't be pasted on the clipboard — the Copy
     /// button on the undelivered hint. Injected so the view stays AppKit-free;
     /// the owner reads the current (possibly polished) text itself.
@@ -332,6 +338,16 @@ struct DictationPillContent: View {
         !bandIsBanner && !isFailed && state.download == nil
     }
 
+    /// A tap on the command-confirmation band goes where its target says. `.none` never
+    /// gets here: the band is not hit-testable then (`allowsHitTesting` below).
+    private func tapCommandConfirmation() {
+        switch state.commandConfirmationTarget {
+        case .notes: onOpenNotes()
+        case .microphoneSettings, .soundSettings: onOpenSystemSettings(state.commandConfirmationTarget)
+        case .none: break
+        }
+    }
+
     /// What the dictation band is doing, as one named state — the value that picks
     /// the orb figure, the state word, **and** the hue the surface is lit in, so
     /// those three can't disagree.
@@ -489,7 +505,8 @@ struct DictationPillContent: View {
             agentActivity: state.agentActivity,
             agentTarget: state.agentCaptureArmed
                 ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
-            remoteMark: state.commandAgentTier.remoteName)
+            remoteMark: state.commandAgentTier.remoteName,
+            silentInput: state.silentInputName)
     }
 
     /// The ambient row's text, for **measurement only**.
@@ -606,7 +623,7 @@ struct DictationPillContent: View {
         // button, the tappable command confirmation, and the undelivered hint's
         // Copy button); the dictation indicator stays click-through (the panel
         // toggles ignoresMouseEvents to match).
-        .allowsHitTesting(showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentReply || showAgentWorking || showAgentNudge || showMeeting || showBanner || showCommandConfirmation || showUndelivered || showDueReminder || answerDocument != nil || ambientHasControl)
+        .allowsHitTesting(showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentReply || showAgentWorking || showAgentNudge || showMeeting || showBanner || (showCommandConfirmation && state.commandConfirmationTarget != .none) || showUndelivered || showDueReminder || answerDocument != nil || ambientHasControl)
         // Appear *instantly* (no animation when expanding), animate only the
         // retract. A spring on the way in read as "the notch appears late" even
         // though the state flips synchronously on key-press. Banners (below) keep
@@ -722,7 +739,7 @@ struct DictationPillContent: View {
                 detail: state.commandConfirmationDetail,
                 icon: state.commandConfirmationIcon)
                 .contentShape(Rectangle())
-                .onTapGesture(perform: onOpenNotes)
+                .onTapGesture(perform: tapCommandConfirmation)
         } else if showDaySummary, let summary = state.activeDaySummary {
             if let answerDocument {
                 // The provenance takes the slot the coding agent's repo uses.
@@ -742,7 +759,11 @@ struct DictationPillContent: View {
                 .contentShape(Rectangle())
                 .onTapGesture { state.agents.focus(sessionID: event.sessionID) }
         } else if showUndelivered {
-            NotchUndeliveredBanner(text: state.undeliveredText ?? "", onCopy: onCopyUndelivered)
+            NotchUndeliveredBanner(
+                text: state.undeliveredText ?? "", onCopy: onCopyUndelivered,
+                title: state.undeliveredNeedsAccessibility ? "Typing is off" : "Nowhere to type that",
+                actionTitle: state.undeliveredNeedsAccessibility ? "Open Settings" : nil,
+                action: onOpenAccessibility)
         } else if showLearned, let term = state.learnedTerm {
             NotchLearnedBanner(term: term)
         } else if showCleanupReady {

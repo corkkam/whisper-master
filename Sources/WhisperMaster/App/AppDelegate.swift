@@ -1060,7 +1060,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 || state.shouldShowBluetoothBanner
                 // "Take notes" on a detected call, and the tappable "notes saved".
                 || state.shouldShowMeetingBanner
-                || state.shouldShowCommandConfirmation
+                // A band that is only news ("Heard nothing") takes no click, so the
+                // menu bar behind it keeps them (`DictationPillContent.allowsHitTesting`).
+                || (state.shouldShowCommandConfirmation && state.commandConfirmationTarget != .none)
                 || state.shouldShowDueReminderBanner
                 || state.shouldShowUndeliveredBanner
                 // A long answer's Copy.
@@ -1487,6 +1489,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.viewModel.state.requestedSettingsSection = .notes
                 self.showWindow()
+            },
+            onOpenSystemSettings: { [weak self] target in
+                // "Microphone access is off" and "No sound from …": the pane that
+                // fixes it. Opens a pane only; no device or permission is changed.
+                switch target {
+                case .microphoneSettings: self?.permissionsManager.openMicrophoneSettings()
+                case .soundSettings: self?.permissionsManager.openSoundSettings()
+                case .notes, .none: break
+                }
+            },
+            onOpenAccessibility: { [weak self] in
+                self?.permissionsManager.openAccessibilitySettings()
             },
             onCopyUndelivered: { [weak self] in
                 // The Copy button on the "nowhere to type that" hint — hands over

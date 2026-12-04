@@ -9,6 +9,17 @@ enum RecordingPhase: Equatable {
     case failed(String)
 }
 
+/// What a tap on the command-confirmation band does. `.notes` is the old behaviour
+/// (and the sign-in prompt's, which the owner of the tap routes by account). `.none` is
+/// a band that is only news, so it takes no clicks and the menu bar behind it keeps
+/// them. The two settings cases open a System Settings pane and set nothing.
+enum NotchTapTarget: Equatable {
+    case notes
+    case none
+    case microphoneSettings
+    case soundSettings
+}
+
 struct ModelDownloadSnapshot: Equatable {
     let fractionCompleted: Double
     let detail: String
@@ -122,6 +133,8 @@ final class AppState {
     /// How long a failed-dictation message stays in the notch before it retracts
     /// on its own (so a failure isn't a wordless glyph that lingers forever).
     static let failedBannerDuration: TimeInterval = 6
+    /// How long "Heard nothing" holds: it is news, not a question, and takes no tap.
+    static let heardNothingDuration: TimeInterval = 2
     /// How long the "note saved / reminder set" confirmation stays in the notch
     /// after a voice command lands in Notes & Reminders. The default window; a
     /// longer assistant answer overrides it per-confirmation
@@ -276,6 +289,8 @@ final class AppState {
     /// sets the window to match what it's asking the user to read.
     var commandConfirmationWindow: TimeInterval = AppState.commandConfirmationDuration
     var commandConfirmationAt: Date?
+    /// What a tap on this band does. Written on every call, like the fields above.
+    var commandConfirmationTarget: NotchTapTarget = .notes
     /// Whether a Clerk session is signed in right now (false for the length of a
     /// sign-out). A mirror for the views, written only through
     /// `DictationViewModel.setAccountSignedIn`: the pages made of an account (notes,
@@ -331,6 +346,10 @@ final class AppState {
     /// button. Replaced in place if a late polish produces better wording, so
     /// what the button copies is always the best version. Transient.
     var undeliveredText: String?
+    /// True when the words in `undeliveredText` had nowhere to go because Accessibility
+    /// is off, so the band offers **Open Settings** beside Copy. Set with the text in
+    /// `pasteFinal`, cleared at the start of every session.
+    var undeliveredNeedsAccessibility = false
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another
@@ -631,6 +650,11 @@ final class AppState {
     var transcript = TranscriptSnapshot()
     var statusMessage: String = "Getting voice engine ready..."
     var audioLevel: Float = 0
+    /// The input device's name while the microphone is delivering only silence
+    /// (`SilenceWatch` has fired), else nil. `NotchActivity.label` reads it, so the
+    /// band says "No sound from …" in place of "Dictating". Cleared at start, stop and
+    /// cancel, and the moment a buffer with sound arrives.
+    var silentInputName: String?
     var history: [TranscriptHistoryEntry] = []
     /// User-maintained terms to bias decoding toward (proper nouns, jargon
     /// like "RAG"). Persisted; applied on each recording.
