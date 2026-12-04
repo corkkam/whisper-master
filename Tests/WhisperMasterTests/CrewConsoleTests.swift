@@ -357,6 +357,9 @@ final class CrewConsoleTests: XCTestCase {
         console.send("Cut the latency")
         await runs.job?.value
         guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
+        // runEnded starts a ledger read. Let it land before the terminal run opens its reserve, or a slow
+        // read sees that reserve inside the settle window and the console never calls the run external.
+        await console.job?.value
 
         try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
         await console.tick()
