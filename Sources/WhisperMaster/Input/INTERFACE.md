@@ -1,9 +1,9 @@
 ---
 component: Input
 owner: c-input
-interface_version: 1
-last_verified: 2026-11-27
-verified_by: cd whisper-master && swift test --filter HotkeyGestureTests --filter SelectionContextTests --filter RefinementDiffTests --filter CorrectionDetectorTests --filter TerminalAppsTests
+interface_version: 2
+last_verified: 2026-12-04
+verified_by: cd whisper-master && swift test --disable-keychain --filter HotkeyGestureTests --filter SelectionContextTests --filter RefinementDiffTests --filter CorrectionDetectorTests --filter TerminalAppsTests --filter PasteboardSnapshotTests --filter PasteKeyCodeTests
 ---
 # Input interface
 
@@ -19,7 +19,9 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - `HotkeyGesture` is the pure recogniser: `press(now:)`, `release(now:)`, `flush(now:)`, `reset()`.
 - `ModifierChord.command` is the fn + control chord. `ModifierChordMonitor` emits `.engaged` and `.released`.
 - `FnKeyBehavior` reads and writes the system `AppleFnUsageType`: `current`, `claimFnKeyForPushToTalk()`, `restoreSystemFnBehavior()`, `conflictsWithPushToTalk`.
-- `TextInjector` (actor): `inject`, `pressCommandV`, `deleteBackward`, `moveLeft`.
+- `TextInjector` (actor): `inject`, `pressCommandV(keyCode:)`, `deleteBackward`, `moveLeft`. The caller passes the key code. Version 2 removed the no-argument `pressCommandV()`.
+- `PasteboardSnapshot` (struct, main actor): `capture(from:maxBytes:budget:)` reads every item and type. The result `content` is `.empty`, `.items` or `.unrestorable(string:)`. `restore(to:ifChangeCountIs:)` puts it back.
+- `PasteKeyCode`: `resolve(translate:)` is pure. `current()` reads the keyboard layout and runs on the main actor.
 - `FocusedElementInspector`: `editableTarget()`, `focusHasNoTextTarget()`, `focusedElement()`, `selectedRange(of:)`, `stringValue(of:)`.
 - `InPlaceRefiner.apply(pasted:refined:element:injector:)` and `RefinementDiff.plan` and `caretEdit`.
 - `TerminalApps`: `bundleIDs`, `isTerminal(bundleID:)`, `frontmostIsTerminal()`, `secureKeyboardEntryEnabled()`.
@@ -28,8 +30,8 @@ Turns key presses into recording events. Puts finished text into the front app. 
 
 ## Inputs and outputs
 
-- In: modifier-key events, the front app's AX tree, the pasteboard, the finished transcript.
-- Out: recording events, synthesized key events, text in the front app, `SelectionContext`, learned word fixes.
+- In: modifier-key events, the front app's AX tree, the pasteboard, the finished transcript, the keyboard layout.
+- Out: recording events, synthesized key events, text in the front app, `SelectionContext`, learned word fixes. A paste leaves the user's clipboard as it was.
 - The model sees at most 8,000 selection characters. A run of 40 or more repeated characters becomes a placeholder.
 - The system key setting `AppleFnUsageType` is the one system value this folder writes. It goes through `CFPreferences`.
 
@@ -42,6 +44,11 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - Re-read `AppleFnUsageType` after a write. Never report unverified success.
 - Claim the Globe key once, only when the user chose fn, and record the old value. The claim runs after sign-in.
 - Terminals always take the clipboard plus Command-V path.
+- Take the `PasteboardSnapshot` before the transcript is written. Restore only when `changeCount` is still the one the transcript write left. A changed count means the person copied something: restore nothing.
+- The snapshot keeps every item and type up to 100 MB and 250 ms. Past a limit it is `.unrestorable`: restore the plain string if there is one, else clear. No case leaves the transcript on the clipboard.
+- One paste runs at a time. The next paste waits for the first to restore before it snapshots.
+- Send the V key that the layout gives (`PasteKeyCode.current()`), not a fixed 0x09. Resolve it on the main actor.
+- Log the size and the time of a snapshot. Never log its content.
 - `InPlaceRefiner` edits only when the same element has focus, the caret is collapsed, and the text before the caret equals the pasted text. Tail rewrites stop at 80 characters.
 - Auto-learn stays conservative: similarity at least 0.3 and at least 3 words.
 - Secure Keyboard Entry blocks synthesized keys. Code cannot bypass it.
@@ -58,6 +65,8 @@ Turns key presses into recording events. Puts finished text into the front app. 
 
 ## Do not
 
+- Do not read `NSPasteboard` off the main actor. Two threads reading it raised an `NSException` and once crashed the process (measured 2026-12-04).
+- Do not persist `hidePillWhenIdle`. `autoPasteEnabled` and `soundEnabled` persist.
 - Do not infer intent from the words. Holding the push-to-talk key dictates and nothing else.
 - Do not call `DayQueryDetector.matches` outside `routeCommandCapture`.
 - Do not read a selection in a private app or under secure input. Never persist selection text.
