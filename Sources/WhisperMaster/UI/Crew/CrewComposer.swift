@@ -86,6 +86,7 @@ struct CrewComposer: View {
                     VStack(alignment: .leading, spacing: 14) {
                         field
                         if !noteMode { depth }
+                        pinHelp
                         if !noteMode || console.notice != nil { footer }
                     }
                 }
@@ -150,6 +151,20 @@ struct CrewComposer: View {
                 .font(Typography.caption)
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
+        }
+    }
+
+    /// A project with no login pinned starts nothing (`CrewRuns.notPinnedNotice`). The box says so before any click and
+    /// copies the command. The folder is the person's to add: the app never lists their login folders and never
+    /// runs `config set`.
+    static let pinCaption = "Add the folder of your Claude login after the command, for example ~/.claude-NAME."
+
+    @ViewBuilder private var pinHelp: some View {
+        if console.pin == .unset, let command = console.pinCommand {
+            VStack(alignment: .leading, spacing: 8) {
+                CrewCopyButton(title: "Copy the pin command", text: command)
+                Text(Self.pinCaption).font(Typography.caption).foregroundStyle(Theme.textTertiary)
+            }
         }
     }
 

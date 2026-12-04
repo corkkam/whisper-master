@@ -111,11 +111,14 @@ struct CrewConsoleView: View {
 
     /// Why the task box does nothing now.
     private var lockedBy: String? {
-        if console.isStopped { return "Every Crew run is stopped. Resume first." }
+        if console.isStopped { return console.stoppedText }
         switch console.stage {
         case .running: return "\(leadName ?? "The Crew") is working. Your draft waits here."
         case .external: return "A run from a terminal works in this project."
-        default: return console.project == nil ? "Choose a project first." : nil
+        default:
+            if console.project == nil { return "Choose a project first." }
+            // While a plan waits the box is the note, and a refused Approve says why on the Stage.
+            return console.pin == .unset && !isDeciding ? CrewConsole.unpinnedText : nil
         }
     }
 

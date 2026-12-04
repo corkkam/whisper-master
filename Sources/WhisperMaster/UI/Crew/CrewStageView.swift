@@ -474,15 +474,33 @@ struct CrewStageView: View {
 
     // MARK: Stopped
 
+    /// A STOP that this app wrote has one primary Resume. A STOP that it did not write (the kit, a terminal, a
+    /// guard) has none: the app would lift it with no person check and no ledger row. The Stage says who and when,
+    /// and copies the command for Terminal.
+    static let appStopCaption = "The faces are asleep and the links are off. The task box is locked until you resume."
+    static let foreignStopCaption = "The faces are asleep and the links are off. Paste the command in Terminal to resume."
+
     private var stopped: some View {
         VStack(alignment: .leading, spacing: 16) {
             header(.stopped, word: "Stopped", title: "Every Crew run is stopped.") {
-                Button("Resume") { console.resume() }
-                    .primaryButton()
-                    .keyboardShortcut(.return, modifiers: .command)
+                if console.stoppedByApp {
+                    Button("Resume") { console.resume() }
+                        .primaryButton()
+                        .keyboardShortcut(.return, modifiers: .command)
+                }
             }
             CrewConstellation(items: team, asleep: true, compact: true)
-            Text("The faces are asleep and the links are off. The task box is locked until you resume.")
+            if !console.stoppedByApp {
+                HStack(spacing: 12) {
+                    Text((console.stopInfo ?? CrewStop(at: nil, word: "", byApp: false)).summary(now: AppClock.now))
+                        .font(Typography.monoSmall)
+                        .foregroundStyle(CrewInk.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    CrewCopyButton(title: "Copy resume command", text: console.resumeCommand)
+                }
+            }
+            Text(console.stoppedByApp ? Self.appStopCaption : Self.foreignStopCaption)
                 .font(Typography.caption)
                 .foregroundStyle(CrewInk.tertiary)
         }
