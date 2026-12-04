@@ -259,6 +259,52 @@ enum SnapshotMode {
             s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
             s.commandConfirmationAt = snapshotNow
         }
+        // A hold let go before the recording began: the one line that says nothing
+        // was recorded. No second line, no chime.
+        renderPill(dir, name: "pill-16-not-started") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Not started"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationAt = snapshotNow
+        }
+        // The microphone is off for this app: the band names the cause and a tap opens
+        // the Privacy pane. Not the red failure line. No chime.
+        renderPill(dir, name: "pill-17-mic-access-off") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Microphone access is off"
+            s.commandConfirmationDetail = "Tap to open Settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .microphoneSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // The microphone has sent only silence for two seconds: the state word names the
+        // device (cut to 18 characters) in place of "Dictating".
+        renderPill(dir, name: "pill-17b-no-sound-row") { s in
+            s.phase = .recording
+            s.audioLevel = 0
+            s.silentInputName = "MacBook Pro Microphone"
+        }
+        // …and the band after a hold that ended with no words, on a microphone that
+        // never sent sound: it opens the Sound pane.
+        renderPill(dir, name: "pill-17c-no-sound-end") { s in
+            s.phase = .idle
+            s.commandConfirmation = SilenceWatch.headline(forInputNamed: "MacBook Pro Microphone")
+            s.commandConfirmationDetail = "Tap to open Sound settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .soundSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // Sound reached the microphone but no words came out of it: one line, news only,
+        // so it takes no tap.
+        renderPill(dir, name: "pill-17d-heard-nothing") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Heard nothing"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "waveform"
+            s.commandConfirmationTarget = .none
+            s.commandConfirmationAt = snapshotNow
+        }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
             s.failedAt = snapshotNow
@@ -267,6 +313,13 @@ enum SnapshotMode {
         renderPill(dir, name: "pill-5-undelivered") { s in
             s.phase = .idle
             s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredTranscriptAt = snapshotNow
+        }
+        // Accessibility is off, so nothing was typed: Copy, and a way to the pane.
+        renderPill(dir, name: "pill-5b-undelivered-no-accessibility") { s in
+            s.phase = .idle
+            s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredNeedsAccessibility = true
             s.undeliveredTranscriptAt = snapshotNow
         }
         // A call app took the mic: the one-time offer to take notes.

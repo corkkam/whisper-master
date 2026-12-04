@@ -456,7 +456,10 @@ the system voice. Details: **`Sources/WhisperMaster/Speech/CLAUDE.md`**.
 `microphoneCapture.start`, with a per-buffer `Task` so the tap never blocks and a
 deliberate `releaseTailNanoseconds` flush on stop — don't remove it. Details
 (Bluetooth "call mode", `AVAudioEngineConfigurationChange` recovery and its two
-loop guards, mic warm-start): **`Sources/WhisperMaster/Audio/CLAUDE.md`**.
+loop guards, mic warm-start): **`Sources/WhisperMaster/Audio/CLAUDE.md`**, which also
+holds the session-end rules: one `teardownSession()` for a cancel, a failure or a dropped
+start, and one `requestEnd()` for every release, which works while a recording is still
+starting (`SessionIntent`).
 
 ### Pausing what is already playing (`Media/`)
 

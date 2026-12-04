@@ -1098,7 +1098,7 @@ final class NotchOnboardingModel {
                 bufferHandler: { _ in },
                 levelHandler: { [weak self] level in
                     Task { @MainActor in
-                        self?.consume(level: level)
+                        self?.consume(level: level ?? 0)
                     }
                 }
             )
