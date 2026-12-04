@@ -182,7 +182,8 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   names a button. The saved line reads "The transcript is saved on the Mac that recorded this
   meeting." and adds "and recording" only when the mix produced audio (`savedNotice(hasAudio:)`).
   `placeholderBody` (the no-model and empty-transcript states) still says "recording saved" and
-  does not follow this rule yet. Confidence is a **warning, not a reason to skip notes**.
+  does not follow this rule yet. Its three strings are `MeetingNotesGenerator.writingNotice`,
+  `noModelNotice` and `noSpeechNotice`. Confidence is a **warning, not a reason to skip notes**.
   `MeetingSession.meanConfidence` is the word-weighted mean over both streams, counting
   windows of 3 or more words (the silent tail of a stream decodes to a word or two and
   scores 1.0); below `lowConfidence` (0.78) the body opens with "The speech was hard to
@@ -193,6 +194,48 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   a name is given). `finalNotes` itself does not apply the word gate; its caller does. The
   note card shows this body without Markdown marks and the editor shows the full transcript
   (`UI/CLAUDE.md`).
+- **`MeetingNoteReader` reads a meeting note and never builds one.** It is pure and Foundation-only
+  (`Meetings/MeetingNoteReader.swift`). A note has no stored kind, so it reads the two strings:
+  `sections(of:)` splits the body at `NoteMarkdown.classify` headings, `turns(of:)` and
+  `displayRows(of:)` split the transcript (a turn over 120 words splits at sentence ends, so one
+  50,000-character turn does not hang a view), `state(of:inFlight:modelInstalled:)` says writing,
+  interrupted, written, no model, too short, nothing clear, failed or no speech, with a low-confidence flag
+  and a "recorded on another Mac" flag, `copyText(of:)` is the readable copy, and `progressLabel` is
+  "part 2 of 5". Rules that hold for all of it. **It never hides a line**, and a line keeps its index.
+  **Everything after the last "## My notes" heading is one verbatim block**, found by the rule
+  `ownNotesBlock(in:)` uses (a blank line before the heading, another line after it), so the reader and the
+  second write agree. Only "## Action items" counts and ticks. **An edit is line-exact**: `tick` changes one
+  line, and only when the line holds the text the caller saw, and `replacingOwnNotes` changes only the
+  text after the heading. A mismatch returns the body as it was. **The 1.5.0 notice strings are frozen**
+  (`MeetingNotesGenerator`, `testTheFrozenStringsAreLiteral`): a notice matches only as a whole line at the
+  start of the body (after the low-confidence warning), and the footer only as a whole line above
+  "## My notes" or at the end. New wording gets a new constant and a new row in the reader's table. A
+  placeholder body with a transcript and no pass running is *interrupted*. One with no transcript and no
+  recording is *recorded on another Mac*: it never offers a write. `isMeetingNote` has three signals (the
+  `.m4a`, a transcript that starts with a turn header, a frozen line in the body). A transcript time is
+  when the words landed, 11 to 25 s after they were said, so a seek goes `seekLead` (15 s) earlier. *shortcut:
+  15 is read from the notes above and not measured; the real-call check "play 10 lines" sets it.* A turn
+  stamped within 2 s of the recording's end is the stop time and offers no seek, and so is a turn of more than
+  120 words within 5 s of it. **The view does not seek on a click yet**: `MeetingNoteReader.timeClickSeeks` is
+  false, so a time shows as plain text. Set it to true only with the "play 10 lines" result of the real call in the
+  session record, and change `MeetingNoteViewTests.testTheTimeClickIsOffUntilTheRealCallPassesTheSeekBar` in the
+  same change. `MeetingNoteReaderTests.testTheNoteFormatIsTheFrozenOneFiveZeroSet` locks the stored format.
+- **The meeting view opens from `AppState.requestedMeetingID`** (`UI/Meetings/MeetingNoteView.swift`, see
+  `UI/CLAUDE.md`). The ready banner, a meeting card in Notes and Edit on a meeting note set it, and
+  `SettingsView` reads it once and clears it. `MeetingNoteReader.openableMeeting(id:in:)` returns a note only
+  when it is stored, not deleted and a meeting note, so a missing or deleted id opens the list. The view adds
+  no stored field.
+- **"Write summary again" is `MeetingController.rewriteSummary(noteID:)`.** It returns nil and writes nothing when
+  the note is gone, has no `Note.transcript`, has too few words (`hasEnoughSpeech`) or already has a pass
+  running. A pass runs on the same serial `SummaryQueue` as `stopNotes`, so two passes never share the model,
+  and calls `finalNotes(transcript:ownNotes: "")`. `.notes` is written through `NotesStore.updateNote`: the
+  body is `passBody` with the "## My notes" block read at that moment and the low-confidence warning of the body it
+  replaces. `.failed` and `.nothingClear` leave the body byte-identical (`updatedAt` too) and set one sentence in
+  `summaryNotice[noteID]` (`rewriteFailedNotice`, `rewriteNothingClearNotice`). The next try clears it. `inFlightIDs`
+  holds every note with a pass (`isWritingNotes` is true while any), and `summaryProgress[noteID]` holds the part
+  the view names ("Writing summary, part 3 of 7", never past the total). *shortcut: the two sentences are the
+  builder's wording in the style of the frozen notices, because the decision text gave none. Confirm them before
+  release.* `MeetingRewriteSummaryTests` locks the refusals, the write, the byte-identical body and the order.
 - **Echo:** on laptop speakers the mic hears the call. `MeetingTranscript.cleanedSegments`
   drops a mic line when a call line within 15 s carries 60% of its words.
 
@@ -212,6 +255,9 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   is not proven: the new `call watch` log line shows it (for example "Slack on mic, no
   output") on the next test.
 - Action items are Markdown checkboxes in the note; there is no one-tap reminder.
+- The meeting view's player, seek bar, speeds, VoiceOver labels, rewrite and click-on-time have not run on a real
+  call or a real recording. The check "play 10 lines" (click ten timestamps and hear the words begin 11 to 25 s
+  into the clip before the click lands) decides `seekLead` and `timeClickSeeks`. It is still open.
 - Quitting mid-meeting asks first (`MeetingController.confirmQuit`): stop and save, quit
   without saving, or cancel. A crash still loses the meeting, rather than recovering it
   into a note.
@@ -228,7 +274,7 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   the "You" track, so the mix drifts after a route change.
 - No diarization inside "Others" (FluidAudio's diarizer is vendored, not wired).
 
-Tests: `CallDetectorTests`, `MeetingTranscriptTests`, `MeetingNotesGeneratorTests` (in
+Tests: `CallDetectorTests`, `MeetingNoteReaderTests`, `MeetingTranscriptTests`, `MeetingNotesGeneratorTests` (in
 `MeetingTranscriptTests.swift`), `MeetingNotesPolicyTests`, `MeetingCallSideTests`,
-`MeetingAudioMixTests`, `MeetingAudioRecorderTests`. Snapshots: `pill-12-meeting-detected`,
-`pill-12b-meeting-notes-saved`, `meeting-live`.
+`MeetingAudioMixTests`, `MeetingAudioRecorderTests`, `MeetingRewriteSummaryTests`, `MeetingNoteViewTests`.
+Snapshots: `pill-12-meeting-detected`, `pill-12b-meeting-notes-saved`, `meeting-live`, `meeting-view-*`.

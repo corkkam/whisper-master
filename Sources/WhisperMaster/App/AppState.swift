@@ -299,6 +299,10 @@ final class AppState {
     /// reminder's default time is one click from adjustable. Transient; consumed
     /// (and cleared) by `SettingsView` the moment it flips.
     var requestedSettingsSection: SettingsSection?
+    /// A one-shot request to open one meeting note in the main window: the notch's "Meeting
+    /// notes saved" banner, a meeting card in Notes and its Edit button set it. Consumed (and
+    /// cleared) by `SettingsView`. A missing, deleted or non-meeting id opens the Notes list.
+    var requestedMeetingID: UUID?
     /// The version string of an update Sparkle has found and the user has not
     /// installed yet, or nil when this build is current. Written **only** by the
     /// AppDelegate's `SPUUpdaterDelegate` callbacks; read by the sidebar's update

@@ -73,18 +73,44 @@ enum NoteAudioStore {
 ///
 /// One player for the whole app, so starting a second note's audio stops the first
 /// — two voices talking over each other is never what the user asked for.
+///
+/// Two ways to drive it. `toggle` is the sticky card's play and stop: a second tap
+/// resets the recording. `togglePause`, `seek` and `setRate` are the meeting view's:
+/// a pause keeps the position, and the file stays loaded until it ends or another
+/// note takes the player. The position is **not observed** (`position(of:)` reads the
+/// player), so the view polls it in a `TimelineView` and nothing publishes while paused.
 @MainActor
 @Observable
 final class NoteAudioPlayer {
     /// The note currently sounding, so exactly one card can render as playing.
     private(set) var playingNoteID: UUID?
+    /// The note whose file is loaded, playing or paused. Nil once it ends or is stopped.
+    private(set) var loadedNoteID: UUID?
+    /// 1, 1.5 or 2. Kept across files, so a speed chosen once holds for the next recording.
+    private(set) var rate: Float = 1
 
-    private var player: AVAudioPlayer?
+    @ObservationIgnored private var player: AVAudioPlayer?
     /// Retained so the player isn't collected mid-playback, and so we can tell
     /// *our* completion from a stop we initiated.
-    private var delegate: PlaybackDelegate?
+    @ObservationIgnored private var delegate: PlaybackDelegate?
 
     func isPlaying(_ noteID: UUID) -> Bool { playingNoteID == noteID }
+
+    /// Seconds into the loaded file, or 0 when this note is not loaded.
+    func position(of noteID: UUID) -> TimeInterval {
+        loadedNoteID == noteID ? player?.currentTime ?? 0 : 0
+    }
+
+    /// The loaded file's length, or 0 when this note is not loaded.
+    func length(of noteID: UUID) -> TimeInterval {
+        loadedNoteID == noteID ? player?.duration ?? 0 : 0
+    }
+
+    /// A seek target kept inside the file. Not-a-number and negative go to the start.
+    nonisolated static func clamped(_ seconds: TimeInterval, length: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return 0 }
+        return min(max(seconds, 0), max(length, 0))
+    }
 
     /// Start (or restart) a note's recording. A second call for the note that's
     /// already sounding stops it, so the same button is play and pause.
@@ -93,10 +119,69 @@ final class NoteAudioPlayer {
             stop()
             return
         }
-        guard let url = NoteAudioStore.playableURL(for: note) else { return }
+        stop()
+        guard load(note) else { return }
+        player?.play()
+        playingNoteID = note.id
+    }
+
+    /// Play, or pause and keep the position.
+    func togglePause(_ note: Note) {
+        if playingNoteID == note.id {
+            player?.pause()
+            playingNoteID = nil
+            return
+        }
+        guard load(note) else { return }
+        player?.play()
+        playingNoteID = note.id
+    }
+
+    /// Move to `seconds`, kept inside the file. A paused note stays paused.
+    func seek(_ note: Note, to seconds: TimeInterval) {
+        guard load(note), let player else { return }
+        player.currentTime = Self.clamped(seconds, length: player.duration)
+    }
+
+    /// Move to `seconds` and play from there. The click on a transcript time.
+    func play(_ note: Note, from seconds: TimeInterval) {
+        seek(note, to: seconds)
+        guard loadedNoteID == note.id, playingNoteID != note.id else { return }
+        player?.play()
+        playingNoteID = note.id
+    }
+
+    func setRate(_ rate: Float) {
+        self.rate = rate
+        player?.rate = rate
+    }
+
+    /// Stop only if `noteID` is the loaded note. A view that goes away (or deletes its note) calls
+    /// this so the recording does not play on with no control, and another note's player is left alone.
+    func stopIfLoaded(_ noteID: UUID) {
+        if loadedNoteID == noteID { stop() }
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        delegate = nil
+        playingNoteID = nil
+        loadedNoteID = nil
+    }
+
+    /// Load a note's file, paused at the start, unless it is the one already loaded.
+    /// `enableRate` is set before `prepareToPlay`, because the rate is ignored after it.
+    @discardableResult
+    private func load(_ note: Note) -> Bool {
+        if loadedNoteID == note.id, player != nil { return true }
+        guard let url = NoteAudioStore.playableURL(for: note) else { return false }
         stop()
         do {
             let player = try AVAudioPlayer(contentsOf: url)
+            player.enableRate = true
+            player.prepareToPlay()
+            player.rate = rate
             let delegate = PlaybackDelegate { [weak self] in
                 // Hop to the main actor: AVAudioPlayer calls its delegate on an
                 // arbitrary queue, and `playingNoteID` drives SwiftUI.
@@ -105,19 +190,12 @@ final class NoteAudioPlayer {
             player.delegate = delegate
             self.delegate = delegate
             self.player = player
-            player.play()
-            playingNoteID = note.id
+            loadedNoteID = note.id
+            return true
         } catch {
             Log.notes.error("note audio playback failed: \(error.localizedDescription, privacy: .public)")
-            playingNoteID = nil
+            return false
         }
-    }
-
-    func stop() {
-        player?.stop()
-        player = nil
-        delegate = nil
-        playingNoteID = nil
     }
 
     /// Only clear the flag if the note that finished is still the one we think is

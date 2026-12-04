@@ -270,6 +270,7 @@ enum SnapshotMode {
         }
         renderMeetingLive(dir)
         renderMeetingsRecording(dir, viewModel: viewModel)
+        renderMeetingView(dir)
         renderPill(dir, name: "pill-6-bluetooth") { s in
             s.phase = .idle
             s.bluetoothInputActive = true
@@ -1316,6 +1317,84 @@ enum SnapshotMode {
         session.discardForTermination()  // removes the temp folder its recorder made
     }
 
+    /// The meeting view in the main window: a written note with the warning, its transcript tab with
+    /// the player, a summary that is writing, one with no assistant model, one that failed, a note
+    /// recorded on another Mac, and the two edges of its width (400 and 780 pt).
+    private static func renderMeetingView(_ dir: URL) {
+        let state = AppState()
+        state.notesStore.persistenceEnabled = false
+        let filed = Date(timeIntervalSince1970: 1_796_292_000)  // Thu 3 Dec 2026, 10:33 UTC
+        let transcript = [
+            "[00:14] Others: Morning. Quick agenda: the beta numbers, then the pricing page.",
+            "[00:31] You: Sounds good. Beta first.",
+            "[00:52] Others: We have 212 active installs, up from 180 last week. Crash rate is flat.",
+            "[01:15] You: Great. Can we move the pricing page launch to Friday?",
+            "[01:36] Others: Friday works. Priya will send the copy by Wednesday.",
+            "[12:31] You: One more thing on the annual plan. Do we offer a discount at launch?",
+            "[12:58] Others: Not at launch. We can look at it in January once we have the first renewals.",
+            "[30:12] You: Thanks everyone. Talk on Friday.",
+        ].joined(separator: "\n\n")
+        func meeting(_ title: String, body: String, transcript: String? = transcript,
+                     audio: NoteAudio? = NoteAudio(fileName: "mock-view.m4a", durationMs: 1_860_000)) -> Note {
+            let note = Note(title: title, body: body, createdAt: filed, transcript: transcript, audio: audio, colorIndex: 1)
+            state.notesStore.upsertNote(note)
+            return note
+        }
+        let written = meeting("Design review", body: """
+            \(MeetingNotesGenerator.lowConfidenceNotice)
+
+            ## Summary
+            The team reviewed the beta numbers and agreed to move the pricing page launch to Friday.
+
+            ## Decisions
+            - Pricing page launch moves to Friday.
+
+            ## Action items
+            - [ ] Priya: send the pricing copy by Wednesday
+            - [x] Check the crash rate before the call
+
+            ## Key points
+            - Beta is at 212 active installs, up from 180 last week.
+            - Crash rate is flat.
+
+            \(MeetingNotesGenerator.notesFooter)
+
+            ## My notes
+            Ask about the annual plan discount.
+            """)
+        let writing = meeting("Weekly sync", body: MeetingNotesGenerator.writingNotice)
+        state.meetings.seedSummaryForSnapshot(
+            noteID: writing.id, writing: .init(index: 2, total: 7), isWriting: true)
+        let noModel = meeting("Customer call", body: MeetingNotesGenerator.noModelNotice)
+        let failed = meeting("Roadmap call", body: MeetingNotesGenerator.notesFailedBody(
+            ownNotes: "", warning: nil, hasAudio: true))
+        state.meetings.seedSummaryForSnapshot(noteID: failed.id, notice: MeetingController.rewriteFailedNotice)
+        let elsewhere = meeting("Standup", body: """
+            ## Summary
+            The team is on track for the beta.
+
+            \(MeetingNotesGenerator.notesFooter)
+            """, transcript: nil, audio: nil)
+
+        func view(_ note: Note, width: CGFloat, tab: MeetingNoteView.Tab = .summary,
+                  modelInstalled: Bool = true) -> some View {
+            MeetingNoteView(noteID: note.id, state: state, onBack: {}, tab: tab, modelInstalled: modelInstalled)
+                .padding(40)
+                .frame(width: width + 80, alignment: .topLeading)
+                .background(WarmBackground())
+        }
+        let out = { (name: String) in dir.appendingPathComponent("meeting-view-\(name).png") }
+        render(view(written, width: 780), to: out("summary"))
+        render(view(written, width: 400), to: out("narrow"))
+        render(view(written, width: 780, tab: .transcript), to: out("transcript"))
+        render(view(written, width: 400, tab: .transcript), to: out("transcript-narrow"))
+        render(view(writing, width: 780), to: out("writing"))
+        render(view(noModel, width: 780, modelInstalled: false), to: out("no-model"))
+        render(view(failed, width: 780), to: out("failed"))
+        render(view(elsewhere, width: 780, tab: .transcript), to: out("elsewhere-transcript"))
+        render(view(elsewhere, width: 780), to: out("elsewhere"))
+    }
+
     /// The floating live-notes window mid-meeting.
     private static func renderMeetingLive(_ dir: URL) {
         let controller = MeetingController()
@@ -1989,7 +2068,7 @@ enum SnapshotMode {
         // render the recording affordance and still refuse to promise playback for a
         // file this Mac doesn't have (the synced-note case).
         // Filed first, so it is the oldest and the notch's newest-five rows are unchanged.
-        // The `.m4a` name is what `MeetingsSettingsView.isMeetingNote` reads.
+        // The `.m4a` name is what `MeetingNoteReader.isMeetingNote` reads.
         store.upsertNote(Note(
             title: "Design review",
             // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.

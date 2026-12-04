@@ -2,8 +2,8 @@
 component: UI
 owner: c-ui
 interface_version: 1
-last_verified: 2026-11-27
-verified_by: cd whisper-master && swift test --filter NotchSurfaceLayoutTests --filter NotchQuickActions --filter NotchHoverGestureTests --filter ApprovalCopyTests --filter NotchAgentPanelTests --filter OnboardingCopyTests --filter ReleaseChannelTests
+last_verified: 2026-12-04
+verified_by: cd whisper-master && swift test --filter NotchSurfaceLayoutTests --filter NotchQuickActions --filter NotchHoverGestureTests --filter ApprovalCopyTests --filter NotchAgentPanelTests --filter OnboardingCopyTests --filter ReleaseChannelTests --filter MeetingNoteViewTests --filter NoteAudioPlayerTests
 ---
 # UI interface
 
@@ -23,6 +23,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 - `Onboarding/`: `NotchOnboardingWindow` (`show()`, `handOff()`, `close()`), `OnboardingFinishPlan`, `OnboardingStagePanel`.
 - `Agents/`: `NotchAgentPanel`, `NotchAgentGlance`, `NotchAgentReplyExpanded`, `AgentModeControl`.
 - `AgentFaces/`: `AgentRailPanel(onSelect:)` with `update(items:)`. It opens itself for a non-empty list and closes itself for an empty one.
+- `Meetings/`: `MeetingNoteView(noteID:state:onBack:)`. `AppState.requestedMeetingID` opens it. An unknown id opens the list.
 - Other windows: `MeetingLiveWindow`, `WhatsNewWindow`. `SettingsView` hosts `ShedCodingView` (in `Agents/ShedPage.swift`).
 
 ## Inputs and outputs
@@ -65,7 +66,7 @@ All SwiftUI and AppKit views. It holds the design tokens, the main window, and t
 
 ## Used by
 
-- `whisper-master/Sources/WhisperMaster/App/AppDelegate.swift` creates the main, pill, hover-band and onboarding windows and handles pill clicks.
-- `whisper-master/Sources/WhisperMaster/App/SnapshotMode.swift` renders every PNG.
-- `whisper-master/Sources/WhisperMaster/Auth/` uses `Theme`. `whisper-master/Sources/WhisperMaster/Notes/AlarmWindow.swift` uses `WarmBackground`.
-- `whisper-master/Sources/WhisperMaster/Meetings/` and `whisper-master/Sources/WhisperMaster/WhatsNew/` create windows.
+- Paths start at `whisper-master/Sources/WhisperMaster/`. `App/AppDelegate.swift` creates the main, pill, hover-band and onboarding windows and handles pill clicks.
+- `App/SnapshotMode.swift` renders every PNG.
+- `Auth/` uses `Theme`. `Notes/AlarmWindow.swift` uses `WarmBackground`.
+- `Meetings/` and `WhatsNew/` create windows.

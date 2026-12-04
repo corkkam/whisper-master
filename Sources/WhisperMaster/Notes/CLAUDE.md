@@ -64,7 +64,21 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   nothing for a missing or deleted note. The note editor saves an existing note
   through it (title and body only), and the meeting notes pass uses it for its
   second write. `upsertNote` stays for a note that has no stored row yet.
+- **`NoteAudioPlayer` plays one recording and keeps its position.** Besides `toggle` (play, stop, back to the start:
+  the sticky card), it has `togglePause` (keeps the file loaded and the position), `seek(_:to:)` (loads paused, never
+  starts playback), `play(_:from:)` and `setRate` (1, 1.5 or 2, kept for the next file). `load` sets `enableRate = true`
+  before `prepareToPlay()`, because a rate set after is ignored. A seek goes through `clamped(_:length:)`, so a time
+  past the end, a negative one, `nan` or infinity stays inside the file. The position is **not observed**: the meeting
+  view reads `position(of:)` and `length(of:)` inside a `TimelineView` (every 0.25 s), so nothing publishes while the
+  player is paused. `stopIfLoaded(_:)` stops only when that note is the loaded one: the meeting view calls it before it deletes
+  the note and when it disappears, so a recording never plays on with no control and no note. `NoteAudioPlayerTests` writes a one-second WAV and removes it.
 - **A stored recording name is never trusted as a path.** `NoteAudioStore.url(for:)`
   keeps only the last path component, so `../../x` cannot leave the audio folder or
   make `delete` remove something else. `NoteWire` is internal so a test can lock its
   six keys (`id`, `title`, `body`, `createdAt`, `updatedAt`, `deletedAt`).
+- **The stored note format is locked to the 1.5.0 key set.** `Note` encodes ten keys (`id`, `title`,
+  `body`, `createdAt`, `updatedAt`, `deletedAt`, `isPinned`, `transcript`, `audio`, `colorIndex`),
+  `NoteAudio` two, `NoteWire` six. The meeting note view adds no field: `MeetingNoteReader` reads a meeting note
+  from `body` and `transcript` (`Meetings/CLAUDE.md`). `MeetingNoteReaderTests` locks the key sets and loads a
+  literal 1.5.0 notes file. A new key is a data-format decision, because stable and beta share one notes file
+  and an older build erases a key it does not know.
