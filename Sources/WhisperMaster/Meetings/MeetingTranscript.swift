@@ -35,6 +35,14 @@ struct MeetingTranscript: Equatable, Sendable {
     /// is already in `segments`. The engine re-sends the whole confirmed text on
     /// every update, and the next one is aligned against this.
     private var takenWords: [MeetingSpeaker: [String]] = [:]
+    /// The user's "Words to get right" lines, applied to each line as it is made, with
+    /// the same whole-word replacement dictation uses. The live view, the saved
+    /// transcript and the notes model then all read the right names. The alignment
+    /// reads `takenWords`, which stay raw, so this cannot move a seam.
+    var glossary: [String] = [] {
+        didSet { compiledGlossary = VocabularyPostProcessor.Compiled(glossary) }
+    }
+    private var compiledGlossary = VocabularyPostProcessor.Compiled([])
 
     /// How many of the last taken words are matched to find the seam when the new
     /// text is not a straight continuation, and the fewest that still count.
@@ -65,7 +73,13 @@ struct MeetingTranscript: Equatable, Sendable {
         takenWords[speaker] = normalized
         guard start < words.count else { return }
         let fresh = words[start...].joined(separator: " ")
-        segments.append(MeetingSegment(speaker: speaker, atMs: atMs, text: fresh))
+        segments.append(MeetingSegment(speaker: speaker, atMs: atMs, text: applyingGlossary(fresh)))
+    }
+
+    /// shortcut: a line is fixed on its own, so a two-word alias split across two
+    /// lines is missed. Fix whole turns in `rendered()` if that shows up in notes.
+    private func applyingGlossary(_ text: String) -> String {
+        compiledGlossary.isEmpty ? text : compiledGlossary.apply(text)
     }
 
     /// Take one track's final text at stop. The engine builds it from every window,
@@ -87,6 +101,8 @@ struct MeetingTranscript: Equatable, Sendable {
             return
         }
         takenWords[speaker] = normalized
+        // One glossary pass over the whole text, so a long call is not fixed line by line.
+        let fixed = applyingGlossary(words.joined(separator: " ")).split(whereSeparator: \.isWhitespace)
         let mine = segments.indices.filter { segments[$0].speaker == speaker }
         let counts = mine.map { segments[$0].text.split(whereSeparator: \.isWhitespace).count }
         let total = max(1, counts.reduce(0, +))
@@ -94,8 +110,8 @@ struct MeetingTranscript: Equatable, Sendable {
         var from = 0
         for (index, count) in zip(mine, counts) {
             done += count
-            let to = Int((Double(done) / Double(total) * Double(words.count)).rounded())
-            segments[index].text = words[from..<to].joined(separator: " ")
+            let to = Int((Double(done) / Double(total) * Double(fixed.count)).rounded())
+            segments[index].text = fixed[from..<to].joined(separator: " ")
             from = to
         }
         segments.removeAll { $0.text.isEmpty }
