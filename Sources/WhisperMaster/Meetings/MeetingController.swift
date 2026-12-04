@@ -381,7 +381,7 @@ final class MeetingController {
             // small model invents notes to fill the sections, so the model does not run.
             let hasModel = CleanupModel.General.isInstalled
             let tooShort = !transcript.isEmpty && !MeetingNotesGenerator.hasEnoughSpeech(transcript)
-            var note = Note(
+            let note = Note(
                 id: noteID, title: title,
                 body: tooShort
                     ? MeetingNotesGenerator.shortTranscriptBody(ownNotes: ownNotes, hasAudio: audio != nil)
@@ -395,18 +395,15 @@ final class MeetingController {
                 // Every outcome replaces "Writing notes...", which must not stay forever.
                 // The warning goes on all three: it is most of the reason for an empty result.
                 let warning = MeetingNotesGenerator.lowConfidenceWarning(meanConfidence: session.meanConfidence)
-                switch await MeetingNotesGenerator.live.finalNotes(transcript: transcript, ownNotes: ownNotes) {
-                case .notes(let notes):
-                    note.body = MeetingNotesGenerator.finalBody(notes: notes, warning: warning)
-                case .nothingClear:
-                    note.body = MeetingNotesGenerator.nothingClearBody(
-                        ownNotes: ownNotes, warning: warning, hasAudio: audio != nil)
-                case .failed:
-                    note.body = MeetingNotesGenerator.notesFailedBody(
-                        ownNotes: ownNotes, warning: warning, hasAudio: audio != nil)
+                // No own notes go in: the pass runs for minutes, and the user may type under
+                // "## My notes", rename, pin or delete the note meanwhile. The second write
+                // changes the stored note and reads that block when it writes, and a note
+                // deleted during the pass is not brought back.
+                let outcome = await MeetingNotesGenerator.live.finalNotes(transcript: transcript, ownNotes: "")
+                Self.notesStore(for: ownerID, live: store).updateNote(noteID) {
+                    $0.body = MeetingNotesGenerator.passBody(
+                        outcome, currentBody: $0.body, warning: warning, hasAudio: audio != nil)
                 }
-                note.updatedAt = Date()
-                Self.notesStore(for: ownerID, live: store).upsertNote(note)
             }
             readyNoteTitle = title
             readyAt = Date()
