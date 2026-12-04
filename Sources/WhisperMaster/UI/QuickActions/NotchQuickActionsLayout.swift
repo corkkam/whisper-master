@@ -114,7 +114,8 @@ struct NotchQuickActionsLayout {
     /// Sized to the longer column, which is the day — so the ceiling is
     /// `NowTimeline.displayLimit`, not the notes column's three.
     func thickness(rows: Int, captioned: Bool = true) -> CGFloat {
-        let rows = max(1, min(rows, NowTimeline.displayLimit + 1))
+        // +1 for the "N more today" line and +1 for the recording line.
+        let rows = max(1, min(rows, NowTimeline.displayLimit + 2))
         return (captioned ? baseThickness : uncaptionedBaseThickness) + CGFloat(rows - 1) * rowHeight
     }
 

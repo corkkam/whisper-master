@@ -88,6 +88,9 @@ struct NotchTranscriptRow: View {
     private var resolvedVerticalInset: CGFloat { verticalInset ?? Self.verticalPadding }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The capture mark owns the leading wing (`NotchCaptureMarks`), so the state word
+    /// takes the chip beside the orb, as it does for the day item.
+    @Environment(\.notchLeadingWingTaken) private var leadingTaken
 
     /// Width available to the words, given the surface the band is drawn on. The
     /// owner calls this to resolve the model, so both sides wrap identically.
@@ -106,7 +109,7 @@ struct NotchTranscriptRow: View {
         HStack(spacing: Self.gutter) {
             leading
             Spacer(minLength: Self.gutter)
-            if ambient != nil, !label.isEmpty {
+            if ambient != nil || leadingTaken, !label.isEmpty {
                 NotchStateChip(label: label, isListening: stateIsLive)
             }
             glyph
@@ -122,7 +125,9 @@ struct NotchTranscriptRow: View {
     /// state in words.
     @ViewBuilder
     private var leading: some View {
-        if let ambient, model.isEmpty {
+        if leadingTaken, model.isEmpty {
+            EmptyView()
+        } else if let ambient, model.isEmpty {
             ambient.row()
         } else if model.isEmpty {
             Text(label)

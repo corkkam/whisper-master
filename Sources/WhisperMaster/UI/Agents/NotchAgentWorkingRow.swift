@@ -29,12 +29,14 @@ struct NotchAgentWorkingRow: View {
     /// `NotchTranscriptRow` makes, because a running agent must not push a meeting
     /// three minutes away off the bezel.
     var ambient: NotchAmbientSlot?
+    /// The capture mark owns the leading wing: the caption takes the chip, as for the day.
+    @Environment(\.notchLeadingWingTaken) private var leadingTaken
 
     var body: some View {
         HStack(spacing: Theme.Space.md) {
             if let ambient {
                 ambient.row()
-            } else {
+            } else if !leadingTaken {
                 Text(caption)
                     .font(Typography.notchBody)
                     .foregroundStyle(Theme.Notch.text)
@@ -45,7 +47,7 @@ struct NotchAgentWorkingRow: View {
 
             Spacer(minLength: Theme.Space.sm)
 
-            if ambient != nil {
+            if ambient != nil || leadingTaken {
                 NotchStateChip(label: caption)
             }
 
