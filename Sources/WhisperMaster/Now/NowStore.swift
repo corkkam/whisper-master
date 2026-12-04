@@ -175,6 +175,17 @@ final class NowStore {
     /// done nothing.
     func hideJoined(_ item: NowItem, now: Date = AppClock.now) {
         guard let key = item.eventKey, let end = item.ends else { return }
+        hide(key, until: end, now: now)
+    }
+
+    /// The same, for a Join clicked on the hover Today column. That row is an event, not the
+    /// ladder's pick, so it may be an event the row is not naming yet. It stays out when its turn
+    /// comes. The column itself keeps the event (`NowTimeline` reads no hidden set).
+    func hideJoined(_ event: DayEvent, now: Date = AppClock.now) {
+        hide(NowEventKey(event), until: event.end, now: now)
+    }
+
+    private func hide(_ key: NowEventKey, until end: Date, now: Date) {
         hiddenJoins[key] = end
         recompute(now: now)
     }

@@ -36,7 +36,16 @@ than an hour is not on the notch. It stays in the Today tab.
 repeating event keeps one `id` on every day) and `pick` skips it. The entry is
 pruned when the event ends. The set lives on `NowStore`, not in a view's `@State`,
 because `reposition()` replaces the root view and a `@State` set would reset.
-Only the notch row hides the event. The hover Today column keeps it.
+The hover Today column keeps the event in its list. A Join clicked there also hides
+the event on the notch row (`hideJoined(_ event:)`), because it opens the same call.
+A pinned calendar page does not hide it. Its events come from another source.
+
+**A snooze moves the reminder, so the ladder ranks it again at once.**
+`AppState.snoozeDueReminder` pushes the due date 10 minutes out. The reminder is then
+inside `reminderHorizon`, so rung 4 names it ("in 10m") until it fires again. This is
+the ladder working: a reminder due within 15 minutes is rung 4's case. To hold a
+snoozed reminder back, add a stored snoozed-until field first.
+`DueReminderSnoozeTests` pins the present rule.
 
 **A meeting capture owns the wing, and the dot goes first.** While
 `meetings.holdsCapture`, the ember dot is a prefix to the rung 2 or 3 item. With

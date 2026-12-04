@@ -32,6 +32,24 @@ final class DueReminderSnoozeTests: XCTestCase {
         XCTAssertFalse(state.shouldShowDueReminderBanner)
     }
 
+    /// The ladder ranks the snoozed reminder again at once. It is now due in 10 minutes, which is
+    /// inside `reminderHorizon`, so rung 4 names it ("in 10m") until it fires again. That is the
+    /// ladder working. A snoozed-until field would be needed to hold it back, so this pins the
+    /// present rule, and a change to it is a choice.
+    func testAfterASnoozeTheNotchNamesTheReminderAsDueSoon() {
+        let reminder = ReminderItem(title: "Call Migner", dueDate: AppClock.now.addingTimeInterval(-30))
+        let state = state(due: reminder)
+        state.now.recompute()
+        XCTAssertEqual(state.now.item?.kind, .reminderOverdue, "before: late")
+
+        state.snoozeDueReminder()
+
+        let item = state.now.item
+        XCTAssertEqual(item?.kind, .reminderSoon)
+        XCTAssertEqual(item?.reminderID, reminder.id)
+        XCTAssertEqual(item.map { NowPhrase.moment(for: $0, now: AppClock.now) }, "in 10m")
+    }
+
     func testTheCapsuleSaysTenMinutes() {
         XCTAssertEqual(AppState.dueReminderSnooze, 600)
         XCTAssertEqual(NowPhrase.relative(AppState.dueReminderSnooze), "10m")

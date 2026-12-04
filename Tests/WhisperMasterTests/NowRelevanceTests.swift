@@ -322,6 +322,33 @@ final class NowStoreJoinTests: XCTestCase {
         XCTAssertTrue(store.hiddenJoins.isEmpty, "pruned at the end of the event")
     }
 
+    /// The hover Today column lists events, not the ladder's pick. A Join clicked there opens the
+    /// same call, so the notch row stops naming it, even an event it was not naming yet. The
+    /// column keeps the row.
+    func testAJoinOnTheHoverColumnHidesThatEventOnTheNotchRow() {
+        let store = store()
+        let later = event("Planning", startsIn: 7200)
+        store.seed(events: [later], now: now)
+        XCTAssertNil(store.item, "two hours out is not on the notch")
+
+        store.hideJoined(later, now: now)
+        store.recompute(now: later.start.addingTimeInterval(-300))
+        XCTAssertNil(store.item, "inside the horizon now, and still out")
+        XCTAssertNil(store.itemWhileCapturing)
+        XCTAssertEqual(store.timeline(now: now).compactMap(\.event).map(\.id), ["Planning"],
+                       "the hover column keeps the event")
+    }
+
+    func testAJoinOnTheHoverColumnHidesTheNamedEventAtOnce() {
+        let store = store()
+        let review = event("Review", startsIn: 300)
+        store.seed(events: [review, event("Retro", startsIn: 540)], now: now)
+        XCTAssertEqual(store.item?.title, "Review")
+
+        store.hideJoined(review, now: now)
+        XCTAssertEqual(store.item?.title, "Retro", "the next one inside its horizon takes the row")
+    }
+
     func testSigningOutForgetsTheDay() {
         let store = store()
         store.seed(events: [event("Review", startsIn: 300)], now: now)

@@ -99,6 +99,7 @@ struct NotchQuickActionsView: View {
                 isChecked: { model.isChecked($0) },
                 onToggle: { model.toggle($0) },
                 onJoin: onJoin,
+                onJoined: { model.state.now.hideJoined($0) },
                 recordingSince: model.recordingSince)
                 .frame(maxWidth: .infinity, alignment: .leading)
             column(
@@ -504,7 +505,7 @@ private struct NotchSettingsPage: View {
                     NotchSwitchRow(title: "Learn from corrections", isOn: $state.learnCorrectionsEnabled)
                 }
                 GridRow {
-                    NotchSwitchRow(title: "Start and stop sounds", isOn: $state.soundEnabled)
+                    NotchSwitchRow(title: "Play start / stop sound", isOn: $state.soundEnabled)
                 }
             }
             HStack(spacing: 8) {

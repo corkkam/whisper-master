@@ -96,7 +96,9 @@ struct NotchDueReminderBanner: View {
             .padding(.vertical, 4)
             .background(Capsule().fill(Theme.Notch.text.opacity(0.14)))
             .pointerCursor()
-            .accessibilityLabel("\(label) \u{201C}\(reminder.displayTitle)\u{201D}")
+            // "10m" reads as "10 m" aloud, so the spoken label has the unit spelled out.
+            .accessibilityLabel(
+                "Snooze for \(Int(AppState.dueReminderSnooze / 60)) minutes \u{201C}\(reminder.displayTitle)\u{201D}")
     }
 
     /// The tick. Filled once checked so the state reads from the glyph alone, and
