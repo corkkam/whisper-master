@@ -47,7 +47,7 @@ struct NotchAgentAskBanner: View {
                 }
             },
             trailing: {
-                HStack(spacing: 6) {
+                HStack(spacing: NotchButton.spacing) {
                     choice("Once", .once, allow: true, always: false)
                     if offersAlways { choice("Always", .always, allow: true, always: true) }
                     choice("No", .no, allow: false, always: false)

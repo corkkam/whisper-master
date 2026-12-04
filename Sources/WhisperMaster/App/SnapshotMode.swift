@@ -131,7 +131,7 @@ enum SnapshotMode {
             .snapshot(step: .microphone)
         }
         renderOnboarding(dir, name: "onboarding-1b-mic-listening", state: state) {
-            .snapshot(step: .microphone, micGranted: true, level: 0.34)
+            .snapshot(step: .microphone, micGranted: true, micCheckRunning: true, level: 0.34)
         }
         renderOnboarding(dir, name: "onboarding-1c-mic-heard", state: state) {
             .snapshot(step: .microphone, micGranted: true, heardVoice: true, level: 0.5)
@@ -1244,7 +1244,7 @@ enum SnapshotMode {
             .snapshot(step: .microphone, micDenied: true)
         }
         renderOnboarding(dir, name: "onboarding-1-waiting-still", state: state) {
-            let model = NotchOnboardingModel.snapshot(step: .microphone, micGranted: true)
+            let model = NotchOnboardingModel.snapshot(step: .microphone, micGranted: true, micCheckRunning: true)
             model.pinPolicy(still)
             return model
         }

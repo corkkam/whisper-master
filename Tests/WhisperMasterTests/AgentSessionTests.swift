@@ -27,11 +27,14 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertEqual(AgentSession.repoName(fromPath: ""), "session")
     }
 
-    func testARunningTurnReportsHowLongNotJustThatItIs() {
+    func testARunningTurnReportsMinutesNeverSeconds() {
         // Twenty seconds is a session thinking and twenty minutes is one worth
-        // looking at. Only the elapsed form tells those apart.
+        // looking at. The minute tells those apart, and the notch never counts in seconds.
         let quick = session("a", repo: "r", state: .running, startedSecondsAgo: 17)
-        XCTAssertEqual(quick.statusLabel(now: now), "Working 17s")
+        XCTAssertEqual(quick.statusLabel(now: now), "Working")
+
+        let minute = session("m", repo: "r", state: .running, startedSecondsAgo: 60)
+        XCTAssertEqual(minute.statusLabel(now: now), "Working 1m")
 
         let slow = session("b", repo: "r", state: .running, startedSecondsAgo: 20 * 60)
         XCTAssertEqual(slow.statusLabel(now: now), "Working 20m")

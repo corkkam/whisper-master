@@ -84,11 +84,7 @@ struct NotchAgentPanel: View {
                     textGivesWayToTrailing: true,
                     subtitle: { Text("Too long for the notch · answer in kunai") },
                     trailing: {
-                        Button("Skip") { onAnswer(primary, []) }
-                            .buttonStyle(.plain)
-                            .font(Typography.notchCaption)
-                            .foregroundStyle(Theme.Notch.textTertiary)
-                            .pointerCursor()
+                        NotchButton("Skip") { onAnswer(primary, []) }
                     })
             }
         }

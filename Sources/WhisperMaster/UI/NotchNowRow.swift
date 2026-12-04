@@ -68,7 +68,7 @@ struct NotchNowRow: View {
             Button(action: onToggle) {
                 Image(systemName: "circle")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.Notch.accent)
+                    .foregroundStyle(Self.ringTint(item.kind))
             }
             .iconButton(size: 18, tooltip: "Mark done")
             .accessibilityLabel("Mark “\(item.title)” done")
@@ -80,15 +80,20 @@ struct NotchNowRow: View {
         }
     }
 
-    /// Ember for the user's own things, amber for a meeting inside its horizon, a
-    /// quiet grey for the hour-ahead look-ahead. The look-ahead is deliberately
-    /// colourless: it is not news, it is orientation.
+    /// Amber for a meeting inside its horizon and for a reminder that is overdue, a quiet
+    /// grey for the rest. The look-ahead is deliberately colourless: it is not news, it is
+    /// orientation. Never ember: ember means a live capture.
     private var markerTint: Color {
         switch item.kind {
         case .meetingNow, .meetingSoon: return Theme.Notch.warning
-        case .reminderOverdue, .reminderSoon: return Theme.Notch.accent
+        case .reminderOverdue, .reminderSoon: return Self.ringTint(item.kind)
         case .nextEvent: return Theme.Notch.textTertiary
         }
+    }
+
+    /// The reminder's ring: amber once overdue, otherwise a quiet grey.
+    static func ringTint(_ kind: NowItem.Kind) -> Color {
+        kind == .reminderOverdue ? Theme.Notch.warning : Theme.Notch.textSecondary
     }
 
     private var momentTint: Color {
@@ -196,29 +201,17 @@ struct NotchStateChip: View {
     }
 }
 
-/// The Join pill, hand-tuned for the bezel.
+/// The Join pill: a `NotchButton` with the event's name in its spoken label.
 ///
 /// **Not `.outlinedButton()`.** The button ladder only lands on `Theme.Notch`
 /// tokens under `.onDarkSurface()`, and the dictation surface deliberately does
-/// not apply it — the notch banners' own pills are hand-tuned for the same reason
-/// (they are measured against `NotchGeometry`, and a capsule swap changes the
-/// band's metrics). Reaching for the ladder here drew the app's light ink on black
-/// and the pill was invisible; this is the shape `NotchApprovalBanner` already
-/// uses for its three answers.
+/// not apply it. `NotchButton` is the one button set that is drawn for the bezel.
 struct NotchJoinButton: View {
     /// The event's name, for the spoken label only.
     let title: String
     let action: () -> Void
 
     var body: some View {
-        Button("Join", action: action)
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(Theme.Notch.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.Notch.text.opacity(0.14)))
-            .pointerCursor()
-            .accessibilityLabel("Join \(title)")
+        NotchButton("Join", accessibilityLabel: "Join \(title)", action: action)
     }
 }
