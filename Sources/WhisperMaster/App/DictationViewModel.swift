@@ -21,7 +21,7 @@ final class DictationViewModel {
     /// notch card, chime or voice at its end: the Stage already says so (`CrewTellMe.route`). Read
     /// when the result lands. `AppDelegate` sets it. A bare model, as in a test, is never watching.
     var crewConsoleWatching: () -> Bool = { false }
-    private let transcriber: FluidAudioStreamingTranscriber
+    private let transcriber: any LocalStreamingTranscriber
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
     private var preparationTask: Task<Void, Never>?
@@ -152,7 +152,7 @@ final class DictationViewModel {
         microphoneCapture: MicrophoneCaptureService,
         permissionsManager: PermissionsManager,
         hotkeyUpdater: @escaping (HotkeyManager.HotkeyOption) -> Void = { _ in },
-        transcriber: FluidAudioStreamingTranscriber,
+        transcriber: any LocalStreamingTranscriber,
         textInjector: TextInjector
     ) {
         self.state = state
@@ -305,7 +305,7 @@ final class DictationViewModel {
                 state.download = nil
                 state.statusMessage = "Voice engine ready. Starting microphone..."
 
-                try await transcriber.start { [weak self] update in
+                try await startEngine { [weak self] update in
                     Task { @MainActor in
                         guard let self else { return }
                         self.applyTranscriptUpdate(update)
@@ -2323,6 +2323,13 @@ final class DictationViewModel {
         // Instant rules need no status; only the LLM pass shows "Formatting…".
         if !formatter.isInstant { state.statusMessage = "Formatting…" }
         return await formatter.format(raw)
+    }
+
+    /// The engine half of a start, once the model is ready (`startRecording`).
+    func startEngine(
+        updateHandler: @escaping @Sendable (StreamingTranscriptUpdate) -> Void
+    ) async throws {
+        try await transcriber.start(updateHandler: updateHandler)
     }
 
     /// Throw the session away: files nothing, plays no sound. Does nothing when no
