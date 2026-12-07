@@ -305,6 +305,31 @@ enum SnapshotMode {
             s.commandConfirmationTarget = .none
             s.commandConfirmationAt = snapshotNow
         }
+        // The x on the live bar (notch PR 9). pill-0b is the plain bar with the x. This one is
+        // the crowded trailing wing: a meeting is next, so the state word is a chip, then the x,
+        // then the orb.
+        renderPill(dir, name: "pill-18-recording-cancel-control") { s in
+            s.phase = .recording
+            s.handsFreeActive = true
+            s.audioLevel = 0.3
+            s.now.seed(events: mockDay())
+        }
+        // The x ended a dictation that had words: Cancelled, and Keep text for 6 s.
+        renderPill(dir, name: "pill-18b-cancelled-keep-text") { s in
+            s.phase = .idle
+            s.cancelledText = "Ship the notch transcript today and see how it reads."
+            s.cancelledAt = snapshotNow
+        }
+        // The x ended a dictation with no words: one line for 1.1 s, no tap.
+        renderPill(dir, name: "pill-18c-cancelled-beat") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Cancelled"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "xmark"
+            s.commandConfirmationTarget = .none
+            s.commandConfirmationWindow = AppState.cancelledBeatDuration
+            s.commandConfirmationAt = snapshotNow
+        }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
             s.failedAt = snapshotNow

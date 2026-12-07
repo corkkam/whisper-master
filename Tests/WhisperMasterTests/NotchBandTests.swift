@@ -123,6 +123,10 @@ final class NotchBandTests: XCTestCase {
                     question: "What is my day?")
                 $0.daySummaryAt = AppClock.now
             },
+            Rung(name: "cancelled", band: .cancelled) {
+                $0.cancelledText = "Ship it"
+                $0.cancelledAt = AppClock.now
+            },
             Rung(name: "undelivered", band: .undelivered) {
                 $0.undeliveredText = "Ship it"
                 $0.undeliveredTranscriptAt = AppClock.now
@@ -153,6 +157,11 @@ final class NotchBandTests: XCTestCase {
                 $0.polishedAt = AppClock.now
             },
             Rung(name: "listening", band: .listening) { $0.phase = .recording },
+            // No held key keeps the bar open, so it draws the x and takes its click.
+            Rung(name: "listening hands-free", band: .listening) {
+                $0.phase = .recording
+                $0.handsFreeActive = true
+            },
             Rung(name: "polishing", band: .polishing) { $0.isPolishing = true },
             Rung(name: "preparing the engine", band: .preparing) { $0.preparingEngine = .slidingWindow },
             Rung(name: "stopping", band: .transcribing) { $0.phase = .stopping },
@@ -263,6 +272,7 @@ final class NotchBandTests: XCTestCase {
         "day summary": "band banner occupied expanded",
         "long answer": "band banner clicks occupied expanded",
         "undelivered": "band banner clicks occupied expanded",
+        "cancelled": "band banner clicks occupied expanded",
         "agent nudge": "band banner clicks occupied expanded",
         "learned word": "band banner occupied expanded",
         "cleanup ready": "band banner occupied expanded",
@@ -273,6 +283,7 @@ final class NotchBandTests: XCTestCase {
         "failed": "band banner occupied expanded",
         "polished": "band wide occupied expanded",
         "listening": "row wide occupied expanded",
+        "listening hands-free": "row wide clicks occupied expanded",
         "polishing": "row wide occupied expanded",
         "preparing the engine": "row wide occupied expanded unless hidden",
         "stopping": "row wide occupied expanded",
@@ -423,6 +434,8 @@ final class NotchBandTests: XCTestCase {
             ("due reminder", .dueReminder, AppState.dueReminderBannerDuration, "agent working", closeAgent),
             ("confirmation", .commandConfirmation, AppState.commandConfirmationDuration, "listening", idle),
             ("day summary", .daySummary, AppState.daySummaryDuration, "listening", idle),
+            ("cancelled", .cancelled, AppState.cancelledWindow, "listening", idle),
+            ("cancelled", .cancelled, AppState.cancelledWindow, "agent glance", closeAgent),
         ]
         for c in cases {
             AppClock.pinned = now

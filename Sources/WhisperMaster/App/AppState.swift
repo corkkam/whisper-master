@@ -133,6 +133,10 @@ final class AppState {
     /// How long a failed-dictation message stays in the notch before it retracts
     /// on its own (so a failure isn't a wordless glyph that lingers forever).
     static let failedBannerDuration: TimeInterval = 6
+    /// How long "Cancelled" with Keep text holds after the x ends a dictation that had words.
+    static let cancelledWindow: TimeInterval = 6
+    /// How long the bare "Cancelled" beat holds when the cancelled dictation had no words.
+    static let cancelledBeatDuration: TimeInterval = 1.1
     /// How long "Heard nothing" holds: it is news, not a question, and takes no tap.
     static let heardNothingDuration: TimeInterval = 2
     /// How long the "note saved / reminder set" confirmation stays in the notch
@@ -349,6 +353,13 @@ final class AppState {
     /// is off, so the band offers **Open Settings** beside Copy. Set with the text in
     /// `pasteFinal`, cleared at the start of every session.
     var undeliveredNeedsAccessibility = false
+    /// The headline of the undelivered band when it is not "Nowhere to type that" ("Dictation
+    /// failed", "Kept on the clipboard"). Set with the text, cleared at the start of every session.
+    var undeliveredTitle: String?
+    /// The words of a dictation the x cancelled, on the Cancelled band with Keep text for
+    /// `cancelledWindow`. Transient and never persisted. Cleared at 6 s and at the next dictation.
+    var cancelledText: String?
+    var cancelledAt: Date?
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another
@@ -1247,6 +1258,31 @@ final class AppState {
             && phase == .idle
             && download == nil
             && preparingEngine == nil
+    }
+
+    /// "Cancelled" with Keep text, for the 6 s after the x cancelled a dictation that had words.
+    var shouldShowCancelled: Bool {
+        guard let at = cancelledAt, cancelledText != nil else { return false }
+        return AppClock.now.timeIntervalSince(at) < Self.cancelledWindow
+            && phase == .idle
+            && download == nil
+            && preparingEngine == nil
+    }
+
+    /// The chord or the agent key started the live capture, so its release ends it. Only the view
+    /// model writes it, from its two "owns the session" flags.
+    var heldKeyOwnsCapture = false
+
+    /// A held key keeps the capture open: push-to-talk with no latch, or the chord or the agent
+    /// key that started it. The bar caption and the x read this one test.
+    var keyHoldsCaptureOpen: Bool {
+        (holdToTalkEnabled && !handsFreeActive) || heldKeyOwnsCapture
+    }
+
+    /// Whether the bar draws the x (and takes its click): a live recording that no held key
+    /// keeps open. The view, the window and the band table read this one test.
+    var showsCaptureControls: Bool {
+        phase == .recording && !keyHoldsCaptureOpen
     }
 
     /// Show a brief "learned <word>" confirmation right after auto-learn adds a

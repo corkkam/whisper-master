@@ -1479,6 +1479,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onJoin: { [weak self] url in
                 self?.openConferenceLink(url)
+            },
+            onCancelCapture: { [weak self] in
+                self?.viewModel.cancelCapture(source: .bar)
+            },
+            onKeepCancelled: { [weak self] in
+                self?.viewModel.keepCancelledText()
             })
         pillWindow?.show()
 

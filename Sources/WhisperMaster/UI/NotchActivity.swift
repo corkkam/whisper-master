@@ -133,7 +133,7 @@ enum NotchActivity: Equatable {
     @MainActor
     func label(for state: AppState) -> String {
         label(
-            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
+            holdToTalk: state.keyHoldsCaptureOpen,
             commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
             agentActivity: state.agentActivity,
             agentTarget: state.agentCaptureArmed
