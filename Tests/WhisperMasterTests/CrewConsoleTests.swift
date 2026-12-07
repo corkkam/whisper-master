@@ -169,7 +169,7 @@ final class CrewConsoleTests: XCTestCase {
 
     /// The console reads what `setUp` saved. Call again after changing the prefs or the stubs.
     private func makeConsole(handOff: Bool = true) {
-        crew = CrewAgents(crewHome: crewHome)
+        crew = CrewAgents(crewHome: crewHome, defaults: defaults)
         let run = self.run!, cli = self.cli!
         runs = CrewRuns(crewHome: crewHome, home: home, launch: { arguments, folder, _ in
             await run.launch(arguments, folder)
@@ -582,11 +582,131 @@ final class CrewConsoleTests: XCTestCase {
         XCTAssertTrue(console.isStopped)
         XCTAssertEqual(console.stage, .idle, "the stopped flag does not replace the stage")
         console.send("Task")
-        XCTAssertEqual(console.notice, "Every Crew run is stopped. Resume first.")
+        XCTAssertEqual(console.notice, CrewRuns.allStoppedNotice)
         XCTAssertTrue(run.calls.isEmpty)
-        console.resume()
+        XCTAssertTrue(console.stoppedByApp)
+        XCTAssertTrue(console.resume())
         await crew.step()
         XCTAssertFalse(console.isStopped)
+    }
+
+    // MARK: The fence: STOP the app did not write, and the login pin
+
+    private func writeKitStop(_ line: String = "stopped 2026-12-04T13:08:02.262Z account-pin\n") throws {
+        try FileManager.default.createDirectory(at: crewHome, withIntermediateDirectories: true)
+        try line.write(to: crewHome.appendingPathComponent("STOP"), atomically: true, encoding: .utf8)
+    }
+
+    /// A STOP from the kit keeps the stop and loses the Resume. The console shows who and when, offers the
+    /// kit's own command, and every string that used to say "Resume" now says where.
+    func testAStopThatTheAppDidNotWriteCannotBeLiftedFromTheApp() async throws {
+        makeConsole()
+        try writeKitStop()
+        await crew.step()
+        XCTAssertTrue(console.isStopped)
+        XCTAssertFalse(console.stoppedByApp)
+        XCTAssertEqual(console.stopInfo?.word, "account-pin")
+        XCTAssertFalse(console.resume(), "no in-app lift")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: crewHome.appendingPathComponent("STOP").path))
+        await crew.step()
+        XCTAssertTrue(console.isStopped)
+
+        XCTAssertEqual(console.resumeCommand, "'" + crewHome.appendingPathComponent("bin/crew").path + "' resume --global")
+        XCTAssertEqual(console.stoppedText, CrewConsole.foreignStopText)
+        XCTAssertEqual(console.lockReason, "Every Crew run is stopped from a terminal. Resume it there to change limits.")
+        console.send("Task")
+        XCTAssertEqual(console.notice, CrewRuns.allStoppedNotice)
+        XCTAssertTrue(run.calls.isEmpty)
+        for text in [console.stoppedText, console.lockReason ?? "", CrewStageView.foreignStopCaption] {
+            XCTAssertFalse(text.contains("Resume first") || text.contains("until you resume") || text.contains("Resume to"), text)
+            XCTAssertTrue(text.contains("terminal") || text.contains("Terminal"), text)
+        }
+        // The app's own STOP still lifts with one click.
+        try FileManager.default.removeItem(at: crewHome.appendingPathComponent("STOP"))
+        crew.stopAll()
+        await crew.step()
+        XCTAssertTrue(console.stoppedByApp)
+        XCTAssertEqual(console.stoppedText, CrewConsole.appStopText)
+        XCTAssertEqual(console.lockReason, "Every Crew run is stopped. Resume to change limits.")
+        XCTAssertTrue(console.resume())
+    }
+
+    /// With no reading of the file at all, a STOP is the kit's.
+    func testAStopWithNoReadingIsNotTheApps() {
+        makeConsole()
+        crew.seedTeamForSnapshot(project: project.path, team: [], CrewAgents.Extras(stopped: true))
+        XCTAssertTrue(console.isStopped)
+        XCTAssertFalse(console.stoppedByApp)
+    }
+
+    func testTheHeaderChipChoiceFollowsThePin() {
+        typealias Strip = CrewHeaderStrip
+        XCTAssertEqual(Strip.loginChoice(pin: .set("~/.claude-shob"), account: "default"), .runsAs("shob"))
+        XCTAssertEqual(Strip.loginChoice(pin: .set("~/.claude-shob"), account: nil), .runsAs("shob"))
+        XCTAssertEqual(Strip.loginChoice(pin: .unset, account: "shob"), .notPinned, "a free label is no proof of a pin")
+        XCTAssertEqual(Strip.loginChoice(pin: .unset, account: nil), .notPinned)
+        XCTAssertEqual(Strip.loginChoice(pin: .unknown, account: "shob"), .account("shob"), "today's chip")
+        XCTAssertNil(Strip.loginChoice(pin: .unknown, account: ""))
+        XCTAssertNil(Strip.loginChoice(pin: .unknown, account: nil))
+    }
+
+    func testAProjectWithNoLoginLocksTheBoxAndRefusesSend() async throws {
+        try crewWriteRoster(project, agents: crewSampleAgents, pin: nil)
+        makeConsole()
+        crew.pinnedProject = project.path
+        await crew.step()
+        XCTAssertEqual(console.pin, .unset)
+        XCTAssertEqual(console.pinCommand, "cd '" + project.path + "' && '" + crewHome.appendingPathComponent("bin/crew").path
+                       + "' config set config_dir ")
+        console.send("Task")
+        XCTAssertEqual(console.notice, CrewRuns.notPinnedNotice)
+        XCTAssertTrue(run.calls.isEmpty)
+        // The owner pins in Terminal. The next read of the same file clears it, with no call to the kit.
+        try crewWriteRoster(project, agents: crewSampleAgents, pin: "~/.claude-shob")
+        await crew.step()
+        XCTAssertEqual(console.pin, .set("~/.claude-shob"))
+        XCTAssertEqual(console.pin.label, "shob")
+        console.send("Task")
+        XCTAssertNil(console.notice)
+        await runs.job?.value
+        XCTAssertEqual(run.calls.count, 1)
+    }
+
+    func testThePinResetsToUnknownWhenTheProjectChanges() async throws {
+        let other = root.appendingPathComponent("other")
+        try crewWriteRoster(other, agents: crewSampleAgents, pin: nil)
+        makeConsole()
+        crew.pinnedProject = project.path
+        await crew.step()
+        XCTAssertEqual(console.pin, .set("/Users/test/.claude-test"))
+        console.selectProject(other.path)
+        XCTAssertEqual(console.pin, .unknown, "never the old project's login")
+        await crew.step()
+        XCTAssertEqual(console.pin, .unset)
+    }
+
+    /// Only `setAutonomy` and `setTaskCap` ask the kit for a person (a pty through `/usr/bin/script`). Send, Resume,
+    /// Stop and the reads never do.
+    func testOnlyTheTwoLimitWritesAskForAPerson() async throws {
+        makeConsole()
+        run.answer(with: "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}")
+        console.send("Task")
+        await runs.job?.value
+        crew.stopAll()
+        await crew.step()
+        console.resume()
+        await console.refresh()
+        console.stopAll()
+        XCTAssertTrue(cli.writes.isEmpty, "\(cli.writes)")
+        XCTAssertFalse(cli.calls.isEmpty, "the reads ran")
+        console.resume()
+        await crew.step()
+        console.setAutonomy(.l3)
+        await console.job?.value
+        console.setTaskCap(4)
+        await console.job?.value
+        XCTAssertEqual(cli.writes.map { $0.args.first }, ["autonomy", "config"])
+        XCTAssertTrue(cli.writes.allSatisfy { $0.person })
     }
 
     // MARK: Send, plans and finished tasks
@@ -724,6 +844,7 @@ final class CrewConsoleTests: XCTestCase {
         for (stage, accepts) in table {
             XCTAssertEqual(CrewConsole.composerAcceptsTyping(stage: stage, stopped: false), accepts, "\(stage)")
             XCTAssertFalse(CrewConsole.composerAcceptsTyping(stage: stage, stopped: true), "stopped \(stage)")
+            XCTAssertFalse(CrewConsole.composerAcceptsTyping(stage: stage, stopped: false, unpinned: true), "unpinned \(stage)")
         }
     }
 
@@ -1272,7 +1393,7 @@ final class CrewConsoleTests: XCTestCase {
         var prefs = CrewPrefs()
         prefs.project = liveProject.path
         prefs.save(defaults)
-        let agents = CrewAgents(crewHome: liveCrew)
+        let agents = CrewAgents(crewHome: liveCrew, defaults: defaults)
         let liveRuns = CrewRuns(crewHome: liveCrew, home: liveHome)
         let live1 = CrewConsole(agents: agents, runs: liveRuns, history: CrewHistory(), defaults: defaults,
                                 home: liveHome, summaryDelay: .zero)

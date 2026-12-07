@@ -2,11 +2,13 @@ import XCTest
 
 @testable import WhisperMaster
 
-/// Writes `<project>/.crew/crew.json` for the roster tests.
-func crewWriteRoster(_ project: URL, agents: String) throws {
+/// Writes `<project>/.crew/crew.json` for the roster tests. A project that works names its Claude login, and the app
+/// starts nothing in one that does not, so the file pins one unless `pin` is nil.
+func crewWriteRoster(_ project: URL, agents: String, pin: String? = "/Users/test/.claude-test") throws {
     let dir = project.appendingPathComponent(".crew", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let json = #"{"version":1,"lead":"lead","agents":[\#(agents)]}"#
+    let budget = pin.map { "\"budget\":{\"config_dir\":\"\($0)\"}," } ?? ""
+    let json = "{\"version\":1,\"lead\":\"lead\",\(budget)\"agents\":[\(agents)]}"
     try json.write(to: dir.appendingPathComponent("crew.json"), atomically: true, encoding: .utf8)
 }
 
@@ -120,5 +122,13 @@ final class CrewRosterTests: XCTestCase {
         try crewWriteRoster(project, agents: #"{"id":"pm","role":"pm","name":"Maya Renamed"}"#)
         XCTAssertEqual(identity("pm")?.name, "Maya Renamed")
         XCTAssertFalse(roster.isLead(project: project.path, agent: "lead"))
+    }
+
+    func testThePinIsReadWithTheRosterAndFollowsTheFile() throws {
+        XCTAssertEqual(roster.members(project: project.path).pin, .set("/Users/test/.claude-test"))
+        try crewWriteRoster(project, agents: crewSampleAgents, pin: nil)
+        XCTAssertEqual(roster.members(project: project.path).pin, .unset, "the file changed, so the roster is read again")
+        XCTAssertEqual(roster.members(project: project.path + "-missing").pin, .unknown)
+        XCTAssertEqual(roster.members(project: project.path).byID.count, 12, "the roster is the same")
     }
 }

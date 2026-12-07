@@ -1843,6 +1843,8 @@ enum SnapshotMode {
     /// reads files, runs the kit and polls, so none of that starts here: each state is seeded
     /// through `seedCrewConsole`, and the view reads only what was seeded.
     private static func renderCrewConsole(_ dir: URL, viewModel: DictationViewModel) {
+        // The foreign STOP line reads the clock. Pin it for that one shot, so two runs write the same bytes.
+        defer { AppClock.pinned = nil }
         let draft = "Review the settings page and add a toggle"
         let shots: [(name: String, shot: CrewShot, width: CGFloat, open: Bool, draft: String)] = [
             ("setup", .setup, 1100, false, ""),
@@ -1861,6 +1863,8 @@ enum SnapshotMode {
             ("finished-changed", .finishedChanged, 1100, false, ""),
             ("finished-failed", .finishedFailed, 1100, false, ""),
             ("stopped", .stopped, 1100, false, draft),
+            ("stopped-foreign", .stoppedForeign, 1100, false, draft),
+            ("unpinned", .unpinned, 1100, false, draft),
             ("narrow", .idle, 700, false, draft),
             ("tasks-long", .tasksLong, 1100, false, draft),
         ]
@@ -1868,6 +1872,7 @@ enum SnapshotMode {
             let state = AppState()
             seedCrewConsole(state, shot)
             state.agents.crewConsole.drafts.draft = text
+            AppClock.pinned = shot == .stoppedForeign ? snapshotNow : nil
             render(
                 VStack(alignment: .leading, spacing: 26) {
                     VStack(alignment: .leading, spacing: 7) {
@@ -1906,6 +1911,10 @@ enum SnapshotMode {
     private enum CrewShot {
         case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, runningFull, external, deciding
         case decidingMulti, decidingHeld, finishedChanged, finishedFailed, stopped, tasksLong
+        /// A STOP that the kit wrote (the owner's real one reads "account-pin"): no Resume button.
+        case stoppedForeign
+        /// A project whose `crew.json` names no login: the chip warns and the task box is locked.
+        case unpinned
     }
 
     /// One state of the console: the team, the run, the history and the limits it would read.
@@ -2001,12 +2010,12 @@ enum SnapshotMode {
             }
             tasks = [changed, waiting, terminalTask(plan: nil)] + older
         }
-        func budget(known: Bool) -> CrewBudget? {
+        func budget(known: Bool, account: String = "shob") -> CrewBudget? {
             let reading = known
                 ? "\"unknown\":false,\"age_s\":7200"
                 : "\"unknown\":true,\"age_s\":512505"
             let json = """
-                {"account":"shob","level":"L2","configured_level":"L2",
+                {"account":"\(account)","level":"L2","configured_level":"L2",
                  "windows":{"five_hour":{"used_pct":\(known ? 38 : 98),"limit_pct":90,\(reading)},
                             "seven_day":{"used_pct":\(known ? 12 : 41),"limit_pct":80,\(reading)}},
                  "today":{"spent_usd":1.24,"cap_usd":25}}
@@ -2024,7 +2033,7 @@ enum SnapshotMode {
         let task = "Fix the chord latency on cold start"
         switch shot {
         case .setup, .setupOldKit: break
-        case .idle, .idleNoReading, .idleOldKit, .tasksLong: members = team(lead: .idle)
+        case .idle, .idleNoReading, .idleOldKit, .tasksLong, .unpinned: members = team(lead: .idle)
         case .running:
             members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
             members[0].detail = "editing"
@@ -2079,18 +2088,26 @@ enum SnapshotMode {
             if shot == .decidingHeld { picked = terminalPlanID }
         case .finishedChanged: members = team(lead: .done); picked = changed.id
         case .finishedFailed: members = team(lead: .error); picked = failed.id
-        case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
+        case .stopped, .stoppedForeign: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
         }
         if !settingUp {
-            state.agents.crew.seedTeamForSnapshot(
-                project: project, team: members, stopped: shot == .stopped, tally: tally, trace: drawn)
+            var extras = CrewAgents.Extras(tally: tally, trace: drawn)
+            // A pinned login, as a project that finished setup has it. The unpinned shot has none.
+            extras.pin = shot == .unpinned ? .unset : .set("~/.claude-shob")
+            extras.stopped = shot == .stopped || shot == .stoppedForeign
+            if shot == .stopped { extras.stopInfo = CrewStop(at: now.addingTimeInterval(-300), word: "app", byApp: true) }
+            if shot == .stoppedForeign {
+                extras.stopInfo = CrewStop(at: snapshotNow.addingTimeInterval(-600), word: "account-pin", byApp: false)
+            }
+            state.agents.crew.seedTeamForSnapshot(project: project, team: members, extras)
         }
         console.seedForSnapshot(
             // A kit below `CrewRuns.minKit`: the setup page says so and the app starts nothing on it.
             probe: .init(claude: true, kit: "~/.crew/bin/crew", kitVersion: shot == .setupOldKit ? "0.1.0" : CrewRuns.minKit),
             tasks: settingUp ? [] : (shot == .finishedFailed ? [failed] : []) + tasks,
             inFlight: shot == .external,
-            budget: settingUp ? nil : budget(known: shot != .idleNoReading),
+            // The unpinned shot reads "default", the account a kit shows before the login is pinned.
+            budget: settingUp ? nil : budget(known: shot != .idleNoReading, account: shot == .unpinned ? "default" : "shob"),
             taskCap: shot == .idleOldKit || settingUp ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
             depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} this run stops at $2.00",
             kitOutdated: shot == .idleOldKit, selectedTaskID: picked)

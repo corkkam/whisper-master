@@ -29,6 +29,11 @@ final class CrewAgents {
     private(set) var team: [AgentRailItem] = []
     /// `<crewHome>/STOP` is set, so every Crew run is stopped.
     private(set) var stopped = false
+    /// What the STOP file says and whether this app wrote it. Nil while there is no STOP.
+    private(set) var stopInfo: CrewStop?
+    /// Which Claude login `project` runs as, read from its `crew.json` with the roster. Unknown until the first
+    /// read of that project, and again after the project changes.
+    private(set) var pin = CrewPin.unknown
     /// The projects seen in events, newest first, at most 8. A project counts when it is not
     /// a kit test and its `crew.json` has a lead. It stays after its events leave the
     /// reducer (6 hours), so the console can offer it.
@@ -40,7 +45,12 @@ final class CrewAgents {
     /// The project that the console chose. It wins over the newest event and over a
     /// restart, and its crew shows with no events at all.
     var pinnedProject: String? {
-        didSet { if let pinned = pinnedProject, pinned != project { project = pinned } }
+        didSet {
+            if let pinned = pinnedProject, pinned != project {
+                project = pinned
+                pin = .unknown
+            }
+        }
     }
     /// The `crewFacesAlwaysShow` setting: keep the leads on screen after the active time.
     var showLeadWhenIdle = false {
@@ -49,9 +59,13 @@ final class CrewAgents {
 
     static let activeHold: TimeInterval = 60
     static let knownLimit = 8
+    /// The defaults key that holds the exact STOP line this app wrote. A STOP is the app's only when the file
+    /// still holds that line.
+    static let appStopKey = "crew.appStopLine"
 
     @ObservationIgnored let crewHome: URL
     @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var reader: CrewReader
     /// Moves on each stop(), so a read that was in flight is dropped.
     @ObservationIgnored private var generation = 0
@@ -75,9 +89,11 @@ final class CrewAgents {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".crew")
     }
 
-    init(crewHome: URL = CrewAgents.defaultHome(), now: @escaping () -> Date = Date.init) {
+    init(crewHome: URL = CrewAgents.defaultHome(), now: @escaping () -> Date = Date.init,
+         defaults: UserDefaults = .standard) {
         self.crewHome = crewHome
         self.clock = now
+        self.defaults = defaults
         self.reader = CrewReader(crewHome: crewHome)
     }
 
@@ -112,6 +128,8 @@ final class CrewAgents {
         project = pinnedProject
         team = []
         stopped = false
+        if stopInfo != nil { stopInfo = nil }
+        if pin != .unknown { pin = .unknown }
         seen = [:]
         tallies = [:]
         traces = [:]
@@ -121,17 +139,30 @@ final class CrewAgents {
         if !items.isEmpty { items = [] }
     }
 
-    /// Writes the global STOP file. Every Crew run and guard reads it. A person
-    /// removes it with `crew resume --global`.
-    func stopAll() {
-        let line = "stopped \(CrewEvent.format(clock())) app\n"
+    /// Writes the global STOP file. Every Crew run and guard reads it. True when this call made the file. It
+    /// never replaces a STOP that is already there (`.withoutOverwriting` creates the file or fails, so there is no
+    /// check and then write), and it saves the line only after it made the file. A person removes the file with
+    /// `crew resume --global`.
+    @discardableResult
+    func stopAll() -> Bool {
+        let line = CrewStop.appLine(at: clock())
         try? FileManager.default.createDirectory(at: crewHome, withIntermediateDirectories: true)
-        try? line.write(to: stopURL, atomically: true, encoding: .utf8)
+        do { try Data((line + "\n").utf8).write(to: stopURL, options: .withoutOverwriting) } catch { return false }
+        defaults.set(line, forKey: Self.appStopKey)
+        return true
     }
 
-    /// Removes the global STOP file: what `crew resume --global` does.
-    func resumeAll() {
-        try? FileManager.default.removeItem(at: stopURL)
+    /// Removes the global STOP file, but only one that this app wrote: it reads the file at the click and
+    /// compares it with the saved line. A STOP from the kit stays, because `crew resume` is the kit's person check
+    /// and its ledger row. True when it removed the file.
+    /// shortcut: a read and then a remove, so a kit STOP that lands between them goes too. Both run in one main
+    /// actor turn and the kit would have to write inside it. Close it with an exclusive lock if that ever shows.
+    @discardableResult
+    func resumeAll() -> Bool {
+        let info = CrewStop.read(text: CrewReader.stopText(stopURL), appLine: defaults.string(forKey: Self.appStopKey))
+        guard info.byApp, (try? FileManager.default.removeItem(at: stopURL)) != nil else { return false }
+        defaults.removeObject(forKey: Self.appStopKey)
+        return true
     }
 
     // MARK: One pass
@@ -170,7 +201,10 @@ final class CrewAgents {
             .filter { rosters[$0.project]?.leadID != nil && !Self.isScratch($0.project) }
             .max { $0.lastEventAt < $1.lastEventAt }?.project
         let chosen = pinnedProject ?? newest
-        if chosen != project { project = chosen }
+        if chosen != project {
+            project = chosen
+            pin = .unknown
+        }
         let known = seen.filter { rosters[$0.key]?.leadID != nil }
             .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .prefix(Self.knownLimit).map(\.key)
@@ -189,6 +223,10 @@ final class CrewAgents {
         } ?? []
         if members != team { team = members }
         if pass.stopped != stopped { stopped = pass.stopped }
+        let info = pass.stopped ? CrewStop.read(text: pass.stopText, appLine: defaults.string(forKey: Self.appStopKey)) : nil
+        if info != stopInfo { stopInfo = info }
+        let pinned = chosen.flatMap { rosters[$0]?.pin } ?? .unknown
+        if pinned != pin { pin = pinned }
         publish()
     }
 
@@ -240,14 +278,23 @@ final class CrewAgents {
 
     // MARK: Snapshots and tests
 
-    func seedTeamForSnapshot(project: String, team: [AgentRailItem],
-                             stopped: Bool = false, tally: CrewRunTally = CrewRunTally(),
-                             trace: CrewTrace = CrewTrace()) {
+    /// What a snapshot seeds besides the project and the team. One struct, so a later field is one more line.
+    struct Extras {
+        var stopped = false
+        var stopInfo: CrewStop?
+        var pin = CrewPin.unknown
+        var tally = CrewRunTally()
+        var trace = CrewTrace()
+    }
+
+    func seedTeamForSnapshot(project: String, team: [AgentRailItem], _ extras: Extras = Extras()) {
         self.project = project
         self.team = team
-        self.stopped = stopped
-        self.tally = tally
-        self.trace = trace
+        stopped = extras.stopped
+        stopInfo = extras.stopInfo
+        pin = extras.pin
+        tally = extras.tally
+        trace = extras.trace
     }
 
     func seedForSnapshot(_ items: [AgentRailItem]) {
@@ -264,11 +311,20 @@ actor CrewReader {
     struct Pass: Sendable {
         var events: [CrewEvent]
         var stopped: Bool
+        /// The first bytes of the STOP file, read only when the file exists. Nil when it cannot be read.
+        var stopText: String?
         var available: Bool
         var rosters: [String: CrewRoster.Members]
     }
 
     nonisolated static func stopURL(_ crewHome: URL) -> URL { crewHome.appendingPathComponent("STOP") }
+
+    /// The first 256 bytes of the STOP file as text. Nil when it is missing, unreadable or not UTF-8.
+    nonisolated static func stopText(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 256)).flatMap { String(data: $0, encoding: .utf8) }
+    }
 
     private let tail: CrewEventTail
     private let roster = CrewRoster()
@@ -287,9 +343,11 @@ actor CrewReader {
         for event in events { all.insert(event.project) }
         var rosters: [String: CrewRoster.Members] = [:]
         for project in all { rosters[project] = roster.members(project: project) }
+        let stopped = FileManager.default.fileExists(atPath: stopPath)
         return Pass(
             events: events,
-            stopped: FileManager.default.fileExists(atPath: stopPath),
+            stopped: stopped,
+            stopText: stopped ? Self.stopText(URL(fileURLWithPath: stopPath)) : nil,
             available: FileManager.default.fileExists(atPath: tail.url.path),
             rosters: rosters)
     }

@@ -10,8 +10,15 @@ final class CrewAgentsTests: XCTestCase {
     private var events: URL { home.appendingPathComponent("events.jsonl") }
     private var clock = crewDate("2026-11-27T14:00:00.000Z")
     private var crew: CrewAgents!
+    /// The line that `stopAll()` saves goes to a suite of its own, never to the app's defaults.
+    private var suite = ""
+    private var defaults: UserDefaults!
+    private var stopFile: URL { home.appendingPathComponent("STOP") }
+    private let kitStop = "stopped 2026-12-04T13:08:02.262Z account-pin\n"
 
     override func setUpWithError() throws {
+        suite = "crew-agents-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)
         home = try CrewTestFiles.makeFolder()
         project = try CrewTestFiles.makeFolder()
         try crewWriteRoster(
@@ -23,10 +30,11 @@ final class CrewAgentsTests: XCTestCase {
             {"id":"scout","role":"helper","name":"Scout"}
             """)
         clock = crewDate("2026-11-27T14:00:00.000Z")
-        crew = CrewAgents(crewHome: home, now: { [unowned self] in self.clock })
+        crew = CrewAgents(crewHome: home, now: { [unowned self] in self.clock }, defaults: defaults)
     }
 
     override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: home)
         try? FileManager.default.removeItem(at: project)
     }
@@ -199,6 +207,81 @@ final class CrewAgentsTests: XCTestCase {
         XCTAssertEqual(text, "stopped 2026-11-27T14:00:00.000Z app\n")
     }
 
+    func testStopAllSavesTheLineItWroteAndSaysSo() {
+        XCTAssertTrue(crew.stopAll())
+        XCTAssertEqual(defaults.string(forKey: CrewAgents.appStopKey), "stopped 2026-11-27T14:00:00.000Z app")
+        XCTAssertEqual(CrewAgents.appStopKey, "crew.appStopLine")
+    }
+
+    /// A STOP from the kit is the kit's. A second Stop never replaces it, and it saves no line for a file it did not make.
+    func testStopAllNeverReplacesAnExistingStop() throws {
+        try kitStop.write(to: stopFile, atomically: true, encoding: .utf8)
+        XCTAssertFalse(crew.stopAll())
+        XCTAssertEqual(try String(contentsOf: stopFile, encoding: .utf8), kitStop)
+        XCTAssertNil(defaults.string(forKey: CrewAgents.appStopKey))
+        XCTAssertFalse(crew.stopAll(), "and again")
+    }
+
+    func testResumeAllLeavesAKitStopAndRemovesTheAppsOwn() throws {
+        try kitStop.write(to: stopFile, atomically: true, encoding: .utf8)
+        XCTAssertFalse(crew.resumeAll())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stopFile.path), "the kit's STOP stays")
+        try FileManager.default.removeItem(at: stopFile)
+        XCTAssertTrue(crew.stopAll())
+        XCTAssertTrue(crew.resumeAll())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stopFile.path))
+        XCTAssertNil(defaults.string(forKey: CrewAgents.appStopKey), "a line that was used is not kept")
+        XCTAssertFalse(crew.resumeAll(), "nothing to lift")
+    }
+
+    /// The click reads the file again. A STOP that the kit wrote after the app's is not the app's any more.
+    func testResumeAllReadsTheFileAtTheClick() throws {
+        XCTAssertTrue(crew.stopAll())
+        try kitStop.write(to: stopFile, atomically: true, encoding: .utf8)
+        XCTAssertFalse(crew.resumeAll())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stopFile.path))
+        // The word app with a time of its own is not the line that was saved.
+        try "stopped 2026-12-04T13:08:02.262Z app\n".write(to: stopFile, atomically: true, encoding: .utf8)
+        XCTAssertFalse(crew.resumeAll())
+        // Without a saved line (the defaults were cleared) nothing is the app's.
+        try FileManager.default.removeItem(at: stopFile)
+        XCTAssertTrue(crew.stopAll())
+        defaults.removeObject(forKey: CrewAgents.appStopKey)
+        XCTAssertFalse(crew.resumeAll())
+    }
+
+    func testStopInfoPublishesOncePerChangeAndStopClearsIt() async throws {
+        await crew.step()
+        XCTAssertNil(crew.stopInfo)
+        try kitStop.write(to: stopFile, atomically: true, encoding: .utf8)
+        await crew.step()
+        XCTAssertTrue(crew.stopped)
+        XCTAssertEqual(crew.stopInfo, CrewStop(at: crewDate("2026-12-04T13:08:02.262Z"), word: "account-pin", byApp: false))
+        let fired = ChangeFlag()
+        withObservationTracking { _ = crew.stopInfo } onChange: { fired.set() }
+        await crew.step()
+        await crew.step()
+        XCTAssertFalse(fired.isSet, "the same STOP publishes nothing")
+        try FileManager.default.removeItem(at: stopFile)
+        await crew.step()
+        XCTAssertTrue(fired.isSet)
+        XCTAssertNil(crew.stopInfo)
+
+        XCTAssertTrue(crew.stopAll())
+        await crew.step()
+        XCTAssertEqual(crew.stopInfo?.byApp, true, "the app's own line")
+        crew.stop()
+        XCTAssertNil(crew.stopInfo)
+        XCTAssertFalse(crew.stopped)
+    }
+
+    func testAStopFileThatIsNotTextIsNotTheApps() async throws {
+        try Data([0xFF, 0xFE, 0xFD]).write(to: stopFile)
+        await crew.step()
+        XCTAssertTrue(crew.stopped)
+        XCTAssertEqual(crew.stopInfo, CrewStop(at: nil, word: "", byApp: false))
+    }
+
     func testStopFilePutsEveryAgentToSleepOnTheNextStep() async throws {
         crew.showLeadWhenIdle = true
         try emit("tool.start", "lead", kind: "test")
@@ -212,7 +295,7 @@ final class CrewAgentsTests: XCTestCase {
 
     func testStopAllCreatesTheFolder() throws {
         let missing = home.appendingPathComponent("nested/crew")
-        let other = CrewAgents(crewHome: missing, now: { Date() })
+        let other = CrewAgents(crewHome: missing, now: { Date() }, defaults: defaults)
         other.stopAll()
         XCTAssertTrue(FileManager.default.fileExists(atPath: missing.appendingPathComponent("STOP").path))
     }
@@ -466,6 +549,49 @@ final class CrewAgentsTests: XCTestCase {
         try emitAt("tool.start", "lead", project: real, second: 2, kind: "edit")
         await crew.step()
         XCTAssertTrue(fired.isSet, "and a real change must")
+    }
+
+    // MARK: The login pin
+
+    func testThePinIsReadWithTheRosterAndFollowsTheFile() async throws {
+        crew.pinnedProject = project.path
+        XCTAssertEqual(crew.pin, .unknown, "before a read")
+        await crew.step()
+        XCTAssertEqual(crew.pin, .set("/Users/test/.claude-test"))
+        // A person pins nothing, or pins in Terminal: the same read sees it, with no `config get` call.
+        try crewWriteRoster(project, agents: #"{"id":"lead","role":"lead"}"#, pin: nil)
+        await crew.step()
+        XCTAssertEqual(crew.pin, .unset)
+        try crewWriteRoster(project, agents: #"{"id":"lead","role":"lead"}"#, pin: "~/.claude-shob")
+        await crew.step()
+        XCTAssertEqual(crew.pin, .set("~/.claude-shob"))
+        try FileManager.default.removeItem(at: project.appendingPathComponent(".crew/crew.json"))
+        await crew.step()
+        XCTAssertEqual(crew.pin, .unknown)
+    }
+
+    func testThePinResetsWhenTheProjectChangesAndWhenTheReaderStops() async throws {
+        let other = try makeRealProject()
+        try crewWriteRoster(other, agents: #"{"id":"lead","role":"lead"}"#, pin: nil)
+        crew.pinnedProject = project.path
+        await crew.step()
+        XCTAssertEqual(crew.pin, .set("/Users/test/.claude-test"))
+        crew.pinnedProject = other.path
+        XCTAssertEqual(crew.pin, .unknown, "the old project's login is never shown for the new one")
+        await crew.step()
+        XCTAssertEqual(crew.pin, .unset)
+        crew.stop()
+        XCTAssertEqual(crew.pin, .unknown)
+    }
+
+    func testAnUnchangedPinPublishesNothing() async throws {
+        crew.pinnedProject = project.path
+        await crew.step()
+        let fired = ChangeFlag()
+        withObservationTracking { _ = crew.pin } onChange: { fired.set() }
+        await crew.step()
+        await crew.step()
+        XCTAssertFalse(fired.isSet)
     }
 
     func testSeedForSnapshot() {

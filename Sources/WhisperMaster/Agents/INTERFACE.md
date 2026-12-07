@@ -54,7 +54,7 @@ The app is a client of two coding-agent servers, kunai and Shed. This folder fin
 - `apply(_:)` is internal so tests can feed frames. Keep it callable.
 - `AgentFleet.isPushing` is true once a stream object exists, not once a frame arrives. It sets the poll cadence.
 - Shed agents stay out of `sessions`, because those rows attach to kunai sockets by id.
-- Crew sessions also stay out of `sessions`. `CrewAgents` reads `~/.crew/events.jsonl` and each named project's `.crew/crew.json`, and writes only `~/.crew/STOP`. `CrewRuns` starts `crew run` (`start(_:project:spoken:)`, `approveExisting`, `cancel`, `depth`) and holds its question. Final text goes to `onResult` (with `spoken`), notices to `onNotice`. `CrewConsole` is the Crew page's model. It holds `tally`, `trace` and `drafts` (`CrewDraft`: unsent text).
+- Crew stays out of `sessions` too. `CrewAgents` reads `~/.crew/events.jsonl` and each named project's `.crew/crew.json`, writes only `~/.crew/STOP` and lifts only its own (`resumeAll()`). `CrewRuns` runs `crew run` (`start(_:project:spoken:)`, `approveExisting`, `cancel`, `depth`), holds its question and refuses an unpinned login. Results go to `onResult` (with `spoken`), notices to `onNotice`. `CrewConsole` (Crew page) holds `tally`, `trace` and `drafts`.
 - `AgentChangeSet.revert` nil means "not asked". Never show it as safe.
 
 ## Do not

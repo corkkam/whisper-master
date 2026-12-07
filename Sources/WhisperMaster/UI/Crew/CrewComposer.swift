@@ -74,7 +74,11 @@ struct CrewComposer: View {
     private var name: String { leadName ?? "the Crew" }
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var acceptsTyping: Bool {
-        CrewConsole.composerAcceptsTyping(stage: console.stage, stopped: console.isStopped)
+        CrewConsole.composerAcceptsTyping(stage: console.stage, stopped: console.isStopped, unpinned: console.pin == .unset)
+    }
+    private var isDeciding: Bool {
+        if case .deciding = console.stage { return true }
+        return false
     }
 
     var body: some View {
@@ -88,8 +92,10 @@ struct CrewComposer: View {
                         field(compact: oneRow)
                         if oneRow { locked }
                     }
+                    if !oneRow { depth }
+                    // The pin command shows in every form but a working run, a plan that waits included.
+                    if !oneRow || isDeciding { pinHelp }
                     if !oneRow {
-                        depth
                         footer
                     }
                 }
@@ -162,6 +168,20 @@ struct CrewComposer: View {
                 .font(Typography.caption)
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
+        }
+    }
+
+    /// A project with no login pinned starts nothing (`CrewRuns.notPinnedNotice`). The box says so before any click and
+    /// copies the command. The folder is the person's to add: the app never lists their login folders and never
+    /// runs `config set`.
+    static let pinCaption = "Add the folder of your Claude login after the command, for example ~/.claude-NAME."
+
+    @ViewBuilder private var pinHelp: some View {
+        if console.pin == .unset, let command = console.pinCommand {
+            VStack(alignment: .leading, spacing: 8) {
+                CrewCopyButton(title: "Copy the pin command", text: command)
+                Text(Self.pinCaption).font(Typography.caption).foregroundStyle(Theme.textTertiary)
+            }
         }
     }
 

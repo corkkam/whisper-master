@@ -34,14 +34,28 @@ struct CrewHeaderStrip: View {
         }
     }
 
+    /// What the login chip says. The pin is the proof of a login, so it wins. `budget.account` is a free label that
+    /// the kit keeps beside it: with the pin not read, the chip shows that label as it always did.
+    enum LoginChip: Equatable {
+        case runsAs(String)
+        case notPinned
+        case account(String)
+    }
+
+    static func loginChoice(pin: CrewPin, account: String?) -> LoginChip? {
+        switch pin {
+        case .set: return .runsAs(pin.label ?? "")
+        case .unset: return .notPinned
+        case .unknown: return account.flatMap { $0.isEmpty ? nil : .account($0) }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
             HStack(spacing: Theme.Space.sm) {
                 projectMenu
                 levelChip
-                if let account = console.budget?.account, !account.isEmpty {
-                    StripChip(label: "Acct", value: account, tint: Theme.textSecondary, fill: Theme.surfaceSunken)
-                }
+                loginChip
                 if console.isStopped {
                     StripChip(label: nil, value: "Stopped", glyph: "square.fill", tint: Theme.danger, fill: Theme.dangerSoft)
                 }
@@ -97,6 +111,22 @@ struct CrewHeaderStrip: View {
         .padding(.vertical, 4)
         .background(Capsule(style: .continuous).fill(Theme.surface))
         .overlay(Capsule(style: .continuous).strokeBorder(Theme.strokeStrong, lineWidth: 1))
+    }
+
+    // MARK: Login
+
+    @ViewBuilder private var loginChip: some View {
+        switch Self.loginChoice(pin: console.pin, account: console.budget?.account) {
+        case .runsAs(let label)?:
+            StripChip(label: "Runs as", value: label, tint: Theme.textSecondary, fill: Theme.surfaceSunken)
+        case .notPinned?:
+            StripChip(label: nil, value: "Login not pinned", glyph: "exclamationmark.triangle.fill",
+                      tint: Theme.warning, fill: Theme.warningSoft)
+        case .account(let account)?:
+            StripChip(label: "Acct", value: account, tint: Theme.textSecondary, fill: Theme.surfaceSunken)
+        case nil:
+            EmptyView()
+        }
     }
 
     // MARK: Level

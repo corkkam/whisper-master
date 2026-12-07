@@ -123,12 +123,14 @@ struct CrewConsoleView: View {
 
     /// Why Send does nothing now.
     private var lockedBy: String? {
-        if console.isStopped { return "Every Crew run is stopped. Resume first." }
+        if console.isStopped { return console.stoppedText }
         switch console.stage {
         case .running: return "\(leadName ?? "The Crew") is working. Send after it ends."
         case .external: return "A run from a terminal works in this project. Send after it ends."
         case .deciding: return "Answer the plan first. Your draft waits here."
-        default: return console.project == nil ? "Choose a project first." : nil
+        default:
+            if console.project == nil { return "Choose a project first." }
+            return console.pin == .unset ? CrewConsole.unpinnedText : nil
         }
     }
 

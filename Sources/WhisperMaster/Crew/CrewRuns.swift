@@ -15,9 +15,10 @@ import Observation
 ///   tab is the way back to it.
 /// - Every start passes `refusal()`: the console, the voice hand-off and the notch card. It reads the
 ///   STOP files and the ledger at the click, not from the console's poll, which runs only while the Coding
-///   page shows. An Approve reads the ledger too, and drops a plan that no longer waits. The last step
-///   of that check is the kit floor (`minKit`): a kit below it may start Claude on the default login, so
-///   no start, approval or hand-off goes out on it.
+///   page shows. An Approve reads the ledger too, and drops a plan that no longer waits. Two steps come last.
+///   One is the kit floor (`minKit`): a kit below it may start Claude on the default login, so no start,
+///   approval or hand-off goes out on it. The other is the login pin: a project whose `crew.json` names no
+///   `budget.config_dir` starts nothing, because Claude would then run on whatever login the shell has.
 /// - Every other result goes to `onResult` with the `spoken` flag of its run. The app decides the route
 ///   (`CrewTellMe`): a task you spoke answers on the notch and aloud, a task you typed does what Tell me says.
 ///   A refusal of a notch Approve and a click on a face go to `onNotice`, which always shows on the notch
@@ -61,7 +62,11 @@ final class CrewRuns {
     nonisolated static let planWaits = "The Crew has a plan that waits for you, so nothing was started. "
         + "Approve or decline it in the Coding tab, or on the notch card while it shows."
     nonisolated static let planGone = "That plan is no longer waiting."
-    nonisolated static let allStoppedNotice = "Every Crew run is stopped. Resume first."
+    /// Voice and the notch read this aloud, so it holds no command. The Coding tab shows the way to resume.
+    nonisolated static let allStoppedNotice = "Every Crew run is stopped, so nothing was sent. The Coding tab says how to resume."
+    /// Also read aloud, so it holds no command. The Coding tab has the one to copy.
+    nonisolated static let notPinnedNotice = "This project does not choose a Claude login, so nothing was sent. "
+        + "The Coding tab says how to set one."
     nonisolated static let projectStoppedNotice = "This project's Crew is stopped by a STOP file in its .crew folder. "
         + "Run crew resume in the project first."
     nonisolated static let terminalRunNotice = "A run from a terminal is working in this project."
@@ -296,13 +301,14 @@ final class CrewRuns {
 
     /// What the disk says at the click. The console reads it only while the Coding page shows, and the
     /// voice hand-off and the notch Approve come with that page closed, so a start reads it itself: the
-    /// two STOP files (the app's own `crewHome`, which `CREW_HOME` moves, and the project's) and the
-    /// ledger, once, through `CrewHistory`.
+    /// two STOP files (the app's own `crewHome`, which `CREW_HOME` moves, and the project's), the
+    /// ledger, once, through `CrewHistory`, and the project's login pin.
     /// shortcut: two `stat` calls and a read of the last 64 KiB of the ledger (`CrewHistory.peek`) on the main
     /// actor, 4 ms in a debug build, for one click; move it behind an async start if a start ever runs in a loop.
     private struct Truth {
         var stop: String?
         var ledger = CrewHistorySnapshot()
+        var pin = CrewPin.unknown
     }
 
     private func look(at project: String?) -> Truth {
@@ -313,7 +319,11 @@ final class CrewRuns {
         } else if let project, files.fileExists(atPath: URL(fileURLWithPath: project).appendingPathComponent(".crew/STOP").path) {
             truth.stop = Self.projectStoppedNotice
         }
-        if let project { truth.ledger = CrewHistory.peek(project: project, now: clock()) }
+        if let project {
+            truth.ledger = CrewHistory.peek(project: project, now: clock())
+            // An unreadable file is `.unknown`: the kit refuses on its own then. Only a file that names no login refuses here.
+            truth.pin = CrewPin.read(files.contents(atPath: project + "/.crew/crew.json"))
+        }
         return truth
     }
 
@@ -322,7 +332,8 @@ final class CrewRuns {
         if let stop = truth.stop { return stop }
         if truth.ledger.inFlight && !settling() { return Self.terminalRunNotice }
         guard FileManager.default.isExecutableFile(atPath: shim.path) else { return Self.notInstalled }
-        return Self.kitIsCurrent(Self.kitVersion(shim: shim)) ? nil : Self.kitOldNotice
+        guard Self.kitIsCurrent(Self.kitVersion(shim: shim)) else { return Self.kitOldNotice }
+        return truth.pin == .unset ? Self.notPinnedNotice : nil
     }
 
     private func finish(_ run: Run, _ output: Output, token: Int) {

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Reads `<project>/.crew/crew.json` for the names, roles and hues of a project's
-/// agents. It keeps the parsed roster until the file's modification date or size
-/// changes. Not thread safe: `CrewReader` owns one, off the main actor.
+/// agents, and for its login pin (`CrewPin`). It keeps the parsed roster until the file's
+/// modification date or size changes. Not thread safe: `CrewReader` owns one, off the main actor.
 final class CrewRoster {
     struct Member: Decodable, Equatable, Sendable {
         var id: String
@@ -20,6 +20,8 @@ final class CrewRoster {
     /// The parsed agents of one project. A value, so it can cross to the main actor.
     struct Members: Equatable, Sendable {
         var byID: [String: Member] = [:]
+        /// Which Claude login the project's runs use, from the same read of the file.
+        var pin = CrewPin.unknown
 
         /// The face identity of an agent. Nil for a helper: the rail does not show one.
         /// An unknown project or agent still gets a face: its id as the name, role component.
@@ -81,10 +83,11 @@ final class CrewRoster {
             return hit.members
         }
         var members = Members()
-        if attributes != nil,
-           let data = FileManager.default.contents(atPath: path),
-           let file = try? JSONDecoder().decode(File.self, from: data) {
-            for m in file.agents ?? [] { members.byID[m.id] = m }
+        if attributes != nil, let data = FileManager.default.contents(atPath: path) {
+            members.pin = CrewPin.read(data)
+            if let file = try? JSONDecoder().decode(File.self, from: data) {
+                for m in file.agents ?? [] { members.byID[m.id] = m }
+            }
         }
         cache[project] = Cached(modified: modified, size: size, members: members)
         return members

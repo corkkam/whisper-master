@@ -78,6 +78,16 @@ final class CrewRunsTests: XCTestCase {
         if let inProject { try set(inProject, project.appendingPathComponent(".crew/STOP")) }
     }
 
+    /// `<project>/.crew/crew.json` as the test says it. Nil removes the file.
+    private func setCrewJSON(_ text: String?) throws {
+        let file = project.appendingPathComponent(".crew/crew.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let text { try text.write(to: file, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private let pinnedJSON = #"{"budget":{"config_dir":"~/.claude-shob"},"agents":[]}"#
+    private let unpinnedJSON = #"{"budget":{"account":"default"},"agents":[]}"#
+
     // MARK: Pure parts
 
     func testResultLineIsReadAndRemoved() {
@@ -240,6 +250,82 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(runs.approvePending(), CrewRuns.terminalRunNotice)
         let seen = await calls.seen
         XCTAssertEqual(seen.count, 1, "no second writer, no run under STOP")
+    }
+
+    // MARK: The login pin
+
+    /// A project whose `crew.json` names no login starts nothing, whoever asks: the console, the voice hand-off, the
+    /// notch Approve and the Approve of a plan from a terminal. A pinned project goes.
+    func testAnUnpinnedProjectRefusesEveryWayToStart() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-3\"}", "Done."], calls: calls)
+        try setCrewJSON(unpinnedJSON)
+        XCTAssertEqual(runs.start("Task", project: project.path), CrewRuns.notPinnedNotice)
+        XCTAssertEqual(runs.refusal(project: project.path), CrewRuns.notPinnedNotice)
+        XCTAssertEqual(runs.approveExisting(taskID: "t-8", project: project.path, goal: "Other"), CrewRuns.notPinnedNotice)
+        runs.currentProject = { self.project.path }
+        XCTAssertEqual(runs.startRefusal(), CrewRuns.notPinnedNotice, "the voice hand-off asks about the console's project")
+        var seen = await calls.seen.count
+        XCTAssertEqual(seen, 0)
+
+        try setCrewJSON(pinnedJSON)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
+        var shown: [String] = []
+        // A refused notch Approve is a notice: it shows on the notch and never speaks.
+        runs.onNotice = { _, text, _ in shown.append(text) }
+
+        // The pin goes away after the plan came. The notch Approve and the console's both read the file at the click.
+        try setCrewJSON(unpinnedJSON)
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(shown, [CrewRuns.notPinnedNotice], "the notch says why")
+        XCTAssertEqual(runs.pending?.taskID, "t-3", "a refused Approve keeps the plan")
+        XCTAssertEqual(runs.approvePending(), CrewRuns.notPinnedNotice)
+        seen = await calls.seen.count
+        XCTAssertEqual(seen, 1, "no second run on a project with no login")
+
+        try setCrewJSON(pinnedJSON)
+        XCTAssertNil(runs.approvePending())
+        await runs.job?.value
+        seen = await calls.seen.count
+        XCTAssertEqual(seen, 2)
+    }
+
+    /// Every way that the file names no folder is a refusal. Every way that it cannot be read is not: the kit then
+    /// refuses on its own, and the app does not claim what it does not know.
+    func testOnlyAFileThatNamesNoLoginRefuses() throws {
+        let runs = makeRuns([], calls: Calls())
+        XCTAssertNil(runs.refusal(project: project.path), "no file")
+        for json in ["{not json", "[]", "", #""x""#] {
+            try setCrewJSON(json)
+            XCTAssertNil(runs.refusal(project: project.path), json)
+        }
+        for json in [#"{}"#, #"{"budget":null}"#, #"{"budget":{"config_dir":""}}"#, #"{"budget":{"config_dir":9}}"#,
+                     #"{"budget":{"config_dir":"  "}}"#] {
+            try setCrewJSON(json)
+            XCTAssertEqual(runs.refusal(project: project.path), CrewRuns.notPinnedNotice, json)
+        }
+        try setCrewJSON(pinnedJSON)
+        XCTAssertNil(runs.refusal(project: project.path))
+        // A STOP is named before the pin, and the kit floor before both.
+        try setCrewJSON(unpinnedJSON)
+        try setStop(global: true)
+        XCTAssertEqual(runs.refusal(project: project.path), CrewRuns.allStoppedNotice)
+        try setStop(global: false)
+        try setKit("0.1.0")
+        XCTAssertEqual(runs.refusal(project: project.path), CrewRuns.kitOldNotice)
+    }
+
+    /// The voice and the notch read these aloud, so none holds a command, a code mark or a quote.
+    func testTheNoticesThatAreReadAloudHoldNoCommand() {
+        for text in [CrewRuns.notPinnedNotice, CrewRuns.allStoppedNotice] {
+            for bad in ["`", "'", "<", ">", "--", "config set", "resume ", "cd "] {
+                XCTAssertFalse(text.contains(bad), "\(text) holds \(bad)")
+            }
+            XCTAssertTrue(text.contains("Coding tab"), text)
+        }
+        XCTAssertFalse(CrewRuns.allStoppedNotice.contains("Resume first"), "it offers no in-app Resume")
     }
 
     // MARK: The kit floor
