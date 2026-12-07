@@ -208,6 +208,9 @@ struct SettingsView: View {
     /// Which half of Notes & Reminders is showing. Held here, above both the sidebar
     /// sub-rows and the page's tab bar, so the two are one selection.
     @State private var notesTab: NotesTab = .overview
+    /// The meeting note open in the Notes page, or nil for the list. Set from
+    /// `AppState.requestedMeetingID` (the banner, a meeting card, its Edit button).
+    @State private var openMeetingID: UUID?
     /// Whether the sidebar's Notes group is expanded. Starts open — a collapsed
     /// group on first run hides the feature's two halves behind a chevron nobody
     /// knows to click.
@@ -252,6 +255,24 @@ struct SettingsView: View {
         selection = section.isAvailable ? section : .today
     }
 
+    /// Open one meeting in the Notes page. A missing, deleted or non-meeting id, and a person who
+    /// is signed out, get the Notes list instead.
+    private func openMeeting(_ id: UUID) {
+        state.requestedMeetingID = nil
+        select(.notes)
+        guard selection == .notes else { return }
+        if state.accountSignedIn,
+           MeetingNoteReader.openableMeeting(id: id, in: state.notesStore.notes) != nil {
+            openMeetingID = id
+        } else {
+            openMeetingID = nil
+            notesTab = .notes
+        }
+    }
+
+    /// The Notes page is showing one meeting, not the list.
+    private var showsMeeting: Bool { selection == .notes && openMeetingID != nil && state.accountSignedIn }
+
     var body: some View {
         ZStack {
             WarmBackground()
@@ -275,6 +296,15 @@ struct SettingsView: View {
                 select(requested)
                 state.requestedSettingsSection = nil
             }
+            if let meeting = state.requestedMeetingID { openMeeting(meeting) }
+        }
+        .onChange(of: state.requestedMeetingID) { _, requested in
+            if let requested { openMeeting(requested) }
+        }
+        // Another section closes the meeting. Notes itself does not, so the request
+        // that selects Notes and the one that opens the meeting can arrive in either order.
+        .onChange(of: selection) { _, section in
+            if section != .notes { openMeetingID = nil }
         }
         .onChange(of: state.requestedSettingsSection) { _, requested in
             guard let requested else { return }
@@ -363,6 +393,7 @@ struct SettingsView: View {
             if section == .notes {
                 notesExpanded = selection == .notes ? !notesExpanded : true
             }
+            openMeetingID = nil
             selection = section
         } label: {
             HStack(spacing: 12) {
@@ -435,6 +466,7 @@ struct SettingsView: View {
         let isSelected = selection == .notes && notesTab == candidate
         return Button {
             notesTab = candidate
+            openMeetingID = nil
             selection = .notes
         } label: {
             HStack(spacing: 9) {
@@ -500,7 +532,7 @@ struct SettingsView: View {
                 if selection.isPrimary {
                     // Today renders its own greeting header; the other primaries
                     // use the shared kicker/title header.
-                    if selection != .today {
+                    if selection != .today, !showsMeeting {
                         header(selection)
                     }
                 } else {
@@ -537,7 +569,8 @@ struct SettingsView: View {
     /// table of models beside a rail of cases, not a reading column. The Crew console
     /// is a stage beside a task list, so it takes the wide measure too.
     private var contentMaxWidth: CGFloat {
-        selection == .notes || selection == .lab || (selection == .coding && showsCrewPage) ? 1180 : 780
+        if showsMeeting { return 780 }
+        return selection == .notes || selection == .lab || (selection == .coding && showsCrewPage) ? 1180 : 780
     }
 
     private func header(_ section: SettingsSection) -> some View {
@@ -603,7 +636,11 @@ struct SettingsView: View {
             // unreachable there — but a stale `requestedSettingsSection` must not
             // be able to render an unreleased panel.
             if selection.isAvailable {
-                NotesSettingsView(state: state, tab: $notesTab)
+                if let id = openMeetingID {
+                    MeetingNoteView(noteID: id, state: state, onBack: { openMeetingID = nil })
+                } else {
+                    NotesSettingsView(state: state, tab: $notesTab)
+                }
             } else {
                 ComingSoonPanel(section: .notes)
             }

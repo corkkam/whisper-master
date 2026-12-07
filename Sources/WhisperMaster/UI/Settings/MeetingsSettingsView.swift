@@ -10,7 +10,7 @@ import SwiftUI
 ///
 /// A meeting note is an ordinary `Note`. It has no stored "is a meeting" field,
 /// because a new stored field is a data-format change (see `Note`). The list of
-/// earlier meetings uses `isMeetingNote`, a heuristic.
+/// earlier meetings uses `MeetingNoteReader.isMeetingNote`, a heuristic.
 struct MeetingsSettingsView: View {
     @Bindable var state: AppState
     /// Opens Notes & Reminders on its Notes tab.
@@ -132,17 +132,8 @@ struct MeetingsSettingsView: View {
 
     private var recentNotes: [Note] {
         Array(state.notesStore.visibleNotes
-            .filter(Self.isMeetingNote)
+            .filter(MeetingNoteReader.isMeetingNote)
             .sorted { $0.createdAt > $1.createdAt }
             .prefix(Self.recentLimit))
-    }
-
-    /// A meeting's recording is mixed into `<noteID>.m4a` (`MeetingAudioRecorder.finish`).
-    /// A dictated note's recording is a `.wav` (`NoteAudioStore.save`).
-    // shortcut: a meeting whose recording failed to mix has no .m4a, and a meeting note
-    // synced from another Mac has no audio at all (`NoteWire` does not sync it), so
-    // neither is listed. Upgrade when `Note` may carry a stored kind (a data-format decision).
-    nonisolated static func isMeetingNote(_ note: Note) -> Bool {
-        note.audio?.fileName.hasSuffix(".m4a") == true
     }
 }

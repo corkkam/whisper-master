@@ -744,7 +744,11 @@ struct DictationPillContent: View {
             } else {
                 NotchMeetingReadyBanner(title: state.meetings.readyNoteTitle ?? "")
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: onOpenNotes)
+                    .onTapGesture {
+                        // The window opens on this meeting. A signed-out tap goes to sign-in instead.
+                        state.requestedMeetingID = state.meetings.readyNoteID
+                        onOpenNotes()
+                    }
             }
         } else if showBanner {
             NotchBluetoothBanner(state: state)
