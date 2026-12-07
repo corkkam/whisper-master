@@ -34,6 +34,28 @@
 
   "releases": [
     {
+      "version": "1.5.1",
+      "headline": "Meeting notes you keep",
+      "publishedAt": "2026-12-07T00:00:00Z",
+      "highlights": [
+        {
+          "title": "Your edits stay",
+          "body": "A rename, a pin or notes you type while the summary is written are kept when it finishes. A note you delete in that time stays deleted.",
+          "systemImage": "square.and.pencil"
+        },
+        {
+          "title": "Sync keeps the call",
+          "body": "When another Mac changes a meeting note, this Mac keeps its transcript and recording. A note deleted on another Mac is cleared here too, with its recording.",
+          "systemImage": "arrow.triangle.2.circlepath"
+        },
+        {
+          "title": "Delete asks first",
+          "body": "Deleting a meeting note now asks you to confirm.",
+          "systemImage": "trash"
+        }
+      ]
+    },
+    {
       "version": "1.5.0",
       "headline": "Meeting notes, and a new name",
       "publishedAt": "2026-12-03T00:00:00Z",
