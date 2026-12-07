@@ -25,7 +25,7 @@ enum AnswerVoiceEngine: String, CaseIterable, Identifiable {
 /// Sits between `DictationViewModel` and the two backends: prepares the text, picks the
 /// engine, enforces the rules about *when* it's appropriate to talk at all, and reports
 /// when it starts and stops — but never writes `AppState` itself. The owner does that,
-/// because "the view model is the ONLY thing that mutates `PrototypeAppState`" (root
+/// because "the view model is the ONLY thing that mutates `AppState`" (root
 /// `CLAUDE.md`) and a speaking flag is no exception.
 ///
 /// Created on demand rather than at launch: a user who never turns this on should never

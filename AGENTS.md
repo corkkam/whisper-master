@@ -85,9 +85,9 @@ the reasoning at the time; the code and the `CLAUDE.md` files are what is true n
 
 ```bash
 xcodegen generate                 # after editing project.yml or adding files
-swift build                       # fast headless compile check, no .app
-swift test                        # pure unit tests, no models, no audio, no network
-swift test --filter AudioReplayTests   # regression bench on real recordings
+swift build --disable-keychain    # fast headless compile check, no .app
+swift test --disable-keychain     # pure unit tests, no models, no audio, no network
+swift test --disable-keychain --filter AudioReplayTests   # regression bench on real recordings
 bash eval/text-cleanup/run-eval.sh     # grade the real cleanup pipeline
 bash Scripts/install.sh           # build -> /Applications -> relaunch
 WM_SNAPSHOT=<dir> .build/debug/WhisperMaster   # render every panel to PNG, then exit
@@ -104,12 +104,13 @@ anything on the cleanup path. `.github/workflows/test.yml` runs `swift build` an
 audio bench or the eval harness, so you still run those yourself and paste the
 output.
 
-**The tree is green.** As of 2026-08-14: `swift build` clean; `swift test` runs
-833 tests, 2 skipped, **0 failures**. The one failure that stood here —
-`ConnectorInstanceStoreTests.testOnlyGoogleClaimsManagedOAuth` expecting
-`[.googleCalendar]` — was the committed test not moving with the uncommitted Gmail
-work that made Gmail a second managed-OAuth kind. The expectation is now
-`[.googleCalendar, .gmail]`.
+Pass `--disable-keychain` to every `swift build`, `swift test` and `swift package
+resolve`. Without it SwiftPM can ask for the login keychain password, and the
+public packages need no credentials.
+
+**The tree is green.** On 2026-12-07 the local gate for PRs #108, #112, #113 and
+#122 (`swift test --disable-keychain`) ran 2,620 tests, **0 failures**. The CI
+`test` run of your branch has the current count.
 
 **Verify UI visually.** `WM_SNAPSHOT` renders every settings panel and onboarding
 step headlessly in seconds; use it instead of a build-sign-install cycle. It is
@@ -174,7 +175,7 @@ These hold even when the file that explains them is not loaded.
 
 - `@MainActor` on anything that touches UI or AppKit. Never call it off the main
   actor.
-- **The view model is the only thing that mutates `PrototypeAppState`.** Views
+- **The view model is the only thing that mutates `AppState`.** Views
   read it, `AppDelegate`'s 0.5s timer polls it, nothing else writes it.
 - **Every AppKit write on the tray refresh path is change-guarded.** That timer
   runs twice a second for the life of the process; an unguarded
@@ -222,8 +223,7 @@ These hold even when the file that explains them is not loaded.
 - Non-stable channels must carry the marker in the version (`-beta.N`, `-dev.N`)
   or `release.sh` aborts.
 - **Several agents work this repo at once.** Check `git status`, worktrees, and
-  stashes before a broad refactor. There are currently ~50 uncommitted paths on
-  `dev` — see §7. Never clobber work you did not write.
+  stashes before a broad refactor. Never clobber work you did not write.
 
 ## 7. What is in flight right now
 
@@ -232,33 +232,22 @@ These hold even when the file that explains them is not loaded.
 ships the dev channel and a merge into `main` still ships stable, so both still need
 the confirmation in §8. Only the owner sets or lifts a freeze.
 
-`dev` carries a large uncommitted change set. Treat these as **built but not
-released**, and do not describe them as shipped:
+**Removals, all on the owner's instruction — do not restore them.**
 
-- **Traces** (`Sources/WhisperMaster/Traces/`, `UI/Settings/TracesSettingsView.swift`)
-  — replaces the History page. `UI/Settings/HistorySettingsView.swift` is deleted
-  in the working tree.
-- **`CleanupTarget`** and the eval-only Slack / email / code destination prompts.
-  These are deliberately **not** wired into the shipping paste path.
-- **Google account reuse** (`Connectors/Auth/GoogleAccounts.swift`) and a Gmail
-  sign-in step.
-- **`PointerScreen`** — pointer-aware placement for notch surfaces.
-- A stronger `CleanupFaithfulnessGuard` verdict, with tests.
-- **Removals, all on the owner's instruction — do not restore them.**
-  - **Regulated Mode is gone** (`Compliance/RegulatedMode.swift` deleted, 2026-08-14),
-    with its MDM/plist/local-opt-in keys and every egress gate. The user's own
-    switches are now the only thing between the sinks and the network. The
-    cross-repo note `../docs/12-regulated-deployment.md` still describes it and is
-    **stale**; it was left alone because it lives outside this repo.
-  - **The short-window ASR preview track**, which used to paint live words on the
-    notch. See `Transcription/CLAUDE.md`.
-  - **Seven of the eleven connectors are no longer offered** — the code stays, the
-    offer is narrowed by `ProviderRegistry.shippedKinds`.
-  - **Nearby Macs is closed** on every channel (`SettingsSection.isAvailable`).
+- **Regulated Mode is gone** (`Compliance/RegulatedMode.swift` deleted, 2026-08-14),
+  with its MDM/plist/local-opt-in keys and every egress gate. The user's own
+  switches are now the only thing between the sinks and the network. The
+  cross-repo note `../docs/12-regulated-deployment.md` still describes it and is
+  **stale**; it was left alone because it lives outside this repo.
+- **The short-window ASR preview track**, which used to paint live words on the
+  notch. See `Transcription/CLAUDE.md`.
+- **Seven of the eleven connectors are no longer offered** — the code stays, the
+  offer is narrowed by `ProviderRegistry.shippedKinds`.
+- **Nearby Macs is closed** on every channel (`SettingsSection.isAvailable`).
 
-Released: **`v1.2.0`** on stable (2026-09-14, the merge of `release/1.2.0` into
-`main`), after `v1.2.0-beta.1` and `v1.2.0-dev.1`. `dev` carries the next dev-channel
-version in `Resources/Info.plist`; read it there rather than here.
+**Read versions from the branch, not from this file.** The dev-channel version is
+`Resources/Info.plist` on `origin/dev`, and the stable version is the same file on
+`origin/main`. A list of unreleased work kept here went stale within weeks.
 
 **There is one version source: `Resources/Info.plist`.** `GENERATE_INFOPLIST_FILE:
 NO` plus literal version keys mean nothing interpolates a build setting, and the
@@ -396,7 +385,7 @@ prompts often arrive as "whisper mash" or "visible master".
   step to PNGs (Debug builds only). The fast way to see UI changes.
 - **`DIAGNOSTICS` build** — developer-only session tracer, compiled out of
   every shipped build.
-- **`PrototypeAppState`** — the single `@Observable` source of truth. The view
+- **`AppState`** — the single `@Observable` source of truth. The view
   model is the only writer; views read; the tray timer polls.
 - **XcodeGen / `project.yml`** — `project.yml` is the source of truth; the
   `.xcodeproj` is generated and git-ignored. Dependencies are declared in both
