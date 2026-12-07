@@ -31,13 +31,7 @@ struct NotchCaptureMarks: View {
 
     /// The pure decision, so a test can call it with a seeded `AppState`.
     @MainActor
-    static func marks(for state: AppState, hasNotch: Bool = true) -> Marks {
-        // shortcut: with no notch the choice card's question starts at the top edge, so the
-        // marks would print over it. Ship that one case without them. The tray and the hover
-        // line still say it. Upgrade when the band can reserve a strip for the marks.
-        if !hasNotch, state.shouldShowAgentAsk, case .choice(_)? = state.agents.activeAsk {
-            return Marks()
-        }
+    static func marks(for state: AppState) -> Marks {
         let meetings = state.meetings
         let leading = meetings.holdsCapture
             ? Leading(since: meetings.captureStartedAt ?? AppClock.now) : nil
