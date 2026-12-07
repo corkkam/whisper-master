@@ -195,7 +195,7 @@ final class NotesSyncClient {
     /// on-device-only record of what was said (a content leak if synced), the last
     /// two are local presentation the server never reads. An explicit wire struct —
     /// not the `Note` model — so adding a field to `Note` can't silently upload it.
-    private struct NoteWire: Encodable {
+    struct NoteWire: Encodable {
         let id: UUID
         let title: String
         let body: String
