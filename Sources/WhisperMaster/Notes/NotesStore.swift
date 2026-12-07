@@ -92,16 +92,38 @@ final class NotesStore {
         persist()
     }
 
+    /// Change a stored note **as it is now**, stamp it, mark it dirty and persist.
+    ///
+    /// Use this, not `upsertNote`, from anything that read the note earlier and
+    /// writes later (an open editor, the meeting notes pass). `upsertNote` writes the
+    /// caller's whole copy, so a stale copy overwrites a newer rename, pin or edit and
+    /// brings back a note that was deleted in between. Here the change runs on the
+    /// stored row, and a missing or deleted note is left alone.
+    func updateNote(_ id: UUID, _ change: (inout Note) -> Void) {
+        guard let idx = notes.firstIndex(where: { $0.id == id }), notes[idx].deletedAt == nil else { return }
+        var updated = notes[idx]
+        change(&updated)
+        updated.updatedAt = Date()
+        notes[idx] = updated
+        dirtyIDs.insert(id)
+        persist()
+    }
+
     /// Soft-delete a note (tombstone) so the delete syncs.
     ///
     /// The *row* is kept as a tombstone, but the recording is deleted outright —
     /// it's the biggest thing the app writes and it isn't synced, so there is
     /// nothing for another Mac to reconcile and no reason to keep megabytes of
-    /// audio for a note the user threw away.
+    /// audio for a note the user threw away. The text goes too: the tombstone syncs
+    /// with a blank title and body, so a deleted meeting's notes do not stay on the
+    /// server. (A tombstone that synced before this change is not scrubbed.)
     func deleteNote(_ id: UUID) {
         guard let idx = notes.firstIndex(where: { $0.id == id }), notes[idx].deletedAt == nil else { return }
         NoteAudioStore.delete(notes[idx].audio)
         notes[idx].audio = nil
+        notes[idx].transcript = nil
+        notes[idx].title = ""
+        notes[idx].body = ""
         notes[idx].deletedAt = Date()
         notes[idx].updatedAt = Date()
         // A deleted note must not keep haunting the canvas or the notch band.
@@ -330,17 +352,24 @@ final class NotesStore {
     /// newer `updatedAt` wins (tombstones included, so a remote delete sticks).
     /// New remote ids are added; unchanged locals are left alone. Merged items
     /// are NOT re-marked dirty (they came from the server).
+    ///
+    /// **A remote note never carries the on-device fields.** The server stores title,
+    /// body and dates only, so a pulled note decodes with no transcript and no audio.
+    /// When the remote copy wins, the local `transcript`, `audio`, `isPinned` and
+    /// `colorIndex` stay (see `merged(remote:local:)`). Taking the remote row whole
+    /// erased a meeting's transcript and recording on the Mac that made them the
+    /// first time another Mac edited the note.
     func mergeRemote(notes remoteNotes: [Note], reminders remoteReminders: [ReminderItem]) {
         var changed = false
 
         for remote in remoteNotes {
             if let idx = notes.firstIndex(where: { $0.id == remote.id }) {
                 if remote.updatedAt > notes[idx].updatedAt {
-                    notes[idx] = remote
+                    notes[idx] = Self.merged(remote: remote, local: notes[idx])
                     changed = true
                 }
             } else {
-                notes.append(remote)
+                notes.append(Self.merged(remote: remote, local: nil))
                 changed = true
             }
         }
@@ -358,6 +387,28 @@ final class NotesStore {
         }
 
         if changed { persist() }
+    }
+
+    /// The note that replaces `local` when `remote` wins. Text and dates come from the
+    /// remote copy. The on-device fields come from `local` and are never read from the
+    /// remote copy; a new remote id has none. A remote tombstone also deletes the
+    /// recording on this Mac and blanks the stored text, as `deleteNote` does.
+    private static func merged(remote: Note, local: Note?) -> Note {
+        var note = remote
+        note.transcript = local?.transcript
+        note.audio = local?.audio
+        if let local {
+            note.isPinned = local.isPinned
+            note.colorIndex = local.colorIndex
+        }
+        if note.deletedAt != nil {
+            NoteAudioStore.delete(note.audio)
+            note.audio = nil
+            note.transcript = nil
+            note.title = ""
+            note.body = ""
+        }
+        return note
     }
 
     /// Notes + reminders for a set of ids — the sync payload source.

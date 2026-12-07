@@ -40,8 +40,31 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   `takeAudio`-shaped because the recording is **consumed on first use** — one
   capture yields one recording, attached to whichever note it produced.
 - **Audio is deliberately not synced.** `NotesSyncClient` pushes the rows; the WAV
-  stays on the Mac that recorded it. So a synced note names a file that isn't here,
-  and `NoteAudioStore.playableURL` reports that rather than rendering a play button
-  that does nothing. Deleting a note keeps the row as a sync tombstone but deletes
+  stays on the Mac that recorded it. So a note that synced from another Mac has no
+  `audio` (see the merge rule below), and `NoteAudioStore.playableURL` also returns nil
+  for a name whose file is gone, rather than rendering a play button that does
+  nothing. Deleting a note keeps the row as a sync tombstone but deletes
   the recording outright — it's the biggest thing the app writes and there's nothing
-  for another Mac to reconcile.
+  for another Mac to reconcile. It also blanks `title`, `body` and `transcript`, so the
+  tombstone syncs blank. (A tombstone that synced before 1.5.1 still holds its text on
+  the server; it is not scrubbed.)
+- **A sync pull never touches the on-device fields** (`NotesStore.mergeRemote`). The
+  server stores title, body and dates only, so a pulled `Note` decodes with no
+  transcript, no audio and a default colour. When the remote copy wins, the stored row
+  keeps its own `transcript`, `audio`, `isPinned` and `colorIndex`. A new remote id
+  gets `audio` and `transcript` nil. Before 1.5.1 the remote row replaced the whole
+  note, so the first edit from another Mac erased a meeting's transcript and recording
+  on the Mac that made them. A remote tombstone deletes the recording on this Mac
+  (`NoteAudioStore.delete`), clears `audio` and `transcript`, and blanks the text.
+  `NotesStoreTests` locks each of these.
+- **Anything that reads a note and writes it later uses `NotesStore.updateNote(_:_:)`,
+  never `upsertNote`.** `upsertNote` writes the caller's whole copy, so a stale copy
+  overwrites a newer rename, pin or edit and brings back a deleted note. `updateNote`
+  runs the change on the stored row, stamps `updatedAt`, marks it dirty, and does
+  nothing for a missing or deleted note. The note editor saves an existing note
+  through it (title and body only), and the meeting notes pass uses it for its
+  second write. `upsertNote` stays for a note that has no stored row yet.
+- **A stored recording name is never trusted as a path.** `NoteAudioStore.url(for:)`
+  keeps only the last path component, so `../../x` cannot leave the audio folder or
+  make `delete` remove something else. `NoteWire` is internal so a test can lock its
+  six keys (`id`, `title`, `body`, `createdAt`, `updatedAt`, `deletedAt`).

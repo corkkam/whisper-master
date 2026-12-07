@@ -93,6 +93,79 @@ final class MeetingNotesPolicyTests: XCTestCase {
                        + "\n\n## My notes\ncall Priya")
     }
 
+    // MARK: - The second write keeps what the user did during the pass
+
+    func testOwnNotesBlockIsTheTextAfterTheLastHeading() {
+        XCTAssertEqual(MeetingNotesGenerator.ownNotesBlock(in: "Writing notes...\n\n## My notes\ncall Priya"),
+                       "call Priya")
+        XCTAssertEqual(MeetingNotesGenerator.ownNotesBlock(in: "x\n\n## My notes\na\n\n## My notes\nb\nc"),
+                       "b\nc", "the last heading, as finalBody splits")
+        XCTAssertEqual(MeetingNotesGenerator.ownNotesBlock(in: "Writing notes..."), "")
+        XCTAssertEqual(MeetingNotesGenerator.ownNotesBlock(in: ""), "")
+        XCTAssertEqual(MeetingNotesGenerator.ownNotesBlock(in: "x\n\n## My notes\n"), "")
+    }
+
+    func testPassBodyPutsTheCurrentOwnNotesBelowTheFooter() {
+        let current = "Writing notes...\n\n## My notes\ntyped at the start and during"
+        let body = MeetingNotesGenerator.passBody(
+            .notes("## Summary\nShipped."), currentBody: current, warning: "WARN", hasAudio: true)
+        XCTAssertEqual(body, "WARN\n\n## Summary\nShipped.\n\n" + MeetingNotesGenerator.notesFooter
+                       + "\n\n## My notes\ntyped at the start and during")
+    }
+
+    func testPassBodyWithoutOwnNotesAddsNoHeading() {
+        let body = MeetingNotesGenerator.passBody(
+            .notes("## Summary\nShipped."), currentBody: "Writing notes...", warning: nil, hasAudio: true)
+        XCTAssertEqual(body, "## Summary\nShipped.\n\n" + MeetingNotesGenerator.notesFooter)
+        XCTAssertFalse(body.contains("My notes"))
+    }
+
+    func testPassBodyKeepsOwnNotesOnTheFailedAndNothingClearBodies() {
+        let current = "Writing notes...\n\n## My notes\ncall Priya"
+        XCTAssertEqual(
+            MeetingNotesGenerator.passBody(.failed, currentBody: current, warning: nil, hasAudio: true),
+            MeetingNotesGenerator.notesFailedBody(ownNotes: "call Priya", warning: nil, hasAudio: true))
+        XCTAssertEqual(
+            MeetingNotesGenerator.passBody(.nothingClear, currentBody: current, warning: "W", hasAudio: false),
+            MeetingNotesGenerator.nothingClearBody(ownNotes: "call Priya", warning: "W", hasAudio: false))
+    }
+
+    /// The whole second write against a store: a rename and a pin made during the pass
+    /// stay, the text typed under "My notes" stays, and a delete during the pass sticks.
+    @MainActor
+    func testTheSecondWriteKeepsEditsMadeDuringThePassAndDoesNotRevive() {
+        let store = NotesStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json"),
+            load: false)
+        let id = UUID()
+        store.upsertNote(Note(id: id, title: "Weekly sync",
+                              body: MeetingController.placeholderBody(
+                                hasModel: true, transcriptEmpty: false, ownNotes: "typed first"),
+                              transcript: "t"))
+        // During the pass: rename, pin, and type more under "My notes".
+        store.updateNote(id) { $0.title = "Renamed" }
+        store.setPinned(id, true)
+        store.updateNote(id) { $0.body += "\nand later" }
+
+        store.updateNote(id) {
+            $0.body = MeetingNotesGenerator.passBody(
+                .notes("## Summary\nShipped."), currentBody: $0.body, warning: nil, hasAudio: false)
+        }
+        var stored = store.notes.first!
+        XCTAssertEqual(stored.title, "Renamed")
+        XCTAssertTrue(stored.isPinned)
+        XCTAssertEqual(stored.transcript, "t")
+        XCTAssertTrue(stored.body.hasSuffix("\n\n## My notes\ntyped first\nand later"))
+
+        // A delete during the pass: the second write is a no-op.
+        store.deleteNote(id)
+        store.updateNote(id) { $0.body = "written after the delete" }
+        stored = store.notes.first!
+        XCTAssertNotNil(stored.deletedAt)
+        XCTAssertEqual(stored.body, "")
+        XCTAssertTrue(store.visibleNotes.isEmpty)
+    }
+
     func testReducePromptKeepsTheSectionsAndAllowsNone() {
         let prompt = MeetingNotesGenerator.reduceSystem
         let order = ["## Summary", "## Decisions", "## Action items", "## Key points"]

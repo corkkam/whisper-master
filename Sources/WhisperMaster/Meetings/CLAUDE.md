@@ -155,6 +155,16 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
 - **The note is filed before the notes pass**, with a placeholder body, so a crash
   or a model timeout loses nothing. Transcript lives in `Note.transcript`, which
   `NoteWire` does not sync; only title and the Markdown notes body sync.
+- **The second write changes the stored note; it does not write the filed copy back.**
+  The pass runs for minutes. `stopNotes` calls `finalNotes` with `ownNotes: ""`, then
+  `NotesStore.updateNote(noteID)` (through `notesStore(for:live:)`) sets only `body`,
+  built by `MeetingNotesGenerator.passBody`. It reads the text under "## My notes" from
+  the stored body at that moment (`ownNotesBlock(in:)`, the text after the last
+  "\n\n## My notes\n", the split `finalBody` uses). So a rename, a pin or text typed
+  under "My notes" during the pass stays, and a note deleted during the pass is not
+  brought back. Before 1.5.1 the second write was `upsertNote` of the copy made at filing
+  time, which undid all three. Known limit: text typed in the placeholder body outside the
+  "My notes" block is replaced by the notes.
 - **The model is never downloaded for this.** No assistant model: transcript and
   recording are saved and the body says how to get notes.
 - **The notes pass (`MeetingController.stopNotes`).** Fewer than 30 spoken words

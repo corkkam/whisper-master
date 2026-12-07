@@ -48,6 +48,50 @@ final class NotesSyncClientTests: XCTestCase {
                        "the audio filename must never leave the Mac")
     }
 
+    /// The wire format is a lock, not a convention: these six keys and no others. A field
+    /// added to `Note` does not reach the server until it is added here on purpose.
+    func testTheNoteWireHoldsTheSixSyncedKeysOnly() throws {
+        let note = Note(title: "t", body: "b", isPinned: true, transcript: "SECRET",
+                        audio: NoteAudio(fileName: "SECRET.m4a", durationMs: 1), colorIndex: 2)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let live = try JSONSerialization.jsonObject(
+            with: encoder.encode(NotesSyncClient.NoteWire(note))) as! [String: Any]
+        XCTAssertEqual(Set(live.keys), ["id", "title", "body", "createdAt", "updatedAt"],
+                       "deletedAt is omitted while nil")
+
+        var tombstone = note
+        tombstone.deletedAt = Date()
+        let dead = try JSONSerialization.jsonObject(
+            with: encoder.encode(NotesSyncClient.NoteWire(tombstone))) as! [String: Any]
+        XCTAssertEqual(Set(dead.keys), ["id", "title", "body", "createdAt", "updatedAt", "deletedAt"])
+    }
+
+    /// A deleted note syncs as a blank tombstone: the text of a deleted meeting does not
+    /// stay on the server.
+    func testADeletedNoteSyncsBlank() async {
+        let store = loadedStore("user_a")
+        let note = Note(title: "SECRET_TITLE", body: "SECRET_BODY")
+        store.upsertNote(note)
+        store.deleteNote(note.id)
+
+        BodyCapturingURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BodyCapturingURLProtocol.self]
+        let client = NotesSyncClient(
+            store: store,
+            identity: { (userId: "user_a", token: "token") },
+            endpoint: URL(string: "https://notes.invalid/api/notes"),
+            session: URLSession(configuration: config))
+        await client.push(ids: store.dirtyIDs)
+
+        let body = BodyCapturingURLProtocol.lastBodyString() ?? ""
+        XCTAssertFalse(body.isEmpty)
+        XCTAssertTrue(body.contains("deletedAt"))
+        XCTAssertFalse(body.contains("SECRET_TITLE"))
+        XCTAssertFalse(body.contains("SECRET_BODY"))
+    }
+
     /// The account can switch during the `identity()` await; a note resolved for A
     /// must not be posted while the store now points at B.
     func testAPushUnderAMismatchedAccountSendsNothing() async {
