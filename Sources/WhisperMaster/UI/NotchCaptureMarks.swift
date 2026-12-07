@@ -9,8 +9,10 @@ import SwiftUI
 /// land on the row, on the resting surface and on the top row of a band:
 ///
 /// - **Leading: a meeting is being recorded.** A still 8pt ember dot, and while the
-///   surface is the wide bar the label "Rec 12m". It takes the leading wing from the day
-///   item. The leading wing holds context, the trailing wing holds the live state.
+///   surface is the wide bar the label "Rec 12m". When the day has an item (a meeting
+///   about to start, a late reminder), the dot is its prefix and the label goes: the wing
+///   has room for one of them. The leading wing holds context, the trailing wing holds
+///   the live state.
 /// - **Trailing: a dictation is recording behind a band.** The state chip and the orb,
 ///   for the bands that hide the dictation row: the connector approval card and the
 ///   coding-agent ask (a permission, a choice, a Crew ask). Only while `phase ==
@@ -56,6 +58,9 @@ struct NotchCaptureMarks: View {
     let geometry: NotchGeometry
     var layout = NotchSurfaceLayout()
     var level: Float = 0
+    /// The day item is drawn in this wing beside the dot (the row views start it after the
+    /// dot), so the dot has no label.
+    var prefixesItem = false
 
     var body: some View {
         let wing = max(0, (surfaceWidth - geometry.notchWidth) / 2)
@@ -67,7 +72,7 @@ struct NotchCaptureMarks: View {
                 .frame(width: wing)
                 .overlay(alignment: .leading) {
                     if let leading = marks.leading {
-                        NotchCaptureMark(since: leading.since, showsLabel: surface == .wide)
+                        NotchCaptureMark(since: leading.since, showsLabel: surface == .wide && !prefixesItem)
                             .padding(.leading, Self.leadingInset(surface: surface, layout: layout))
                     }
                 }

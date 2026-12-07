@@ -19,8 +19,10 @@ import Observation
 ///   One is the kit floor (`minKit`): a kit below it may start Claude on the default login, so no start,
 ///   approval or hand-off goes out on it. The other is the login pin: a project whose `crew.json` names no
 ///   `budget.config_dir` starts nothing, because Claude would then run on whatever login the shell has.
-/// - Every other result goes to `onResult`, which shows the final text on the notch
-///   and reads its first sentence aloud.
+/// - Every other result goes to `onResult` with the `spoken` flag of its run. The app decides the route
+///   (`CrewTellMe`): a task you spoke answers on the notch and aloud, a task you typed does what Tell me says.
+///   A refusal of a notch Approve and a click on a face go to `onNotice`, which always shows on the notch
+///   and never speaks. `spoken` stays with the run through a plan and its Approve.
 /// - `depth` adds flags to a new run. `cancel()` stops the run in flight, and the run
 ///   reports nothing.
 ///
@@ -33,6 +35,9 @@ final class CrewRuns {
         var task: String
         var project: String
         var taskID: String?
+        /// The person said the task out loud (the chord's `delegate_task`). A typed task, and a task that a
+        /// terminal made (`approveExisting`), are not spoken.
+        var spoken = false
     }
 
     /// What one `crew run` printed: the final text on stdout, the `crew:` lines on stderr.
@@ -98,8 +103,12 @@ final class CrewRuns {
     @ObservationIgnored var currentProject: @MainActor () -> String? = { nil }
     /// The time that `refusal()` judges a reserve by. The console's clock, so a test moves both.
     @ObservationIgnored var clock: () -> Date = Date.init
-    /// Show a final text: the task, the text, and where it came from.
-    @ObservationIgnored var onResult: ((_ task: String, _ text: String, _ from: String) -> Void)?
+    /// A run ended: the task, the final text, where it came from, and whether the task was spoken. The
+    /// app routes it by `CrewTellMe`.
+    @ObservationIgnored var onResult: ((_ task: String, _ text: String, _ from: String, _ spoken: Bool) -> Void)?
+    /// A line for the person that always shows on the notch and never speaks: why a notch Approve was
+    /// refused, and the last result after a click on a face.
+    @ObservationIgnored var onNotice: ((_ task: String, _ text: String, _ from: String) -> Void)?
     /// The run's work, so a test can wait for it.
     @ObservationIgnored private(set) var job: Task<Void, Never>?
 
@@ -138,12 +147,13 @@ final class CrewRuns {
     // MARK: Actions
 
     /// Start `task` in `project`. While a plan waits it starts nothing: a new task is not an
-    /// answer, and only `approvePending` passes `--approved`. Nil when it went, else why not.
-    func start(_ task: String, project: String) -> String? {
+    /// answer, and only `approvePending` passes `--approved`. `spoken` is true only for the voice
+    /// hand-off. Nil when it went, else why not.
+    func start(_ task: String, project: String, spoken: Bool = false) -> String? {
         let text = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "The task is empty." }
         if let refusal = startRefusal(project: project) { return refusal }
-        begin(Run(task: text, project: project), answer: nil)
+        begin(Run(task: text, project: project, spoken: spoken), answer: nil)
         return nil
     }
 
@@ -197,7 +207,7 @@ final class CrewRuns {
         ask = nil
         switch selected.first {
         case Self.approve?:
-            if let refusal = approvePending() { onResult?(waiting.task, refusal, Self.from(waiting)) }
+            if let refusal = approvePending() { onNotice?(waiting.task, refusal, Self.from(waiting)) }
         case Self.notNow?:
             forgetPending()
         default:
@@ -225,8 +235,8 @@ final class CrewRuns {
     func showLast() {
         if pending != nil, let card {
             ask = card
-        } else if let lastResult, let onResult {
-            onResult("", lastResult, "Crew")
+        } else if let lastResult, let onNotice {
+            onNotice("", lastResult, "Crew")
         }
     }
 
@@ -336,7 +346,8 @@ final class CrewRuns {
         // A continued run keeps the id it was given; the lead's own line only names a new task's.
         let taskID = run.taskID ?? result.taskID
         if result.word == "needs_approval", let id = taskID {
-            let waiting = Run(task: run.task, project: run.project, taskID: id)
+            // `spoken` goes with the plan, so a task you said out loud still answers aloud after Approve.
+            let waiting = Run(task: run.task, project: run.project, taskID: id, spoken: run.spoken)
             let plan = try? String(contentsOfFile: run.project + "/.crew/tasks/\(id)/plan.md", encoding: .utf8)
             // A gate plan asks an open question; a fast-path plan only states its goal.
             let question = plan.flatMap { Self.section("Open question", inPlan: $0) }
@@ -351,7 +362,7 @@ final class CrewRuns {
         let text = result.text.isEmpty ? Self.failureLine(output) : result.text
         lastResult = text
         lastTaskID = taskID
-        onResult?(run.task, text, from)
+        onResult?(run.task, text, from, run.spoken)
     }
 
     // MARK: Pure parts

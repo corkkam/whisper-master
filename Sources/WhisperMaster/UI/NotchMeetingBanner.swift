@@ -18,25 +18,9 @@ struct NotchMeetingPromptBanner: View {
         ) {
             Spacer(minLength: Theme.Space.sm)
 
-            Button("Take notes") { controller.requestNotes() }
-                .buttonStyle(.plain)
-                .font(Typography.notchCaption)
-                .foregroundStyle(Theme.Notch.text)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(Theme.Notch.text.opacity(0.12)))
-                .pointerCursor()
+            NotchButton("Take notes") { controller.requestNotes() }
 
-            Button("Not now", systemImage: "xmark") { controller.dismissPrompt() }
-                .labelStyle(.iconOnly)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(Theme.Notch.textTertiary)
-                .buttonStyle(.plain)
-                .frame(width: 20, height: 20)
-                .contentShape(Rectangle())
-                .pointerCursor()
+            NotchButton(symbol: "xmark", label: "Not now") { controller.dismissPrompt() }
         }
         .contextMenu {
             if !call.bundleFamily.isEmpty {

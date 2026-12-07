@@ -80,6 +80,17 @@ final class NotchSurfaceLayoutTests: XCTestCase {
         XCTAssertLessThan(layout.rowLabelMaxWidth(for: geometry, wing: wing), wing)
     }
 
+    /// **The trailing wing holds the longest moment word and Join.** In the day-only form on a
+    /// notched display the host draws them side by side, so both must fit the base wing, or the
+    /// pair runs under the right edge. "overdue" is the widest word and "in 15m" the widest
+    /// countdown (the reminder horizon is 15 minutes). Join is its label plus 9pt padding each side.
+    func testTheTrailingMomentAndJoinFitTheBaseWing() {
+        let moment = max(NotchTextMetrics.width("overdue"), NotchTextMetrics.width("in 15m"))
+        let join = NotchTextMetrics.width("Join") + 18
+        let room = layout.wideSideExtension - NotchTranscriptRow.horizontalPadding - NotchTranscriptRow.gutter
+        XCTAssertLessThanOrEqual(moment + 7 + join, room)
+    }
+
     // MARK: - The camera housing
 
     /// **Nothing in the menu-bar row sits behind the camera housing.** The row has no

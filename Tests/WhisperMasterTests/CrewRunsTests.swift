@@ -157,7 +157,7 @@ final class CrewRunsTests: XCTestCase {
             "Done: headline changed.\n{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}",
         ], calls: calls)
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onResult = { _, text, _, _ in shown.append(text) }
 
         XCTAssertNil(runs.start("Shorten the hero headline", project: project.path))
         await runs.job?.value
@@ -235,7 +235,7 @@ final class CrewRunsTests: XCTestCase {
         await runs.job?.value
         guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
 
         try setStop(global: true)
         runs.answer(choice, selected: [CrewRuns.approve])
@@ -273,7 +273,8 @@ final class CrewRunsTests: XCTestCase {
         await runs.job?.value
         guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        // A refused notch Approve is a notice: it shows on the notch and never speaks.
+        runs.onNotice = { _, text, _ in shown.append(text) }
 
         // The pin goes away after the plan came. The notch Approve and the console's both read the file at the click.
         try setCrewJSON(unpinnedJSON)
@@ -363,7 +364,7 @@ final class CrewRunsTests: XCTestCase {
         await runs.job?.value
         guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
 
         for old in [nil, "0.1.0"] {
             try setKit(old)
@@ -453,7 +454,7 @@ final class CrewRunsTests: XCTestCase {
         guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
         try appendRow("run", task: "t-9", run: "r-1", result: "needs_approval", at: Date().addingTimeInterval(-600))
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
 
         runs.answer(choice, selected: [CrewRuns.approve])  // the plan still waits in the ledger
         await runs.job?.value
@@ -469,7 +470,7 @@ final class CrewRunsTests: XCTestCase {
         try appendRow("run", task: "t-10", run: "r-2", result: "needs_approval", at: Date().addingTimeInterval(-300))
         try appendRow("reserve", task: "t-10", run: "r-3", at: Date().addingTimeInterval(-200), pid: getpid())
         try appendRow("run", task: "t-10", run: "r-3", result: "changed", at: Date().addingTimeInterval(-100))
-        again.onResult = { _, text, _ in shown.append(text) }
+        again.onNotice = { _, text, _ in shown.append(text) }
         again.answer(second, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.planGone])
         XCTAssertNil(again.pending)
@@ -598,7 +599,7 @@ final class CrewRunsTests: XCTestCase {
             "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-other\"}",
         ], calls: Calls())
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onResult = { _, text, _, _ in shown.append(text) }
         XCTAssertNil(runs.start("One", project: project.path))
         await runs.job?.value
         XCTAssertNil(runs.pending, "a plan with no usable id cannot wait")
@@ -715,7 +716,7 @@ final class CrewRunsTests: XCTestCase {
             return CrewRuns.Output(status: 130, stdout: "", stderr: "crew: stopped\n")
         }, cancel: { signals.next(); gate.yield() })
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onResult = { _, text, _, _ in shown.append(text) }
         runs.cancel()
         XCTAssertEqual(signals.count, 0, "nothing to stop")
 
@@ -743,7 +744,7 @@ final class CrewRunsTests: XCTestCase {
             return CrewRuns.Output(status: 0, stdout: "New.\n{\"crew_result\": \"changed\", \"task_id\": \"t-new\"}", stderr: "")
         }, cancel: { gate.yield() })
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onResult = { _, text, _, _ in shown.append(text) }
         XCTAssertNil(runs.start("Old", project: project.path))
         let first = runs.job
         runs.cancel()
@@ -863,6 +864,20 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(runs.lastResult, "Done.")
     }
 
+    /// The plan that this app holds and its card would be dropped by an approval of another plan.
+    func testApproveExistingRefusesAnotherPlanWhileThisAppHoldsOne() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-1\"}"], calls: calls)
+        XCTAssertNil(runs.start("Task", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.taskID, "t-1")
+        XCTAssertEqual(runs.approveExisting(taskID: "t-2", project: project.path, goal: "Other"), CrewRuns.planWaits)
+        XCTAssertEqual(runs.pending?.taskID, "t-1", "the held plan stays")
+        XCTAssertNotNil(runs.ask, "and so does its card")
+        let seen = await calls.seen
+        XCTAssertEqual(seen.count, 1, "nothing started")
+    }
+
     func testApproveExistingNeedsTheKit() {
         let runs = CrewRuns(crewHome: crewHome.appendingPathComponent("missing"), home: crewHome) { _, _, _ in
             XCTFail("must not launch")
@@ -948,5 +963,112 @@ final class CrewRunsTests: XCTestCase {
         XCTAssertEqual(offered(true, false), ["delegate_task"])
         XCTAssertEqual(offered(false, false), [])
         XCTAssertEqual(offered(true, true), [], "a capture kept on this Mac never goes to the Crew")
+    }
+
+    // MARK: Spoken, and where a result goes
+
+    private final class Seen: @unchecked Sendable {
+        var results: [(text: String, spoken: Bool)] = []
+        var notices: [String] = []
+    }
+
+    private func listen(_ runs: CrewRuns) -> Seen {
+        let seen = Seen()
+        runs.onResult = { _, text, _, spoken in seen.results.append((text, spoken)) }
+        runs.onNotice = { _, text, _ in seen.notices.append(text) }
+        return seen
+    }
+
+    func testASpokenFlagDefaultsToFalseAndAStartCanSetIt() async throws {
+        XCTAssertFalse(CrewRuns.Run(task: "t", project: "/p").spoken)
+        let runs = makeRuns(["Typed.", "Said."], calls: Calls())
+        let seen = listen(runs)
+        XCTAssertNil(runs.start("A typed task", project: project.path))
+        XCTAssertEqual(runs.running?.spoken, false)
+        await runs.job?.value
+        XCTAssertNil(runs.start("A spoken task", project: project.path, spoken: true))
+        XCTAssertEqual(runs.running?.spoken, true)
+        await runs.job?.value
+        XCTAssertEqual(seen.results.map(\.text), ["Typed.", "Said."])
+        XCTAssertEqual(seen.results.map(\.spoken), [false, true])
+        XCTAssertTrue(seen.notices.isEmpty, "a result is not a notice")
+    }
+
+    /// The plan question is the one hop where the flag was lost: a task that you said out loud and that stops
+    /// at a plan must still answer aloud after Approve.
+    func testASpokenTaskStillAnswersAloudAfterAPlanAndItsApprove() async throws {
+        let runs = makeRuns([
+            "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-5\"}",
+            "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-5\"}",
+        ], calls: Calls())
+        let seen = listen(runs)
+        XCTAssertNil(runs.start("Say it", project: project.path, spoken: true))
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.spoken, true, "the waiting run keeps it")
+        XCTAssertTrue(seen.results.isEmpty, "a plan is a question, not a result")
+        XCTAssertNil(runs.approvePending())
+        XCTAssertEqual(runs.running?.spoken, true)
+        await runs.job?.value
+        XCTAssertEqual(seen.results.map(\.text), ["Done."])
+        XCTAssertEqual(seen.results.map(\.spoken), [true])
+    }
+
+    func testATypedPlanStaysTypedAfterApprove() async throws {
+        let runs = makeRuns([
+            "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-5\"}",
+            "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-5\"}",
+        ], calls: Calls())
+        let seen = listen(runs)
+        XCTAssertNil(runs.start("Type it", project: project.path))
+        await runs.job?.value
+        XCTAssertEqual(runs.pending?.spoken, false)
+        XCTAssertNil(runs.approvePending())
+        await runs.job?.value
+        XCTAssertEqual(seen.results.map(\.spoken), [false])
+    }
+
+    /// A terminal made the task, so Approve from here is not a spoken answer.
+    func testApproveExistingIsNeverSpoken() async throws {
+        let runs = makeRuns(["Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-7\"}"], calls: Calls())
+        let seen = listen(runs)
+        XCTAssertNil(runs.approveExisting(taskID: "t-7", project: project.path, goal: "Cut the latency."))
+        XCTAssertEqual(runs.running?.spoken, false)
+        await runs.job?.value
+        XCTAssertEqual(seen.results.map(\.spoken), [false])
+    }
+
+    /// A refusal of a notch Approve and a click on a face are notices: they show and never speak. A refusal of a
+    /// spoken start is the tool result of the voice hand-off, so it keeps its voice there and calls neither.
+    func testARefusalAndAClickOnAFaceAreNotices() async throws {
+        let calls = Calls()
+        let runs = makeRuns(["{\"crew_result\": \"needs_approval\", \"task_id\": \"t-3\"}", "Done."], calls: calls)
+        let seen = listen(runs)
+        XCTAssertNil(runs.start("Task", project: project.path, spoken: true))
+        await runs.job?.value
+        guard case .choice(let choice)? = runs.ask else { return XCTFail("no card") }
+
+        try setStop(global: true)
+        runs.answer(choice, selected: [CrewRuns.approve])
+        XCTAssertEqual(seen.notices, [CrewRuns.allStoppedNotice])
+        XCTAssertTrue(seen.results.isEmpty, "a refusal of a spoken task's Approve does not speak")
+        try setStop(global: false)
+        runs.forgetPending()
+
+        // A click on a face shows the last result as a notice.
+        XCTAssertNil(runs.start("Again", project: project.path, spoken: true))
+        await runs.job?.value
+        XCTAssertEqual(seen.results.map(\.text), ["Done."], "the end of a run is a result")
+        seen.results.removeAll()
+        seen.notices.removeAll()
+        runs.showLast()
+        XCTAssertEqual(seen.notices, ["Done."])
+        XCTAssertTrue(seen.results.isEmpty)
+
+        // The refusal of a spoken start is the return value, with no closure called.
+        try setStop(global: true)
+        seen.notices.removeAll()
+        XCTAssertEqual(runs.start("Say it", project: project.path, spoken: true), CrewRuns.allStoppedNotice)
+        XCTAssertTrue(seen.notices.isEmpty)
+        XCTAssertTrue(seen.results.isEmpty)
     }
 }

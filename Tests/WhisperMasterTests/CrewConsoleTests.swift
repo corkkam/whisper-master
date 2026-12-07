@@ -415,7 +415,7 @@ final class CrewConsoleTests: XCTestCase {
         await runs.job?.value
         guard case .choice(let choice)? = runs.card else { return XCTFail("no card") }
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         try "stopped\n".write(to: global, atomically: true, encoding: .utf8)
         runs.answer(choice, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.allStoppedNotice])
@@ -449,7 +449,7 @@ final class CrewConsoleTests: XCTestCase {
         try append(reserveRow("t-term", "r-9", at: "2026-12-03T11:50:00.000Z"))
         XCTAssertFalse(console.inFlight, "no poll has seen the run")
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         runs.answer(choice, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.terminalRunNotice])
         XCTAssertEqual(runs.pending?.taskID, "t-9", "the plan stays beside a run from a terminal")
@@ -500,7 +500,7 @@ final class CrewConsoleTests: XCTestCase {
         try append(reserveRow("t-9", "r-2", at: "2026-12-03T11:30:00.000Z"))
         XCTAssertFalse(console.inFlight, "no poll has seen any of it")
         var shown: [String] = []
-        runs.onResult = { _, text, _ in shown.append(text) }
+        runs.onNotice = { _, text, _ in shown.append(text) }
         runs.answer(first, selected: [CrewRuns.approve])
         XCTAssertEqual(shown, [CrewRuns.planGone])
         XCTAssertNil(runs.pending)
@@ -739,6 +739,201 @@ final class CrewConsoleTests: XCTestCase {
         XCTAssertEqual(console.notice, CrewRuns.busy)
         run.release.yield()
         await runs.job?.value
+    }
+
+    // MARK: The draft, the pager and the words of the Stage
+
+    func testSendDraftClearsTheBoxAndKeepsTheTaskForTheUpArrow() async throws {
+        makeConsole()
+        run.answer(with: "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}")
+        console.drafts.draft = "  Cut the latency \n"
+        console.sendDraft()
+        XCTAssertNil(console.notice)
+        XCTAssertEqual(console.drafts.draft, "")
+        XCTAssertEqual(console.drafts.lastSent, "Cut the latency")
+        await runs.job?.value
+        XCTAssertEqual(run.calls.first?.task, "  Cut the latency \n".trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func testASendThatIsRefusedKeepsTheDraft() async throws {
+        makeConsole()
+        run.holds = true
+        run.answer(with: "Done.\n{\"crew_result\": \"changed\", \"task_id\": \"t-1\"}")
+        console.send("First")
+        console.drafts.draft = "Second"
+        console.sendDraft()
+        XCTAssertEqual(console.notice, CrewRuns.busy)
+        XCTAssertEqual(console.drafts.draft, "Second", "a refused task stays in the box")
+        XCTAssertNil(console.drafts.lastSent)
+        run.release.yield()
+        await runs.job?.value
+
+        console.drafts.draft = "  "
+        console.sendDraft()
+        XCTAssertEqual(console.notice, "The task is empty.")
+        XCTAssertNil(console.drafts.lastSent)
+    }
+
+    func testTheNoteGoesWhenAPlanIsApprovedOrSetAsideAndStaysWhenTheClickIsRefused() async throws {
+        makeConsole()
+        try writePlan("t-9")
+        run.answer(with: "{\"crew_result\": \"needs_approval\", \"task_id\": \"t-9\"}",
+                   "{\"crew_result\": \"changed\", \"task_id\": \"t-9\"}")
+        console.send("Cut the latency")
+        await runs.job?.value
+        XCTAssertEqual(console.heldPlanID, "t-9", "this app holds the plan of its own run")
+        console.drafts.setNote("Warm on launch", for: "t-9")
+        crew.stopAll()
+        await crew.step()
+        console.approve(note: console.drafts.note(for: "t-9"))
+        XCTAssertEqual(console.notice, CrewRuns.allStoppedNotice)
+        XCTAssertEqual(console.drafts.note(for: "t-9"), "Warm on launch", "a refused Approve keeps the words")
+
+        console.resume()
+        await crew.step()
+        console.approve(note: console.drafts.note(for: "t-9"))
+        await runs.job?.value
+        XCTAssertEqual(console.drafts.note(for: "t-9"), "")
+        XCTAssertNil(console.heldPlanID)
+
+        try writePlan("t-term")
+        try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
+        await console.tick()
+        console.selectedTaskID = "t-term"
+        console.drafts.setNote("Later", for: "t-term")
+        console.notNow()
+        XCTAssertEqual(console.drafts.note(for: "t-term"), "")
+    }
+
+    /// A note answers one plan. Approve or Not now on plan B must not drop the note that waits for plan A.
+    func testApprovingOrSettingAsideOnePlanKeepsTheNoteOfAnother() async throws {
+        makeConsole()
+        try writePlan("t-term")
+        try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
+        await console.tick()
+        console.selectedTaskID = "t-term"
+        console.drafts.setNote("For another plan", for: "t-other")
+        XCTAssertEqual(console.drafts.note(for: "t-term"), "", "plan B shows no note of plan A")
+        console.notNow()
+        XCTAssertEqual(console.drafts.note(for: "t-other"), "For another plan")
+    }
+
+    /// The page asks the console where the focus goes. A plan that waits has its note focused only when the note
+    /// of that plan is empty: a field that takes the focus from code selects its text, and the next key replaces it.
+    func testTheFocusTargetReadsTheNoteOfThePlanOnTheStage() async throws {
+        makeConsole()
+        try writePlan("t-term")
+        try append(ledgerRow("t-term", "r-1", result: "needs_approval"))
+        await console.tick()
+        console.selectedTaskID = "t-term"
+        guard case .deciding = console.stage else { return XCTFail("\(console.stage)") }
+        XCTAssertEqual(console.focusTarget(), .note)
+        console.drafts.setNote("Warm on launch", for: "t-term")
+        XCTAssertNil(console.focusTarget(), "a note that came back is not selected")
+        console.drafts.setNote("Words for plan A", for: "t-other")
+        XCTAssertEqual(console.focusTarget(), .note, "the note of another plan does not hold the focus back")
+    }
+
+    func testTheComposerTakesTypingUnlessAPlanWaitsOrEverythingIsStopped() {
+        let task = CrewTask(id: "t-1", project: "/p", title: "T", state: .waiting, at: now, costUSD: 0, runCount: 1)
+        let steps = [CrewSetupStep(kind: .claude, done: false)]
+        let table: [(CrewStage, Bool)] = [
+            (.idle, true), (.running, true), (.external, true), (.finished(task), true),
+            (.deciding(task), false), (.setup(steps), false),
+        ]
+        for (stage, accepts) in table {
+            XCTAssertEqual(CrewConsole.composerAcceptsTyping(stage: stage, stopped: false), accepts, "\(stage)")
+            XCTAssertFalse(CrewConsole.composerAcceptsTyping(stage: stage, stopped: true), "stopped \(stage)")
+            XCTAssertFalse(CrewConsole.composerAcceptsTyping(stage: stage, stopped: false, unpinned: true), "unpinned \(stage)")
+        }
+    }
+
+    func testThePagerCountsThePlansThatWaitInListOrder() {
+        func waiting(_ id: String) -> CrewTask {
+            CrewTask(id: id, project: "/p", title: id, state: .waiting, at: now, costUSD: 0, runCount: 1, needsYou: true)
+        }
+        let list = ["t-a", "t-b", "t-c"].map(waiting)
+        XCTAssertNil(CrewConsole.pager(needsYou: [], shown: "t-a"))
+        XCTAssertNil(CrewConsole.pager(needsYou: [waiting("t-a")], shown: "t-a"), "one plan needs no pager")
+        XCTAssertNil(CrewConsole.pager(needsYou: list, shown: "t-gone"))
+        XCTAssertEqual(CrewConsole.pager(needsYou: list, shown: "t-a"),
+                       .init(position: 1, count: 3, previous: nil, next: "t-b"))
+        XCTAssertEqual(CrewConsole.pager(needsYou: list, shown: "t-b"),
+                       .init(position: 2, count: 3, previous: "t-a", next: "t-c"))
+        XCTAssertEqual(CrewConsole.pager(needsYou: list, shown: "t-c"),
+                       .init(position: 3, count: 3, previous: "t-b", next: nil))
+        XCTAssertEqual(CrewConsole.pager(needsYou: list, shown: "t-b")?.words, "2 of 3")
+    }
+
+    /// Approve of a plan from a terminal would drop the plan that this app holds and its card, so the Stage
+    /// disables the button and says why. `CrewRuns.approveExisting` refuses the same click.
+    func testApproveIsBlockedForAnyPlanButTheOneThisAppHolds() {
+        XCTAssertFalse(CrewConsole.approveBlocked(held: nil, shown: "t-a"))
+        XCTAssertFalse(CrewConsole.approveBlocked(held: "t-a", shown: "t-a"))
+        XCTAssertTrue(CrewConsole.approveBlocked(held: "t-b", shown: "t-a"))
+        XCTAssertEqual(CrewConsole.approveHeldFirst, "Approve the plan this app holds first.")
+    }
+
+    func testTheWordAndTheHeadlineOfATaskThatIsOver() {
+        func over(_ state: CrewTask.State, outcome: String? = nil, files: Int? = nil) -> CrewTask {
+            var task = CrewTask(id: "t", project: "/p", title: "T", state: state, at: now, costUSD: 0, runCount: 1)
+            task.outcome = outcome
+            if let files {
+                let list = (0..<files).map { "{\"path\":\"f\($0)\",\"added\":1,\"removed\":0}" }.joined(separator: ",")
+                task.record = CrewRunRecord(data: Data("{\"v\":1,\"files\":[\(list)]}".utf8))
+            }
+            return task
+        }
+        let table: [(CrewTask, String, String)] = [
+            (over(.changed, files: 3), "Done", "Changed 3 files"),
+            (over(.changed, files: 1), "Done", "Changed 1 file"),
+            (over(.changed, files: 0), "Done", "Changed"),
+            (over(.changed), "Done", "Changed"),
+            (over(.noChange), "Done", "No change"),
+            (over(.blocked), "Blocked", "The run is blocked"),
+            (over(.stopped, outcome: "budget"), "Stopped", "Stopped at the cap"),
+            (over(.stopped, outcome: "window"), "Stopped", "Stopped at the cap"),
+            (over(.stopped, outcome: "stopped"), "Stopped", "The run was stopped"),
+            (over(.error), "Failed", "The run failed"),
+            (over(.waiting), "Asks", "A plan waits"),
+        ]
+        for (task, word, headline) in table {
+            let words = CrewStageView.words(task)
+            XCTAssertEqual(words.word, word, "\(task.state) \(task.outcome ?? "")")
+            XCTAssertEqual(words.headline, headline, "\(task.state) \(task.outcome ?? "")")
+        }
+    }
+
+    func testTheVerdictIsOneShortLineElseTheWholeAnswerIsTheBody() {
+        let empty = CrewStageView.verdict(" \n ")
+        XCTAssertNil(empty.headline)
+        XCTAssertNil(empty.body)
+
+        let two = CrewStageView.verdict("I warmed the model. It loads on launch now.\n\n- Edited A")
+        XCTAssertEqual(two.headline, "I warmed the model.")
+        XCTAssertEqual(two.body, "It loads on launch now.\n\n- Edited A")
+
+        let one = CrewStageView.verdict("Done.")
+        XCTAssertEqual(one.headline, "Done.")
+        XCTAssertNil(one.body)
+
+        // A first sentence of 200 characters is a headline. One of 201 is a slab, so the answer is all body.
+        let edge = String(repeating: "a", count: 199) + "."
+        XCTAssertEqual(CrewStageView.verdict(edge + " More.").headline, edge)
+        let slab = String(repeating: "a", count: 200) + ". More."
+        XCTAssertNil(CrewStageView.verdict(slab).headline)
+        XCTAssertEqual(CrewStageView.verdict(slab).body, slab)
+
+        // A first sentence over two lines is no headline either.
+        let broken = "First line\nsecond line. Third."
+        XCTAssertNil(CrewStageView.verdict(broken).headline)
+        XCTAssertEqual(CrewStageView.verdict(broken).body, broken)
+    }
+
+    /// The cap row names the total of a task and the summary line names the stop of one run ("this run stops at",
+    /// asserted with the depth tests): two numbers, and the words say which is which.
+    func testTheCapRowSaysThatTheCapIsTheTotalOfATask() {
+        XCTAssertEqual(CrewLimitsCard.capCaption, "All runs of one task add up to this. A run stops lower to keep a reserve.")
     }
 
     func testAPlanThatWaitsIsDecidedFromTheStage() async throws {
@@ -1084,10 +1279,10 @@ final class CrewConsoleTests: XCTestCase {
     func testTheSummaryLineComesFromTheKitsDryRun() async throws {
         makeConsole()
         await console.refreshSummary()
-        XCTAssertEqual(console.depthSummary, "Standard \u{B7} Opus high \u{B7} stops at $2.00")
+        XCTAssertEqual(console.depthSummary, "Standard \u{B7} Opus high \u{B7} this run stops at $2.00")
         console.setDepth(.quick)
         await console.refreshSummary()
-        XCTAssertEqual(console.depthSummary, "Quick \u{B7} Sonnet low \u{B7} stops at $0.70")
+        XCTAssertEqual(console.depthSummary, "Quick \u{B7} Sonnet low \u{B7} this run stops at $0.70")
         let dry = try XCTUnwrap(cli.calls.last)
         XCTAssertEqual(dry.args, ["run", "--dry-run", "--model", "sonnet", "--effort", "low", "--max-usd", "1.0", "preview"])
         XCTAssertFalse(dry.person)
@@ -1179,7 +1374,7 @@ final class CrewConsoleTests: XCTestCase {
         XCTAssertEqual(console.budget?.fiveHour?.reading, 38)
         XCTAssertNil(console.budget?.sevenDay?.reading, "an unknown reading is never drawn")
         XCTAssertEqual(console.budget?.today?.spentUSD, 1.24)
-        XCTAssertEqual(console.depthSummary, "Standard \u{B7} Opus high \u{B7} stops at $2.00")
+        XCTAssertEqual(console.depthSummary, "Standard \u{B7} Opus high \u{B7} this run stops at $2.00")
     }
     // MARK: Live
 
@@ -1221,10 +1416,10 @@ final class CrewConsoleTests: XCTestCase {
                        "a gauge reads only a number the kit trusts")
         XCTAssertEqual(live1.taskCap?.value, 3.0)
         XCTAssertNotNil(live1.taskCap?.min)
-        XCTAssertEqual(live1.depthSummary, "Standard \u{B7} Opus high \u{B7} stops at $2.00")
+        XCTAssertEqual(live1.depthSummary, "Standard \u{B7} Opus high \u{B7} this run stops at $2.00")
         live1.setDepth(.quick)
         await live1.refreshSummary()
-        XCTAssertEqual(live1.depthSummary, "Quick \u{B7} Sonnet low \u{B7} stops at $0.70")
+        XCTAssertEqual(live1.depthSummary, "Quick \u{B7} Sonnet low \u{B7} this run stops at $0.70")
         live1.setDepth(.standard)
 
         // The writes that need a person, under a pty.

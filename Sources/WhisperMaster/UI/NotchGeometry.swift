@@ -65,6 +65,25 @@ enum NotchSurfaceWidth {
     case wide
 }
 
+/// The widest wing the bar has needed since it opened, kept in model state
+/// (`AppState.notchWingHold`). **During one run the wing grows and does not shrink**: a
+/// caption that changes length as the run goes on (the assistant naming a connector, an
+/// agent's current command, the day item turning over) used to pull the band in and out
+/// with each one. The view raises it from `onChange` and releases it when the bar closes,
+/// so the next run starts from the base width. Pure, so the rule is a unit test.
+struct NotchWingHold: Equatable {
+    private(set) var mark: CGFloat = 0
+
+    mutating func raise(to wing: CGFloat) {
+        if wing > mark { mark = wing }
+    }
+
+    /// The bar closed: the next run sizes itself.
+    mutating func release() {
+        if mark != 0 { mark = 0 }
+    }
+}
+
 /// Design constants and sizing math for the black surface that wraps the notch.
 ///
 /// All the tunable numbers live here so the view and window stay declarative.
@@ -175,8 +194,11 @@ struct NotchSurfaceLayout {
     /// corner, where it drew clipped.
     var stateChipAllowance: CGFloat = 96
 
-    func wideWing(forStateLabel label: String, extra: CGFloat = 0) -> CGFloat {
-        guard !label.isEmpty || extra > 0 else { return wideSideExtension }
+    ///
+    /// `atLeast` is the run's high mark (`NotchWingHold`): within one run the bar grows
+    /// and never shrinks, so a caption that gets shorter does not pull the band in.
+    func wideWing(forStateLabel label: String, extra: CGFloat = 0, atLeast floor: CGFloat = 0) -> CGFloat {
+        guard !label.isEmpty || extra > 0 else { return min(maxStateLabelWing, max(wideSideExtension, floor)) }
         let needed = NotchTextMetrics.width(label)
             + NotchTranscriptRow.horizontalPadding
             + stateLabelSlack
@@ -187,7 +209,7 @@ struct NotchSurfaceLayout {
         // each time. Quantising means only a real change in the caption's length is
         // ever visible as a resize.
         let snapped = (needed / wingStep).rounded(.up) * wingStep
-        return min(maxStateLabelWing, max(wideSideExtension, snapped))
+        return min(maxStateLabelWing, max(wideSideExtension, snapped, floor))
     }
 
     /// The grid the grown wing snaps to. Coarse enough that a word's worth of text
@@ -251,11 +273,12 @@ struct NotchSurfaceLayout {
     func surfaceWidth(for geometry: NotchGeometry,
                       _ width: NotchSurfaceWidth,
                       stateLabel: String = "",
-                      extraWing: CGFloat = 0) -> CGFloat {
+                      extraWing: CGFloat = 0,
+                      minimumWing: CGFloat = 0) -> CGFloat {
         let wing: CGFloat = switch width {
         case .glyph: glyphSideExtension
         case .banner: sideExtension
-        case .wide: wideWing(forStateLabel: stateLabel, extra: extraWing)
+        case .wide: wideWing(forStateLabel: stateLabel, extra: extraWing, atLeast: minimumWing)
         }
         let full = bodyWidth(for: geometry) + wing * 2
         // The bar is the only surface long enough to run off a small display, so
@@ -282,16 +305,18 @@ struct NotchSurfaceLayout {
                 max(bottomThickness, reminderThickness),
                 max(
                     // The approval card after a read carries a warning line on top of
-                    // the banner's two, and a note's text scrolls in up to four lines.
+                    // the banner's two, and every write's text but a link's scrolls in
+                    // up to four lines.
                     max(undeliveredThickness, NotchApprovalBanner.maxThickness(banner: bannerThickness)),
                     transcriptThickness(lines: NotchTranscriptModel.visibleLines)
                 )
             ),
             // The agent panel is the tallest band the surface can carry: a choice
             // card stacks its options, because they are model-authored sentences
-            // rather than three fixed words.
+            // rather than three fixed words, and an approval charges the lines of
+            // its command or link.
             max(
-                max(NotchAgentPanel.maxThickness, NotchAgentGlance.maxThickness),
+                max(NotchAgentPanel.maxThickness(banner: bannerThickness), NotchAgentGlance.maxThickness),
                 NotchAgentReplyExpanded.maxThickness(for: geometry))
         )
     }

@@ -133,8 +133,8 @@ final class NotchQuickActionsModel {
         }
     }
 
-    /// Rows the Settings tab draws: two rows of switches and the push-to-talk line.
-    static let settingsRowCount = 3
+    /// Rows the Settings tab draws: three rows of switches and the push-to-talk line.
+    static let settingsRowCount = 4
 
     // MARK: - What the panel holds
 

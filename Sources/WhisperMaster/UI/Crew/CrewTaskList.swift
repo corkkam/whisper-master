@@ -104,11 +104,16 @@ enum CrewTaskGroups {
 }
 
 /// The right column's first card: what needs the person, then today, then the rest. A click
-/// puts a task on the Stage, and a second click puts it away.
+/// puts a task on the Stage, and a second click puts it away. Past `maxHeight` the list scrolls, so up to
+/// `CrewHistory.rowLimit` tasks do not push the Limits card off the page.
 struct CrewTaskList: View {
     let console: CrewConsole
     /// While a run works the Stage shows the run, so a row has nothing to open.
     var locked = false
+
+    @Environment(\.isSnapshot) private var isSnapshot
+
+    static let maxHeight: CGFloat = 420
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -121,12 +126,23 @@ struct CrewTaskList: View {
                         .foregroundStyle(Theme.textTertiary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Space.md)
+                } else if isSnapshot {
+                    // `ImageRenderer` cannot draw a `ScrollView`.
+                    groups.frame(maxHeight: Self.maxHeight, alignment: .top).fixedSize(horizontal: false, vertical: true).clipped()
                 } else {
-                    ForEach(CrewTaskGroups.group(console.tasks, now: Date())) { group in
-                        header(group)
-                        ForEach(group.tasks) { row($0) }
-                    }
+                    // `fixedSize`: the list is its own height up to the cap. Without it the card takes the room that a
+                    // taller Stage leaves in the column, and the Tasks card grows beside it.
+                    ScrollView { groups }.frame(maxHeight: Self.maxHeight).fixedSize(horizontal: false, vertical: true)
                 }
+            }
+        }
+    }
+
+    private var groups: some View {
+        VStack(spacing: 0) {
+            ForEach(CrewTaskGroups.group(console.tasks, now: Date())) { group in
+                header(group)
+                ForEach(group.tasks) { row($0) }
             }
         }
     }

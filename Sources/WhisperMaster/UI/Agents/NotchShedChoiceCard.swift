@@ -11,7 +11,7 @@ struct NotchShedChoiceCard: View {
 
     enum Metrics {
         static let scrollHeight: CGFloat = 190
-        static let footer: CGFloat = 22
+        static let footer: CGFloat = NotchButton.height
         static let height: CGFloat =
             Theme.Space.md * 2 + scrollHeight + footer + Theme.Space.sm
     }
@@ -26,7 +26,7 @@ struct NotchShedChoiceCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if !choice.context.isEmpty {
                         Text(choice.context)
-                            .font(Typography.notchCaption)
+                            .font(Typography.notchSubline)
                             .foregroundStyle(Theme.Notch.textSecondary)
                     }
                     ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
@@ -51,19 +51,10 @@ struct NotchShedChoiceCard: View {
             }
             .frame(height: Metrics.scrollHeight)
             HStack(spacing: Theme.Space.sm) {
-                Button("Skip") { onAnswer([]) }
-                    .buttonStyle(.plain)
-                    .font(Typography.notchCaption)
-                    .foregroundStyle(Theme.Notch.textTertiary)
-                    .pointerCursor()
-                    .accessibilityLabel("Skip this question")
+                NotchButton("Skip", accessibilityLabel: "Skip this question") { onAnswer([]) }
                 Spacer(minLength: Theme.Space.sm)
                 if let onOpen {
-                    Button("Open in Shed", action: onOpen)
-                        .buttonStyle(.plain)
-                        .font(Typography.notchCaption)
-                        .foregroundStyle(Theme.Notch.text)
-                        .pointerCursor()
+                    NotchButton("Open in Shed", action: onOpen)
                 }
             }
             .frame(height: Metrics.footer)

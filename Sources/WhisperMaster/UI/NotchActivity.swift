@@ -129,6 +129,19 @@ enum NotchActivity: Equatable {
         }
     }
 
+    /// The same caption from the app's own state, for a caller that has no band to read.
+    @MainActor
+    func label(for state: AppState) -> String {
+        label(
+            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
+            commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
+            agentActivity: state.agentActivity,
+            agentTarget: state.agentCaptureArmed
+                ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
+            remoteMark: state.commandAgentTier.remoteName,
+            silentInput: state.silentInputName)
+    }
+
     /// The state in words — the leading edge of the bar before the first word
     /// lands, and the prefix VoiceOver announces the line with.
     ///
@@ -158,24 +171,17 @@ enum NotchActivity: Equatable {
     /// - Parameter remoteMark: the remote tier the assistant's words are going to
     ///   (`AgentTier.remoteName`), or nil on this Mac. The mark leads the caption, so a
     ///   caption cut at the wing's cap loses the connector name and never the mark.
-    /// The same caption from the app's own state, for a caller that has no band to read.
-    @MainActor
-    func label(for state: AppState) -> String {
-        label(
-            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
-            commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
-            agentActivity: state.agentActivity,
-            agentTarget: state.agentCaptureArmed
-                ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
-            remoteMark: state.commandAgentTier.remoteName)
-    }
-
+    /// - Parameter silentInput: the input device's name while `SilenceWatch` is firing,
+    ///   or nil. It outranks every other listening caption: a destination or a mode is
+    ///   no use when nothing is arriving.
     func label(holdToTalk: Bool,
                commandCapture: Bool = false,
                agentActivity: AgentActivity? = nil,
                agentTarget: String? = nil,
-               remoteMark: String? = nil) -> String {
+               remoteMark: String? = nil,
+               silentInput: String? = nil) -> String {
         switch self {
+        case .listening where silentInput != nil: SilenceWatch.headline(forInputNamed: silentInput ?? "")
         case .listening where agentTarget != nil: "Dictating to \(agentTarget ?? "")"
         // Not "Taking a command": the chord asks as well as instructs, and a user
         // mid-question shouldn't be told the band is waiting for an order.

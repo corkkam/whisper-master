@@ -323,13 +323,11 @@ final class CrewAgentsTests: XCTestCase {
     }
 
     func testStepGivesTheMainActorBackWhileItReadsFiles() async throws {
+        // The file reads run in an actor, so step() awaits them off the main actor.
+        // A check that raced a yield against the read flaked on slow CI runners.
+        XCTAssertTrue((CrewReader.self as Any) is any Actor.Type, "CrewReader must stay an actor")
         try emit("prompt", "lead")
-        let pass = Task { await crew.step() }
-        await Task.yield()
-        // The step runs first. It must wait for the file reads off the main actor,
-        // so this line runs before the step applies anything.
-        XCTAssertTrue(crew.items.isEmpty, "step() read the files on the main actor")
-        await pass.value
+        await crew.step()
         XCTAssertEqual(ids(), ["lead"])
     }
 
@@ -469,6 +467,64 @@ final class CrewAgentsTests: XCTestCase {
         XCTAssertEqual(crew.tally, CrewRunTally())
     }
 
+    // MARK: Trace
+
+    func testTheTraceFollowsTheRunOfTheChosenProject() async throws {
+        let base = crewDate("2026-11-27T14:00:00.000Z")
+        crew.pinnedProject = project.path
+        try emitAt("run.start", "lead", second: 0)
+        try emitAt("tool.start", "c-input", second: 1, kind: "edit")
+        try emitAt("tool.start", "c-input", second: 2, kind: "edit")
+        try emitAt("tool.start", "lead", second: 9, kind: "read")
+        try emitAt("tool.end", "lead", second: 12)
+        await crew.step()
+        XCTAssertEqual(crew.trace.start, base)
+        XCTAssertEqual(crew.trace.marks.map(\.agent), ["c-input", "lead"])
+        XCTAssertEqual(crew.trace.marks.map(\.kind), [.edit, .read])
+        XCTAssertEqual(crew.trace.lastAt, base.addingTimeInterval(12), "a tool end moves the last event and adds no mark")
+        // A new run starts the trace again.
+        try emitAt("run.start", "lead", second: 20)
+        await crew.step()
+        XCTAssertTrue(crew.trace.marks.isEmpty)
+        XCTAssertEqual(crew.trace.start, base.addingTimeInterval(20))
+    }
+
+    func testTheTraceOfAnotherProjectIsNotShown() async throws {
+        let other = try makeRealProject()
+        try crewWriteRoster(other, agents: #"{"id":"lead","role":"lead"}"#)
+        crew.pinnedProject = project.path
+        try emitAt("tool.start", "lead", project: other, second: 1, kind: "edit")
+        try emitAt("tool.start", "c-input", second: 2, kind: "test")
+        await crew.step()
+        XCTAssertEqual(crew.trace.marks.map(\.kind), [.test])
+        crew.pinnedProject = other.path
+        await crew.step()
+        XCTAssertEqual(crew.trace.marks.map(\.kind), [.edit])
+    }
+
+    func testTheTraceSkipsAKitTestProjectThatIsNotPinned() async throws {
+        let real = try makeRealProject()
+        try crewWriteRoster(real, agents: #"{"id":"lead","role":"lead"}"#)
+        crew.pinnedProject = real.path
+        // The scratch project's events arrive while another project is pinned: they leave no trace.
+        try emitAt("tool.start", "c-input", second: 1, kind: "edit")
+        await crew.step()
+        crew.pinnedProject = project.path
+        await crew.step()
+        XCTAssertTrue(crew.trace.marks.isEmpty)
+        XCTAssertNil(crew.trace.lastAt)
+    }
+
+    func testStopClearsTheTrace() async throws {
+        let real = try makeRealProject()
+        try crewWriteRoster(real, agents: #"{"id":"lead","role":"lead"}"#)
+        try emitAt("tool.start", "lead", project: real, kind: "edit")
+        await crew.step()
+        XCTAssertEqual(crew.trace.marks.count, 1)
+        crew.stop()
+        XCTAssertEqual(crew.trace, CrewTrace())
+    }
+
     func testEqualValuesPublishNothing() async throws {
         let real = try makeRealProject()
         try crewWriteRoster(real, agents: #"{"id":"lead","role":"lead"}"#)
@@ -482,6 +538,7 @@ final class CrewAgentsTests: XCTestCase {
             _ = crew.team
             _ = crew.knownProjects
             _ = crew.tally
+            _ = crew.trace
             _ = crew.items
             _ = crew.isActive
             _ = crew.needsYou

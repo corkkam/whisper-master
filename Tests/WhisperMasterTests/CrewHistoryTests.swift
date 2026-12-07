@@ -280,18 +280,19 @@ final class CrewHistoryTests: XCTestCase {
         XCTAssertFalse(snap.tasks[0].needsYou)
     }
 
-    func testTheListHasTwelveRowsAndKeepsTheOldTaskThatNeedsYou() async throws {
+    func testTheListHasFortyRowsAndKeepsTheOldTaskThatNeedsYou() async throws {
         var rows = [waiting("t-wait", at: "2026-12-01T09:00:00.000Z")]
-        for i in 0..<15 {
+        for i in 0..<45 {
             rows.append(run("t-\(i)", "r-\(i)", at: String(format: "2026-12-03T10:%02d:00.000Z", i)))
         }
         try rows.joined().write(to: ledger, atomically: true, encoding: .utf8)
         let snap = await snapshot()
-        XCTAssertEqual(snap.tasks.count, 12)
+        XCTAssertEqual(CrewHistory.rowLimit, 40)
+        XCTAssertEqual(snap.tasks.count, 40)
         XCTAssertTrue(snap.tasks.contains { $0.id == "t-wait" && $0.needsYou })
-        XCTAssertEqual(snap.tasks.first?.id, "t-14", "newest first")
+        XCTAssertEqual(snap.tasks.first?.id, "t-44", "newest first")
         XCTAssertEqual(snap.tasks.last?.id, "t-wait", "the oldest, kept because it needs you")
-        XCTAssertEqual(snap.tasks.map(\.id).filter { $0 != "t-wait" }, (4...14).reversed().map { "t-\($0)" })
+        XCTAssertEqual(snap.tasks.map(\.id).filter { $0 != "t-wait" }, (6...44).reversed().map { "t-\($0)" })
     }
 
     // MARK: Files of a task
@@ -430,8 +431,10 @@ final class CrewHistoryTests: XCTestCase {
         let first = await snapshot()
         let second = await snapshot()
         let count = await history.parseCount
+        let fills = await history.fillCount
         XCTAssertEqual(first, second)
         XCTAssertEqual(count, 1)
+        XCTAssertEqual(fills, 1, "a read of an unchanged ledger fills nothing again")
         try append(run("t-b", "r-2"))
         _ = await snapshot()
         let after = await history.parseCount
@@ -448,5 +451,94 @@ final class CrewHistoryTests: XCTestCase {
         XCTAssertTrue(snap.tasks[0].needsYou)
         let count = await history.parseCount
         XCTAssertEqual(count, 1, "a dismissal and the clock need no read")
+    }
+
+    // MARK: The fill is carried across reads
+
+    private func recordFile(_ run: String, task id: String, result: String = "I warmed the model.") throws {
+        try record(run, extra: ["task_id": id, "result": result])
+            .write(to: folder(id).appendingPathComponent("run-\(run).json"))
+    }
+
+    /// 40 rows would cost about 120 file reads at each change of the ledger. A task that had its record and
+    /// still has its last run keeps its fill, so a new row reads the files of the new task only.
+    func testANewRowReadsTheFilesOfTheNewTaskOnly() async throws {
+        try write(run("t-a", "r-1"), run("t-b", "r-2"))
+        try recordFile("r-1", task: "t-a")
+        try recordFile("r-2", task: "t-b")
+        _ = await snapshot()
+        var fills = await history.fillCount
+        XCTAssertEqual(fills, 2)
+
+        try append(run("t-c", "r-3", at: "2026-12-03T11:30:00.000Z"))
+        let snap = await snapshot()
+        let parses = await history.parseCount
+        fills = await history.fillCount
+        XCTAssertEqual(parses, 2, "the ledger changed")
+        XCTAssertEqual(fills, 3, "only t-c was read")
+        XCTAssertEqual(Set(snap.tasks.map(\.id)), ["t-a", "t-b", "t-c"])
+        for id in ["t-a", "t-b"] {
+            let task = try XCTUnwrap(snap.tasks.first { $0.id == id })
+            XCTAssertEqual(task.record?.result, "I warmed the model.", id)
+            XCTAssertEqual(task.title, "Fix the chord", id)
+        }
+    }
+
+    /// The kit writes a record after its ledger row. A task with no record is read again at the next parse, so
+    /// the late record shows.
+    func testARecordThatCameAfterItsRowShowsWhenALaterRowForcesAParse() async throws {
+        try write(run("t-a", "r-1"))
+        var snap = await snapshot()
+        XCTAssertNil(snap.tasks[0].record)
+        try recordFile("r-1", task: "t-a")
+        try append(run("t-b", "r-2", at: "2026-12-03T11:30:00.000Z"))
+        snap = await snapshot()
+        XCTAssertEqual(snap.tasks.first { $0.id == "t-a" }?.record?.result, "I warmed the model.")
+        let fills = await history.fillCount
+        XCTAssertEqual(fills, 3, "t-a twice, as it had no record, and t-b once")
+    }
+
+    func testANewRunOfATaskReadsItsNewRecordAndPlan() async throws {
+        try write(waiting("t-a"))
+        try recordFile("r-t-a", task: "t-a", result: "Plan.")
+        try plan("First title").write(to: folder("t-a").appendingPathComponent("plan.md"), atomically: true, encoding: .utf8)
+        var snap = await snapshot()
+        XCTAssertEqual(snap.tasks[0].record?.result, "Plan.")
+        XCTAssertEqual(snap.tasks[0].plan?.question, "Warm on launch?")
+
+        try recordFile("r-2", task: "t-a", result: "Done.")
+        try append(run("t-a", "r-2", at: "2026-12-03T11:30:00.000Z"))
+        snap = await snapshot()
+        XCTAssertEqual(snap.tasks[0].runID, "r-2")
+        XCTAssertEqual(snap.tasks[0].record?.result, "Done.", "the fill of the old run is not carried")
+    }
+
+    func testADismissalAndTheClockStillApplyToATaskThatIsCarried() async throws {
+        try write(waiting("t-a"), run("t-b", "r-2"))
+        try recordFile("r-t-a", task: "t-a")
+        _ = await snapshot()
+        try append(run("t-c", "r-3", at: "2026-12-03T11:30:00.000Z"))
+        var snap = await snapshot()
+        XCTAssertTrue(try XCTUnwrap(snap.tasks.first { $0.id == "t-a" }).needsYou)
+        snap = await snapshot(dismissed: ["t-a"])
+        XCTAssertFalse(try XCTUnwrap(snap.tasks.first { $0.id == "t-a" }).needsYou)
+    }
+
+    // MARK: The branch is one plain ref name
+
+    func testABranchIsOnePlainRefNameOrNone() throws {
+        let good = ["feature/chord-warm", "fix/a.b_c-1", "release/1.4.1", "main", String(repeating: "a", count: 100)]
+        for name in good {
+            XCTAssertEqual(CrewRunRecord(data: record("r-1", extra: ["branch": name]))?.branch, name, name)
+            XCTAssertEqual(CrewRunRecord.safeBranch(name), name, name)
+        }
+        let bad = ["", "-rf", "--upload-pack=x", "a..b", "feature/x\n", "feature/x\u{0}", "a b", "a;rm -rf ~", "$(id)",
+                   "`id`", "a'b", "a\"b", "a|b", "caf\u{E9}", String(repeating: "a", count: 101)]
+        for name in bad {
+            XCTAssertNil(CrewRunRecord(data: record("r-1", extra: ["branch": name]))?.branch, name.debugDescription)
+            XCTAssertNil(CrewRunRecord.safeBranch(name), name.debugDescription)
+        }
+        XCTAssertNil(CrewRunRecord(data: record("r-1", extra: ["branch": NSNull()]))?.branch)
+        XCTAssertNotNil(CrewRunRecord(data: record("r-1", extra: ["branch": "-rf"])), "the record stays, without a branch")
     }
 }

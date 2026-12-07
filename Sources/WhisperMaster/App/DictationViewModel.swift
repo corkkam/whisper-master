@@ -17,6 +17,10 @@ final class DictationViewModel {
     /// tray would otherwise leave the next single tap reading as a "stop").
     /// Settable by the App layer; no-op for headless construction.
     var hotkeyGestureReset: () -> Void = {}
+    /// The Coding page is on screen and the app is in front, so a Crew task that you typed needs no
+    /// notch card, chime or voice at its end: the Stage already says so (`CrewTellMe.route`). Read
+    /// when the result lands. `AppDelegate` sets it. A bare model, as in a test, is never watching.
+    var crewConsoleWatching: () -> Bool = { false }
     private let transcriber: FluidAudioStreamingTranscriber
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
@@ -131,6 +135,10 @@ final class DictationViewModel {
     /// Smooths the raw per-buffer mic level (fast attack, slow decay) so the
     /// notch wave breathes instead of snapping to zero between words.
     private var levelEnvelope = LevelEnvelope()
+    /// Reads the same raw level as the line above, before it is smoothed, and notices a
+    /// microphone that sends only silence (`SilenceWatch`). Held per session: reset at
+    /// start, read and reset at stop, reset by `teardownSession`.
+    private var silenceWatch = SilenceWatch()
     /// Auto-clears a lingering `.failed` phase back to `.idle` so a failure
     /// message doesn't sit in the notch forever.
     private var failedResetTask: Task<Void, Never>?
@@ -155,9 +163,18 @@ final class DictationViewModel {
         self.textInjector = textInjector
         // The Desk's answer to a hand-off is read out like any assistant answer.
         state.agents.onDeskReply = { [weak self] raw in self?.speakDeskReply(raw) }
-        // A Crew run's final text lands like any assistant answer: notch, log, voice.
-        state.agents.crewRuns.onResult = { [weak self] task, text, from in
-            self?.presentAnswer(question: task, answer: text, provenance: from)
+        // A Crew run's final text always goes to the log. The notch and the voice follow `CrewTellMe`: a task
+        // that you spoke answers aloud, and a task that you typed does what Tell me says.
+        state.agents.crewRuns.onResult = { [weak self] task, text, from, spoken in
+            guard let self else { return }
+            let route = CrewTellMe.route(
+                spoken: spoken, pref: self.state.agents.crewConsole.tellMe, watching: self.crewConsoleWatching())
+            self.presentAnswer(question: task, answer: text, provenance: from,
+                               showOnNotch: route.notch, speak: route.voice)
+        }
+        // A refusal of a notch Approve, and a click on a face, always show and never speak.
+        state.agents.crewRuns.onNotice = { [weak self] task, text, from in
+            self?.presentAnswer(question: task, answer: text, provenance: from, speak: false)
         }
     }
 
@@ -252,6 +269,9 @@ final class DictationViewModel {
         state.polishedAt = nil
         failedResetTask?.cancel()
         levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
+        state.undeliveredNeedsAccessibility = false
         // Start collecting this session's audio, in case it turns into a spoken note
         // (see `noteAudioWriter`).
         noteAudioWriter = SessionAudioWriter()
@@ -275,7 +295,7 @@ final class DictationViewModel {
             do {
                 let micAllowed = await microphoneCapture.ensurePermission()
                 guard micAllowed else {
-                    throw MicrophoneCaptureService.CaptureError.microphoneUnavailable
+                    throw MicrophoneCaptureService.CaptureError.permissionDenied
                 }
                 if await abortStartIfEndRequested() { return }
 
@@ -320,7 +340,10 @@ final class DictationViewModel {
                     levelHandler: { [weak self] level in
                         Task { @MainActor in
                             guard let self else { return }
-                            self.state.audioLevel = self.levelEnvelope.step(target: level)
+                            // The raw level goes to the watch first; the envelope is
+                            // only for the orb. An unmeasured buffer is 0 to the orb.
+                            self.observeSilence(level)
+                            self.state.audioLevel = self.levelEnvelope.step(target: level ?? 0)
                         }
                     }
                 )
@@ -346,6 +369,13 @@ final class DictationViewModel {
         // Capture session length now, at the user's stop, before the async
         // finalize work; cleared so a cancelled/failed run can't reuse it.
         let sessionDuration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        // What the microphone was doing, read now and cleared: the buffers of the release
+        // tail must not move it, and the label must not outlive the key. Only an empty
+        // transcript reads it (`showEmptyEndNotice`).
+        let silence = silenceWatch
+        let silentName = state.silentInputName
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
         // A trace is timestamped when the user *started speaking*, not when the
         // finalize happened to finish — otherwise a slow decode files the row minutes
         // after the words, and the list stops reading in the order things were said.
@@ -536,6 +566,8 @@ final class DictationViewModel {
                     // session still counted above, since a miss is worth inspecting.
                     Diagnostics.shared.finish(pasteOutcome: "empty", finalText: "")
                     state.statusMessage = "Finished local transcription."
+                    showEmptyEndNotice(
+                        silence: silence, inputName: silentName, sessionDuration: sessionDuration)
                     return
                 case .assistant:
                     reminderScheduler.noteUsed()
@@ -2081,23 +2113,29 @@ final class DictationViewModel {
     /// Put an assistant answer on every surface that outlives the band: the notch,
     /// the answer log, and the voice. The single place answers land, whatever asked
     /// for them.
+    ///
+    /// `showOnNotch` and `speak` are for a Crew task that you typed (`CrewTellMe`): with no notch the answer
+    /// goes to the log alone, and the chime goes with the notch. Every other caller shows and speaks.
     private func presentAnswer(question: String, answer: String, provenance: String,
-                               logged: Bool = true) {
-        // The question rides along for the expanded band a long answer opens into
-        // (`AppState.shouldShowExpandedAnswer`).
-        state.activeDaySummary = DaySummary(
-            headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
-            question: question)
-        state.daySummaryAt = Date()
+                               logged: Bool = true, showOnNotch: Bool = true, speak: Bool = true) {
+        if showOnNotch {
+            // The question rides along for the expanded band a long answer opens into
+            // (`AppState.shouldShowExpandedAnswer`).
+            state.activeDaySummary = DaySummary(
+                headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
+                question: question)
+            state.daySummaryAt = Date()
+        }
         // The band's line is truncated and gone in seconds; this is where a long
         // answer stays readable.
         if logged {
             state.appendAnswer(question: question, answer: answer, provenance: provenance)
         }
+        guard showOnNotch else { return }
         Feedback.delivered(soundEnabled: state.soundEnabled)
         // No detail: provenance ("From Work Calendar") is chrome worth seeing, not
         // hearing.
-        state.daySummaryWasSpoken = speakAnswer(headline: answer, detail: nil)
+        state.daySummaryWasSpoken = speak && speakAnswer(headline: answer, detail: nil)
     }
 
     /// Clamp the assistant's line to what the band can actually show. The banner is
@@ -2190,12 +2228,14 @@ final class DictationViewModel {
         icon: String,
         detail: String = "Saved to Notes & Reminders",
         window: TimeInterval,
-        chime: Bool = true
+        chime: Bool = true,
+        target: NotchTapTarget = .notes
     ) {
         state.commandConfirmation = message
         state.commandConfirmationDetail = detail
         state.commandConfirmationIcon = icon
         state.commandConfirmationWindow = window
+        state.commandConfirmationTarget = target
         state.commandConfirmationAt = Date()
         if chime { Feedback.delivered(soundEnabled: state.soundEnabled) }
     }
@@ -2336,7 +2376,39 @@ final class DictationViewModel {
         recordingStartedAt = nil
         state.audioLevel = 0
         levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
         Diagnostics.shared.abandon()
+    }
+
+    /// One buffer's raw level, while a recording is live. A change in whether the
+    /// microphone is silent reads the input device's name once and sets or clears the
+    /// label (`NotchActivity.label`). It sets no device and reads no words.
+    private func observeSilence(_ level: Float?) {
+        guard state.phase == .recording else { return }
+        guard silenceWatch.observe(level: level, at: ProcessInfo.processInfo.systemUptime) else { return }
+        state.silentInputName = silenceWatch.isFiring ? AudioInputDevices.currentInputName() : nil
+    }
+
+    /// The band for a session that ended with no words. A microphone that sent only
+    /// silence names itself and opens Sound settings on a tap. One that had sound, after
+    /// a hold of more than 1.5 s, says "Heard nothing" and takes no tap. Anything else
+    /// stays quiet, as it always did. No chime: nothing succeeded. Every band passes its
+    /// `detail`, so none shows the "Saved to Notes" default.
+    func showEmptyEndNotice(silence: SilenceWatch, inputName: String?, sessionDuration: TimeInterval) {
+        switch silence.emptyEnd(sessionDuration: sessionDuration) {
+        case .noSound:
+            showCommandConfirmation(
+                SilenceWatch.headline(forInputNamed: inputName ?? ""), icon: "mic.slash",
+                detail: "Tap to open Sound settings", window: AppState.failedBannerDuration,
+                chime: false, target: .soundSettings)
+        case .heardNothing:
+            showCommandConfirmation(
+                "Heard nothing", icon: "waveform", detail: "",
+                window: AppState.heardNothingDuration, chime: false, target: .none)
+        case .nothing:
+            break
+        }
     }
 
     /// Called by the start Task after each await. When the person already let go, the
@@ -2675,13 +2747,24 @@ final class DictationViewModel {
         }
     }
 
-    private func handleFailure(_ error: Error) async {
+    func handleFailure(_ error: Error) async {
         microphoneCapture.stop()
         await transcriber.cancel()
         await MainActor.run {
             // A session that never produced a transcript can't be a command, so its
             // arms and latch die here and the notch stops claiming one is in flight.
             self.teardownSession()
+            // Access turned off is not a failure of ours, so it gets no red "Failed"
+            // line: the band names the cause and a tap opens the Privacy pane.
+            if case MicrophoneCaptureService.CaptureError.permissionDenied = error {
+                self.state.phase = .idle
+                self.state.statusMessage = "Microphone access is off."
+                self.showCommandConfirmation(
+                    "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
+                    window: AppState.failedBannerDuration, chime: false,
+                    target: .microphoneSettings)
+                return
+            }
             self.state.phase = .failed(error.localizedDescription)
             self.state.failedAt = Date()
             self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
@@ -2918,6 +3001,7 @@ final class DictationViewModel {
             // Nothing was typed anywhere, so this needs the same visible recovery
             // as the no-text-field case: the words on the band plus a Copy button.
             state.undeliveredText = deterministic
+            state.undeliveredNeedsAccessibility = true
             state.undeliveredTranscriptAt = Date()
             state.statusMessage = "Copied to clipboard, press ⌘V. Enable Accessibility for auto-paste."
             scheduleRefinement(pasted: deterministic, entryID: entryID, traceID: traceID, target: nil)

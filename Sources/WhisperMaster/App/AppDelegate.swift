@@ -1030,41 +1030,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let connectedToolTitle { connectedToolItem?.title = connectedToolTitle }
         }
 
-        // The notch panel is click-through except while an interactive banner is
-        // up — the Bluetooth-mic "use built-in" button, the tappable command
-        // confirmation ("reminder set · tap to change"), a due reminder (tap to
-        // open it), the undelivered hint's Copy button, or a write-approval
-        // card — where clicks matter.
-        pillWindow?.setInteractive(
-            // The ambient row's checkbox and Join pill. This is the one entry here
-            // that can be true for minutes at a stretch rather than for a beat, so
-            // `DictationPillContent` marks the black fill and every non-control
-            // part of the row non-hittable — otherwise the surface would swallow
-            // menu-bar clicks for the whole ten minutes before a meeting.
-            state.ambientRowTakesClicks
-                || state.approvals.pending != nil
-                // The draft band's Replace / Copy, which is the consent to type.
-                || state.shouldShowAgentDraft
-                // The nudge is a pointer to another session, so it has to be
-                // tappable — a band that says "tap to answer" and swallows the tap
-                // is worse than no band.
-                || state.shouldShowAgentNudge
-                || state.shouldShowAgentAsk
-                || state.shouldShowAgentGlance
-                || state.shouldShowAgentReply
-                // The working row carries the stop button. Without this the window
-                // stays click-through and a click on "stop" falls through to
-                // whatever menu-bar item sits behind the band — which is how
-                // pressing stop opened a menu-bar assistant instead.
-                || state.shouldShowAgentWorking
-                || state.shouldShowBluetoothBanner
-                // "Take notes" on a detected call, and the tappable "notes saved".
-                || state.shouldShowMeetingBanner
-                || state.shouldShowCommandConfirmation
-                || state.shouldShowDueReminderBanner
-                || state.shouldShowUndeliveredBanner
-                // A long answer's Copy.
-                || state.shouldShowExpandedAnswer)
+        // The notch panel is click-through except while the band takes a click, or the day
+        // item's control is up (`NotchBand`, which holds the old list's exceptions). That can
+        // last minutes, so the view marks the black fill and every passive part non-hittable.
+        pillWindow?.setInteractive(state.notchWindowTakesClicks)
 
         // Keep the optional coding-agent key in step with the preference, and give
         // the menu bar back once a revealed session has been read.
@@ -1498,6 +1467,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.viewModel.state.requestedSettingsSection = .notes
                 self.showWindow()
             },
+            onOpenSystemSettings: { [weak self] target in
+                // "Microphone access is off" and "No sound from …": the pane that
+                // fixes it. Opens a pane only; no device or permission is changed.
+                switch target {
+                case .microphoneSettings: self?.permissionsManager.openMicrophoneSettings()
+                case .soundSettings: self?.permissionsManager.openSoundSettings()
+                case .notes, .none: break
+                }
+            },
+            onOpenAccessibility: { [weak self] in
+                self?.permissionsManager.openAccessibilitySettings()
+            },
             onCopyUndelivered: { [weak self] in
                 // The Copy button on the "nowhere to type that" hint — hands over
                 // the polished transcript when the on-device pass produced one.
@@ -1614,6 +1595,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         viewModel.hotkeyGestureReset = { [weak self] in
             self?.hotkeyManager?.resetGesture()
+        }
+        // The Coding page is open, the app is in front and its window is on screen: a typed Crew task that
+        // ends needs no notch card. Not `isKeyWindow`, because a notch panel can hold key focus.
+        viewModel.crewConsoleWatching = { [weak self] in
+            guard let self, let window = self.window else { return false }
+            return self.viewModel.state.crewConsoleOpen && window.isVisible && NSApp.isActive
+                && window.occlusionState.contains(.visible)
         }
 
         // **The assistant chord: hold fn + control.** This is the single way in to

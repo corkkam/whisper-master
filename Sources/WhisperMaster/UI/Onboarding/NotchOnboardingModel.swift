@@ -1098,7 +1098,7 @@ final class NotchOnboardingModel {
                 bufferHandler: { _ in },
                 levelHandler: { [weak self] level in
                     Task { @MainActor in
-                        self?.consume(level: level)
+                        self?.consume(level: level ?? 0)
                     }
                 }
             )
@@ -1144,6 +1144,7 @@ final class NotchOnboardingModel {
         launchAtLoginEnabled: Bool = false,
         launchAtLoginNeedsApproval: Bool = false,
         heardVoice: Bool = false,
+        micCheckRunning: Bool = false,
         level: Float = 0,
         showsAssistantLine: Bool = false,
         micCheckFailed: Bool = false,
@@ -1172,6 +1173,7 @@ final class NotchOnboardingModel {
         model.launchAtLoginEnabled = launchAtLoginEnabled
         model.launchAtLoginNeedsApproval = launchAtLoginNeedsApproval
         model.heardVoice = heardVoice
+        model.micCheckRunning = micCheckRunning
         model.level = level
         return model
     }

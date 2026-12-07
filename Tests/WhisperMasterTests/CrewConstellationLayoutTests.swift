@@ -115,6 +115,62 @@ final class CrewConstellationLayoutTests: XCTestCase {
         }
     }
 
+    /// The ring has a thin margin at the top: the name of the face there sits 2 pt from the lead's face before the
+    /// jitter. A face that the jitter lowered is lifted, so no name touches the lead, at any width and for any ids.
+    func testTheNameOfEveryFaceClearsTheLeadFace() {
+        for width in [480.0, 600, 840] {
+            let box = CGSize(width: width, height: CrewConstellation.height)
+            let middle = CrewConstellationLayout.centre(in: box)
+            for seed in 0..<40 {
+                for count in 1...7 {
+                    let ids = (0..<count).map { "p/s\(seed)-m\($0)" }
+                    for point in CrewConstellationLayout.points(for: ids, in: box) {
+                        let name = CrewConstellationLayout.nameBox(centre: point, face: CrewConstellation.memberSize)
+                        let reach = hypot(
+                            max(name.minX - middle.x, 0, middle.x - name.maxX),
+                            max(name.minY - middle.y, 0, middle.y - name.maxY))
+                        XCTAssertGreaterThanOrEqual(
+                            reach, CrewConstellation.leadSize / 2 + 2, "\(count) faces, seed \(seed), \(width) pt")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lift never lowers a face and never moves one by more than the jitter.
+    func testTheLiftStaysWithinTheJitterOnEachAxis() {
+        let box = CGSize(width: 840, height: CrewConstellation.height)
+        let middle = CrewConstellationLayout.centre(in: box)
+        let (rx, ry) = CrewConstellationLayout.radii(in: box)
+        for seed in 0..<40 {
+            for count in 1...7 {
+                let ids = (0..<count).map { "p/s\(seed)-m\($0)" }
+                let step = 360.0 / Double(count)
+                let start = count == 1 ? 0 : (count.isMultiple(of: 2) ? -90 + step / 2 : -90)
+                for (index, point) in CrewConstellationLayout.points(for: ids, in: box).enumerated() {
+                    let angle = (start + step * Double(index)) * .pi / 180
+                    XCTAssertLessThanOrEqual(abs(point.y - (middle.y + ry * sin(angle))), 6.0001)
+                    XCTAssertLessThanOrEqual(abs(point.x - (middle.x + rx * cos(angle))), 6.0001)
+                }
+            }
+        }
+    }
+
+    func testAWorkingFaceNamesItsDetailWord() {
+        func word(_ state: AgentFaceState, _ detail: String?) -> String {
+            CrewConstellation.stateWord(item("Atlas", .lead, state, detail: detail))
+        }
+        for detail in ["editing", "reading", "tests", "build", "git", "search", "web", "delegating"] {
+            XCTAssertEqual(word(.working, detail), detail)
+        }
+        XCTAssertEqual(word(.working, nil), "working")
+        XCTAssertEqual(word(.working, ""), "working")
+        XCTAssertEqual(word(.working, "rm -rf"), "working", "a word that the kit does not name is never shown")
+        XCTAssertEqual(word(.thinking, "editing"), "thinking", "only a working face names its work")
+        XCTAssertEqual(word(.idle, nil), "idle")
+        XCTAssertEqual(word(.discussing, nil), "talking")
+    }
+
     func testFacesStayInsideTheStageAndApart() {
         for count in 1...7 {
             let ids = (0..<count).map { "p/m\($0)" }
@@ -206,6 +262,10 @@ final class CrewConstellationLayoutTests: XCTestCase {
         XCTAssertEqual(labels(CrewRunTally(edits: 1, tests: 1, huddles: 1, blocked: 1)), ["Edit", "Test", "Huddle", "Blocked"])
         XCTAssertEqual(labels(CrewRunTally(edits: 2, tests: 0, huddles: 12, blocked: 0)), ["Edits", "Tests", "Huddles", "Blocked"])
         XCTAssertEqual(CrewStageView.tallyCells(CrewRunTally(edits: 2, tests: 1, huddles: 1, blocked: 0)).map(\.count), [2, 1, 1, 0])
+        // Each counter carries the shape of its mark, and only the stop is an alert.
+        let cells = CrewStageView.tallyCells(CrewRunTally())
+        XCTAssertEqual(cells.map(\.kind), [.edit, .test, .huddle, .blocked])
+        XCTAssertEqual(cells.map(\.alert), [false, false, false, true])
     }
 
     func testAPercentThatIsNoNumberStillFitsAnInt() {

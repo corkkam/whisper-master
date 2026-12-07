@@ -513,7 +513,9 @@ here on uses `decodeIfPresent` with a default.
 
 The notch carries the one thing that matters at this second — a meeting about to
 start, a reminder that has gone past — in the **leading** wing, beside whatever the
-app itself is doing in the trailing one. Hovering unrolls it into today as one
+app itself is doing in the trailing one. The exception is the day-only form on a
+notched display, where the moment word and the Join pill sit in the trailing wing and
+the title gets the whole leading wing. Hovering unrolls it into today as one
 ordered column. Details (the relevance ladder, the two refresh cadences, the
 conference-link allowlist): **`Sources/WhisperMaster/Now/CLAUDE.md`**; the surfaces
 are in `Sources/WhisperMaster/UI/CLAUDE.md`.
@@ -723,8 +725,10 @@ shortcut at all**.
   rounded cards to three unequal things — one was a question and two were status — and
   read as a dropdown menu rather than a notch surface.
 - **An approval reuses `NotchApprovalBanner`'s shape exactly** (`NotchAgentAskBanner`:
-  same Once / Always / No, same capsule fills, same `textGivesWayToTrailing` because
-  the payload is a model-composed command of unbounded length). A permission from
+  same Once / Always / No through one view, `NotchConsentChoice`, where Once is the strongest
+  button and a read warning fills none; same `textGivesWayToTrailing` because the payload is a
+  model-composed command of unbounded length, so a shell command or a link shows whole in the
+  scrolling `NotchPayloadText` under a title). A permission from
   Claude Code is the same question a connector write already asks, so it is the same
   object. **A choice is not** (`NotchAgentChoiceCard`, the `AskUserQuestion` tool):
   its options are model-authored sentences, so they stack, and a multi-select needs a
@@ -828,8 +832,8 @@ shortcut at all**.
 - **The ask sits directly below the connector approval card in the band ladder** and
   above everything else. Both are consent with a caller suspended behind them; the
   connector card wins because it denies itself on a timeout, so it is the one that must
-  not wait. `AppState.shouldShowAgentAsk` is the single test the ladder, the panel
-  interactivity (`setInteractive`) and `notchIsOccupied` all read.
+  not wait. `AppState.shouldShowAgentAsk` is the one test that `NotchBand.agentAsk` reads, so the ladder,
+  the panel interactivity and `notchIsOccupied` agree.
 - The controller **starts dormant** (`AppState.agents`, started from
   `proceedAfterAuthIfNeeded` with the rest of the post-gate bring-up) so `swift test`
   and the headless snapshot renderer never open a socket or poll a port — the same

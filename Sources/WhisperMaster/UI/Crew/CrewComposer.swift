@@ -53,19 +53,18 @@ struct CrewChoicePills<Value: Hashable>: View {
     }
 }
 
-/// The card above the Stage: the task, how deep it goes and what Send will do. While a plan waits
-/// it becomes the note that goes with the approval and has no Send button. A run that works
-/// locks it, and it keeps the draft.
+/// The card above the Stage: the task, how deep it goes and what Send will do. It stays above the Stage
+/// in every state. While a run works it is one row with a live field, so a person can write the next task:
+/// Send is off and says why. While a plan waits it is the same row with no typing, because the answer goes
+/// in the Stage note and Command-Return there means Approve.
 struct CrewComposer: View {
     let console: CrewConsole
     /// The lead's name, or nil before the crew is read.
     let leadName: String?
     @Binding var draft: String
-    @Binding var note: String
-    /// Why the field does nothing now, or nil.
+    let focus: FocusState<CrewFocus?>.Binding
+    /// Why Send does nothing now, or nil.
     let lockedBy: String?
-    /// A plan waits, so the field is the note to the lead.
-    let noteMode: Bool
     /// Send is the one primary button of the page.
     let primary: Bool
     let send: () -> Void
@@ -73,71 +72,89 @@ struct CrewComposer: View {
     @Environment(\.isSnapshot) private var isSnapshot
 
     private var name: String { leadName ?? "the Crew" }
-    private var text: Binding<String> { noteMode ? $note : $draft }
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var acceptsTyping: Bool {
+        CrewConsole.composerAcceptsTyping(stage: console.stage, stopped: console.isStopped, unpinned: console.pin == .unset)
+    }
+    private var isDeciding: Bool {
+        if case .deciding = console.stage { return true }
+        return false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(noteMode ? "Note to \(name) (optional)" : "Give \(name) a task")
-            SettingsCard(boxed: true, contentPadding: runLocked ? 12 : 18) {
-                if runLocked {
-                    lockedRow
-                } else {
-                    VStack(alignment: .leading, spacing: 14) {
-                        field
-                        if !noteMode { depth }
-                        pinHelp
-                        if !noteMode || console.notice != nil { footer }
+            SectionLabel("Give \(name) a task")
+            SettingsCard(boxed: true, contentPadding: oneRow ? 12 : 18) {
+                // The field sits in one place in the tree in both forms. A run that starts or ends changes the
+                // form, and a field that is built again drops its focus and its caret.
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: Theme.Space.md) {
+                        field(compact: oneRow)
+                        if oneRow { locked }
+                    }
+                    if !oneRow { depth }
+                    // The pin command shows in every form but a working run, a plan that waits included.
+                    if !oneRow || isDeciding { pinHelp }
+                    if !oneRow {
+                        footer
                     }
                 }
             }
         }
     }
 
-    /// A run works: the card is one row, and the Stage keeps the room. The draft waits in it.
-    private var runLocked: Bool {
-        guard lockedBy != nil, !noteMode, !console.isStopped else { return false }
+    /// A run works or a plan waits: the card is one row, and the Stage keeps the room.
+    private var oneRow: Bool {
+        guard lockedBy != nil, !console.isStopped else { return false }
         switch console.stage {
-        case .running, .external: return true
+        case .running, .external, .deciding: return true
         default: return false
         }
     }
 
-    private var lockedRow: some View {
-        HStack(spacing: Theme.Space.md) {
-            Text(lockedBy ?? "").font(Typography.caption).foregroundStyle(Theme.textTertiary).lineLimit(1)
-                .layoutPriority(1)
-            if !draft.isEmpty {
-                Text("\u{201C}\(draft)\u{201D}").font(Typography.subheadline).foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1).truncationMode(.tail)
-            }
-            Spacer(minLength: 0)
-            sendButton
-        }
+    /// The reason Send waits, and Send, at the end of the one row.
+    @ViewBuilder private var locked: some View {
+        Text(lockedBy ?? "")
+            .font(Typography.caption)
+            .foregroundStyle(Theme.textTertiary)
+            .lineLimit(2)
+            .multilineTextAlignment(.trailing)
+            .frame(maxWidth: 270, alignment: .trailing)
+        sendButton
     }
 
-    private var field: some View {
-        let placeholder = noteMode
-            ? "Add a note that goes with your approval."
-            : "What should \(name) do? You can also hold fn + control and say it."
+    private func field(compact: Bool) -> some View {
+        let placeholder = compact ? "Next task for \(name)" : "What should \(name) do? You can also hold fn + control and say it."
         return Group {
             if isSnapshot {
-                Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue)
-                    .foregroundStyle(text.wrappedValue.isEmpty ? Theme.textTertiary : Theme.textPrimary)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                Text(draft.isEmpty ? placeholder : draft)
+                    .foregroundStyle(draft.isEmpty ? Theme.textTertiary : Theme.textPrimary)
+                    .lineLimit(compact ? 1 : nil)
+                    .frame(maxWidth: .infinity, minHeight: compact ? 0 : 44, alignment: .topLeading)
             } else {
-                TextField(placeholder, text: text, axis: .vertical)
+                TextField(placeholder, text: $draft, axis: .vertical)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .textFieldStyle(.plain)
-                    .lineLimit(2...6)
+                    .lineLimit(compact ? 1...3 : 2...6)
                     .tint(Theme.Ember.base)
-                    .disabled(lockedBy != nil && !noteMode)
+                    .focused(focus, equals: .task)
+                    // Fires in a vertical field too (checked in a hosted window on the macOS 26 SDK, 2026-12-04).
+                    .onKeyPress(.upArrow) { recallLastSent() }
+                    .disabled(!acceptsTyping)
             }
         }
         .font(Typography.body)
         .padding(Theme.Space.md)
         .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
             .fill(Theme.textPrimary.opacity(0.04)))
-        .opacity(lockedBy != nil && !noteMode ? 0.6 : 1)
+        .opacity(acceptsTyping ? 1 : 0.6)
+    }
+
+    /// The Up arrow in an empty field puts the last sent task back, as a shell does.
+    private func recallLastSent() -> KeyPress.Result {
+        guard draft.isEmpty, let last = console.drafts.lastSent else { return .ignored }
+        draft = last
+        return .handled
     }
 
     private var depth: some View {
@@ -187,16 +204,16 @@ struct CrewComposer: View {
 
     private var footer: some View {
         HStack(spacing: Theme.Space.md) {
-            if let refusal = console.notice ?? lockedBy.flatMap({ noteMode ? nil : $0 }) {
+            if let refusal = console.notice ?? lockedBy {
                 Text(refusal)
                     .font(Typography.caption)
                     .foregroundStyle(console.notice != nil ? Theme.danger : Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !noteMode {
+            } else {
                 summary
             }
             Spacer(minLength: 0)
-            if !noteMode { sendButton }
+            sendButton
         }
     }
 

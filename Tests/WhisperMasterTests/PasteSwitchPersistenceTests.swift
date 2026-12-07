@@ -1,11 +1,15 @@
 import XCTest
 @testable import WhisperMaster
 
-/// Auto-paste and sound survive a relaunch. An absent key reads as on. `hidePillWhenIdle` stays
-/// transient: a launch always starts it at its default.
+/// Auto-paste, sound and the two Notch switches (the day row and the hover panel) survive a
+/// relaunch. An absent key reads as on. `hidePillWhenIdle` stays transient: a launch always starts
+/// it at its default.
 @MainActor
 final class PasteSwitchPersistenceTests: XCTestCase {
-    private let keys = [AppState.autoPasteDefaultsKey, AppState.soundDefaultsKey]
+    private let keys = [
+        AppState.autoPasteDefaultsKey, AppState.soundDefaultsKey,
+        AppState.nowSurfaceDefaultsKey, AppState.quickActionsDefaultsKey,
+    ]
     private var saved: [String: Any] = [:]
 
     override func setUp() {
@@ -28,6 +32,25 @@ final class PasteSwitchPersistenceTests: XCTestCase {
         let state = AppState()
         XCTAssertTrue(state.autoPasteEnabled)
         XCTAssertTrue(state.soundEnabled)
+        XCTAssertTrue(state.nowSurfaceEnabled)
+        XCTAssertTrue(state.quickActionsEnabled)
+    }
+
+    /// The Settings group binds to these two, and the keys are the ones that shipped before the
+    /// switches did, so nobody who set them by hand loses the choice.
+    func testTheNotchSwitchesComeBackAfterARelaunch() {
+        let state = AppState()
+        state.nowSurfaceEnabled = false
+        state.quickActionsEnabled = false
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "WhisperMaster.nowSurface.v1") as? Bool, false)
+        XCTAssertEqual(UserDefaults.standard.object(forKey: "WhisperMaster.quickActions.v1") as? Bool, false)
+
+        let relaunched = AppState()
+        XCTAssertFalse(relaunched.nowSurfaceEnabled)
+        XCTAssertFalse(relaunched.quickActionsEnabled)
+        relaunched.nowSurfaceEnabled = true
+        XCTAssertTrue(AppState().nowSurfaceEnabled)
+        XCTAssertFalse(AppState().quickActionsEnabled, "each switch keeps its own key")
     }
 
     func testBothSwitchesComeBackAfterARelaunch() {
