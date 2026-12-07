@@ -335,6 +335,7 @@ enum SnapshotMode {
         }
         renderMeetingLive(dir)
         renderMeetingsRecording(dir, viewModel: viewModel)
+        renderMeetingsList(dir)
         renderMeetingView(dir)
         renderPill(dir, name: "pill-6-bluetooth") { s in
             s.phase = .idle
@@ -1582,6 +1583,86 @@ enum SnapshotMode {
         render(
             detailContainer(section: .meetings, viewModel: viewModel, state: recording),
             to: dir.appendingPathComponent("panel-meetings-recording.png"))
+        session.discardForTermination()  // removes the temp folder its recorder made
+    }
+
+    /// The Meetings page with its list: day groups, each state chip, the empty page, a search
+    /// that finds a word in the transcript, one that finds nothing, and the two edges of its width
+    /// (540 pt, the narrowest the main window gives the page, and 700). Dates are relative to the render, so "Today" and "Yesterday" stay true.
+    private static func renderMeetingsList(_ dir: URL) {
+        let state = AppState()
+        state.notesStore.persistenceEnabled = false
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        func filed(_ daysAgo: Int, _ hour: Double) -> Date {
+            calendar.date(byAdding: .day, value: -daysAgo, to: today)!.addingTimeInterval(hour * 3600)
+        }
+        let transcript = [
+            "[00:14] Others: Morning. Quick agenda: the beta numbers, then the pricing page.",
+            "[12:31] You: One more thing on the annual plan. Do we offer a discount at launch?",
+        ].joined(separator: "\n\n")
+        @discardableResult
+        func meeting(_ title: String, daysAgo: Int, hour: Double, minutes: Int = 31, body: String,
+                     recorded: Bool = true) -> Note {
+            let note = Note(
+                title: title, body: body, createdAt: filed(daysAgo, hour),
+                transcript: recorded ? transcript : nil,
+                audio: recorded ? NoteAudio(fileName: "mock-list.m4a", durationMs: minutes * 60_000) : nil,
+                colorIndex: 1)
+            state.notesStore.upsertNote(note)
+            return note
+        }
+        meeting("Design review", daysAgo: 0, hour: 11, body: """
+            ## Summary
+            The team reviewed the beta numbers and moved the pricing page launch to Friday.
+
+            ## Action items
+            - [ ] Priya: send the pricing copy by Wednesday
+            - [ ] Check the crash rate before the call
+            - [x] Book the room
+
+            \(MeetingNotesGenerator.notesFooter)
+            """)
+        let writing = meeting("Weekly sync", daysAgo: 0, hour: 9.5, minutes: 24, body: MeetingNotesGenerator.writingNotice)
+        state.meetings.seedSummaryForSnapshot(noteID: writing.id, writing: .init(index: 2, total: 7), isWriting: true)
+        meeting("Customer call", daysAgo: 1, hour: 16, minutes: 45, body: MeetingNotesGenerator.noModelNotice)
+        meeting("Roadmap call", daysAgo: 1, hour: 10, minutes: 52, body: MeetingNotesGenerator.notesFailedBody(
+            ownNotes: "", warning: nil, hasAudio: true))
+        meeting("Standup", daysAgo: 3, hour: 9, minutes: 12, body: """
+            ## Summary
+            The team is on track for the beta, and one person is out on Friday.
+
+            ## Action items
+            - [ ] Confirm who covers support on Friday
+
+            \(MeetingNotesGenerator.notesFooter)
+            """, recorded: false)
+        meeting("Launch retro", daysAgo: 400, hour: 14, minutes: 38, body: MeetingNotesGenerator.shortTranscriptBody(
+            ownNotes: "", hasAudio: true))
+
+        func page(_ state: AppState, width: CGFloat, query: String = "") -> some View {
+            MeetingsSettingsView(state: state, query: query, modelInstalled: true)
+                .frame(width: width, alignment: .topLeading)
+                .padding(40)
+                .frame(width: width + 80, alignment: .topLeading)
+                .background(WarmBackground())
+        }
+        let out = { (name: String) in dir.appendingPathComponent("meetings-\(name).png") }
+        render(page(state, width: 700), to: out("list"))
+        render(page(state, width: 540), to: out("list-narrow"))
+        render(page(state, width: 700, query: "annual plan"), to: out("search"))
+        render(page(state, width: 700, query: "zebra"), to: out("search-none"))
+
+        let empty = AppState()
+        empty.notesStore.persistenceEnabled = false
+        render(page(empty, width: 700), to: out("empty"))
+
+        // Recording with no meeting yet, and with the list below.
+        let session = MeetingSession(
+            call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome", calendarTitle: "Weekly sync"),
+            now: Date().addingTimeInterval(-14 * 60))
+        empty.meetings.seedSessionForSnapshot(session)
+        render(page(empty, width: 700), to: out("empty-recording"))
         session.discardForTermination()  // removes the temp folder its recorder made
     }
 

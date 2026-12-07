@@ -506,17 +506,32 @@ enum MeetingNoteText {
     // a note stores its start (a data-format decision).
     static func whenLine(createdAt: Date, audio: NoteAudio?, locale: Locale = .current,
                          timeZone: TimeZone = .current) -> String {
-        func formatter(_ template: String) -> DateFormatter {
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            formatter.timeZone = timeZone
-            formatter.setLocalizedDateFormatFromTemplate(template)
-            return formatter
-        }
-        let (day, time) = (formatter("EEE d MMM"), formatter("jmm"))
-        func stamp(_ date: Date) -> String { "\(day.string(from: date)), \(time.string(from: date))" }
-        guard let audio, audio.durationMs > 0 else { return stamp(createdAt) }
-        return "\(stamp(createdAt.addingTimeInterval(-audio.duration))) · \(lengthText(audio.durationMs))"
+        let day = formatter("EEE d MMM", locale, timeZone)
+        let time = timeLine(createdAt: createdAt, audio: audio, locale: locale, timeZone: timeZone)
+        // The day is the start's day, which is the filing day unless the meeting ran over midnight.
+        let start = audio.flatMap { $0.durationMs > 0 ? createdAt.addingTimeInterval(-$0.duration) : nil } ?? createdAt
+        return "\(day.string(from: start)), \(time)"
+    }
+
+    /// "10:02 · 31 min": the same as `whenLine` without the day, for a row under a day heading.
+    static func timeLine(createdAt: Date, audio: NoteAudio?, locale: Locale = .current,
+                         timeZone: TimeZone = .current) -> String {
+        let time = formatter("jmm", locale, timeZone)
+        guard let audio, audio.durationMs > 0 else { return time.string(from: createdAt) }
+        return "\(time.string(from: createdAt.addingTimeInterval(-audio.duration))) · \(lengthText(audio.durationMs))"
+    }
+
+    private static func formatter(_ template: String, _ locale: Locale, _ timeZone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        return formatter
+    }
+
+    /// How long a running meeting has gone, in whole minutes ("14 min"), as the live window counts it.
+    static func runningLength(since start: Date, now: Date) -> String {
+        lengthText(max(0, Int(now.timeIntervalSince(start) / 60)) * 60_000)
     }
 
     static func lengthText(_ ms: Int) -> String {

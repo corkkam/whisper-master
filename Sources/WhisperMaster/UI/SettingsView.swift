@@ -9,7 +9,7 @@ import SwiftUI
 enum SettingsSection: String, CaseIterable, Identifiable {
     case today
     case notes
-    /// The note taker's home: start or stop notes, the offer switch, earlier meeting notes.
+    /// The note taker's home: start or stop notes, every earlier meeting, the offer switch.
     case meetings
     case connectors
     /// Shed's page, in the window rather than a window of its own (`ShedCodingView`).
@@ -648,10 +648,7 @@ struct SettingsView: View {
             // Defensive, like Notes: the sidebar row is disabled when the feature is
             // closed, and a closed note taker must not render a Start button.
             if selection.isAvailable {
-                MeetingsSettingsView(state: state, openNotes: {
-                    notesTab = .notes
-                    selection = .notes
-                })
+                MeetingsSettingsView(state: state)
             } else {
                 ComingSoonPanel(section: .meetings)
             }
