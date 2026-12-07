@@ -275,7 +275,7 @@ and a suite total can otherwise stay green while a whole category goes red.
 
 ### Toolchain & prerequisites
 
-- **Apple Silicon, macOS 14+.** Build is **arm64-only**; deployment target macOS 14.0. Developed on macOS 26 / **Xcode 26.5**; Swift language mode **5.0** (`SWIFT_VERSION` in `project.yml`).
+- **Apple Silicon, macOS 14+.** Build is **arm64-only**; deployment target macOS 14.0. Swift language mode **5.0** (`SWIFT_VERSION` in `project.yml`). Hosted CI runs on the `macos-26` image with its default Xcode (26.6 per the comment in `.github/workflows/release.yml`); the self-hosted runner uses the Xcode installed on it.
 - **Full Xcode is required** (not just Command Line Tools — the macro plugins / app target need it). Point the toolchain at it and verify:
   ```bash
   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -289,7 +289,7 @@ and a suite total can otherwise stay green while a whole category goes red.
 Declared in **both** `project.yml` (source of truth for the app target) and `Package.swift` (so `swift build` + the editor resolve) — keep the two in sync when adding/bumping:
 - **FluidAudio** ≥ 0.14.7 — on-device ASR (NVIDIA Parakeet) + the CTC keyword model used for vocabulary biasing.
 - **Sparkle** ≥ 2.6 (resolves 2.9.x) — auto-update. Xcode embeds/signs the framework automatically; replicating that by hand is the main reason the project moved off the old SwiftPM-only bundle onto an Xcode app target.
-- **PostHog** (`posthog-ios`) ≥ 3.0 — opt-in, account-linked product analytics (see **Analytics** below). Replaced TelemetryDeck (free-tier too limited).
+- **PostHog** (`posthog-ios`) ≥ 3.0 — opt-out, account-linked product analytics (see **Analytics** below). Replaced TelemetryDeck (free-tier too limited).
 - **mlx-swift-examples** (`MLXLLM`/`MLXLMCommon`) pinned exact 2.29.1 — on-device qwen cleanup (the `ChatSession`/`MLXLMCommon` API churns between minors).
 - **Clerk** (`clerk-ios`) ≥ 1.3.0 — auth for sync, the assistant and the beta track (see Authentication below). Two products: `ClerkKit` (core + observable state) and `ClerkKitUI` (prebuilt `AuthView`). Pulls transitive deps (PhoneNumberKit, Nuke, swift-collections). Native macOS 14+ support, so no Catalyst shim.
 
@@ -335,9 +335,9 @@ is not loaded:
 ### Process / window model
 
 - **Regular Dock app** — `LSUIElement = false` (Info.plist) + `setActivationPolicy(.regular)` (AppMain) → shows a Dock icon and an app menu (`AppDelegate.setupMainMenu`). The menu-bar `NSStatusItem` is still the primary surface, but macOS hides it when the menu bar is crowded (notch), so the Dock icon is the reliable way back in. (Was previously an `.accessory`/`LSUIElement=true` agent with no Dock icon.)
-- `AppDelegate` is the single owner of all top-level objects: the status item, settings window, dictation pill window, hotkey manager, permissions manager, and a dedicated `MicrophoneCaptureService` instance for the onboarding mic test (separate from the one inside `PrototypeViewModel`, since both create their own `AVAudioEngine`).
+- `AppDelegate` is the single owner of all top-level objects: the status item, settings window, dictation pill window, hotkey manager, permissions manager, and a dedicated `MicrophoneCaptureService` instance for the onboarding mic test (separate from the one inside `DictationViewModel`, since both create their own `AVAudioEngine`).
 - `applicationShouldTerminateAfterLastWindowClosed → false`: closing the settings window must NOT quit the app — the tray is the persistent surface. The `NSStatusItem` uses `autosaveName` so users can drag its position and it sticks across launches.
-- A 0.5s `Timer` in `AppDelegate.startStatusRefreshLoop` polls `PrototypeAppState` and rebuilds the tray icon symbol, tooltip, header line, and history submenu. There's no `@Observable` bridge to AppKit — the timer is the bridge. **Every AppKit write on this path is change-guarded** (`appliedTrayIconKey` / `appliedTrayTooltip` / `appliedTrayHeader`, `renderedHistoryIDs`, and the `ignoresMouseEvents` check inside `DictationPillWindow.setInteractive`): the answer is identical on nearly every tick, and writing anyway meant allocating a fresh `NSImage` and pushing a status-item update through the menu-bar server twice a second for the life of the process. Keep new per-tick writes guarded the same way — an unguarded `button.image = …` here is a permanent background cost, not a one-off.
+- A 0.5s `Timer` in `AppDelegate.startStatusRefreshLoop` polls `AppState` and rebuilds the tray icon symbol, tooltip, header line, and history submenu. There's no `@Observable` bridge to AppKit — the timer is the bridge. **Every AppKit write on this path is change-guarded** (`appliedTrayIconKey` / `appliedTrayTooltip` / `appliedTrayHeader`, `renderedHistoryIDs`, and the `ignoresMouseEvents` check inside `DictationPillWindow.setInteractive`): the answer is identical on nearly every tick, and writing anyway meant allocating a fresh `NSImage` and pushing a status-item update through the menu-bar server twice a second for the life of the process. Keep new per-tick writes guarded the same way — an unguarded `button.image = …` here is a permanent background cost, not a one-off.
 
 ### Authentication — Clerk sign-in, the account gate (`Auth/`)
 
@@ -360,11 +360,11 @@ Meetings, Connectors, Insights) show a sign-in panel. Details (config, the sign-
 the OAuth redirect allowlist each build needs, the bridging timer, enforcement
 points): **`Sources/WhisperMaster/Auth/CLAUDE.md`**.
 
-### State (`PrototypeAppState`)
+### State (`AppState`)
 
 Single `@Observable` source of truth, `@MainActor`-bound. The view model mutates it; SwiftUI views observe it; AppDelegate's tray refresher polls it. Includes:
 
-- `phase: PrototypePhase` (idle/preparingModels/recording/stopping/failed)
+- `phase: RecordingPhase` (idle/preparingModels/recording/stopping/failed)
 - Engine selection state — `selectedEngine`, `preparedEngine`, `preparingEngine` are three distinct slots (do not collapse them; the UI distinguishes "user has chosen X" from "X is currently being downloaded" from "X is ready to use").
 - `history: [TranscriptHistoryEntry]` — persisted in `UserDefaults` under `WhisperMaster.transcriptHistory.v1`, capped at 50 entries (newest first). `appendHistory` is the only entry point; bypassing it skips persistence. It still backs the **tray's** recent-transcripts submenu (paste-it-again), which is all it is for now that the History *page* is gone — see Traces below.
 - `traces: TraceStore` — what actually happened to the last 40 dictations and assistant captures. Written only from the view model, like `usageStore`.
@@ -450,7 +450,7 @@ HAL property, and that is what makes it safe to run beside
 `MicrophoneCaptureService`. Silence is never an outcome: any failure falls back to
 the system voice. Details: **`Sources/WhisperMaster/Speech/CLAUDE.md`**.
 
-### Recording lifecycle (`Audio/`, `PrototypeViewModel`)
+### Recording lifecycle (`Audio/`, `DictationViewModel`)
 
 `startRecording` → `prepareSelectedEngineIfNeeded` → `transcriber.start` →
 `microphoneCapture.start`, with a per-buffer `Task` so the tap never blocks and a
@@ -562,9 +562,9 @@ only in Settings — a dictation app whose shortcut does nothing after a reboot 
 broken. Existing accounts are not re-onboarded (`OnboardingProgress.isComplete` is
 unchanged); they get the Settings toggle plus the approval hint.
 
-### Analytics (`Analytics/`, opt-in, account-linked)
+### Analytics (`Analytics/`, opt-out, account-linked)
 
-Opt-in (on by default, one-tap opt-out in Settings) product analytics fanned out to
+Opt-out (on by default, one-tap opt-out in Settings) product analytics fanned out to
 PostHog and GA4 behind a single vendor seam, plus PostHog crash capture and a
 deliberately redundant next-launch crash counter. Details:
 **`Sources/WhisperMaster/Analytics/CLAUDE.md`**.
@@ -943,5 +943,5 @@ There is **no toggle** behind the chord and there must not be one.
 
 - `@MainActor` annotation on classes that touch UI/AppKit; never call them off the main actor.
 - `Sendable` on the transcriber protocol — buffer/update closures cross actor boundaries.
-- The view model is the ONLY thing that mutates `PrototypeAppState`. Views read; AppDelegate polls; nothing else writes.
+- The view model is the ONLY thing that mutates `AppState`. Views read; AppDelegate polls; nothing else writes.
 - Don't introduce a second status item or second settings window; the AppDelegate's single-instance ownership is load-bearing.

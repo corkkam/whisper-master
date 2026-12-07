@@ -3,7 +3,7 @@
 Loaded when Claude works under this directory. Moved verbatim out of the root
 `CLAUDE.md`, which keeps the one-line prohibitions and a pointer here.
 
-### Recording lifecycle (PrototypeViewModel)
+### Recording lifecycle (DictationViewModel)
 
 `startRecording` → `prepareSelectedEngineIfNeeded` (model download with progress callbacks updating `state.download`) → `transcriber.start(updateHandler:)` → `microphoneCapture.start(...)`. Audio buffers from the mic tap are funneled through `enqueueAudioBuffer` which spawns a per-buffer `Task` so the tap callback never blocks; `drainPendingAudioBuffers` awaits them all on stop. There's an intentional `releaseTailNanoseconds` sleep on stop to let the last audio frames flush before tearing down — don't remove it.
 
