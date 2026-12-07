@@ -66,6 +66,17 @@ final class CancelCaptureTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Runs `body` with the persisted hold-to-talk setting saved and put back.
+    private func keepingHoldToTalk(_ body: () -> Void) {
+        let key = AppState.holdToTalkDefaultsKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        body()
+    }
+
     // MARK: - The race
 
     private enum Cancel { case session, bar }
@@ -78,7 +89,7 @@ final class CancelCaptureTests: XCTestCase {
             for delay: UInt64 in [0, 50, 200, 500] {
                 let fake = SlowFakeTranscriber(cancelMs: 100, reloadMs: engine.reloadMs)
                 let viewModel = viewModel(fake)
-                try await viewModel.startEngine { _ in }
+                try await viewModel.startEngine()
                 viewModel.state.phase = .recording
 
                 switch cancel {
@@ -86,7 +97,7 @@ final class CancelCaptureTests: XCTestCase {
                 case .bar: viewModel.cancelCapture(source: .bar)
                 }
                 try await Task.sleep(nanoseconds: delay * 1_000_000)
-                try await viewModel.startEngine { _ in }
+                try await viewModel.startEngine()
                 // Speak: a buffer now, another after the longest cancel has ended.
                 try? await fake.append(Self.buffer())
                 try await Task.sleep(nanoseconds: 600_000_000)
@@ -267,10 +278,10 @@ final class CancelCaptureTests: XCTestCase {
     func testABufferFromACancelledCaptureIsDropped() async throws {
         let fake = SlowFakeTranscriber(cancelMs: 10, reloadMs: 10)
         let viewModel = viewModel(fake)
-        try await viewModel.startEngine { _ in }
+        try await viewModel.startEngine()
         viewModel.state.phase = .recording
         viewModel.cancelCapture(source: .bar)
-        try await viewModel.startEngine { _ in }
+        try await viewModel.startEngine()
         viewModel.state.phase = .preparingModels
 
         viewModel.enqueueAudioBuffer(Self.buffer(), generation: 0)
@@ -313,26 +324,122 @@ final class CancelCaptureTests: XCTestCase {
 
     /// The x shows on a live recording that no held key keeps open: hands-free and toggle, not a hold.
     func testTheXShowsOnlyWhenNoHeldKeyKeepsTheBarOpen() {
-        let key = AppState.holdToTalkDefaultsKey
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let saved { UserDefaults.standard.set(saved, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
+        keepingHoldToTalk {
+            let state = AppState()
+            state.phase = .recording
+            state.holdToTalkEnabled = true
+            XCTAssertFalse(state.showsCaptureControls, "a held key")
+            XCTAssertFalse(state.notchWindowTakesClicks)
+            state.handsFreeActive = true
+            XCTAssertTrue(state.showsCaptureControls, "hands-free")
+            XCTAssertTrue(state.notchWindowTakesClicks, "the x takes a click")
+            state.handsFreeActive = false
+            state.holdToTalkEnabled = false
+            XCTAssertTrue(state.showsCaptureControls, "toggle")
+            for phase: RecordingPhase in [.idle, .preparingModels, .stopping, .failed("x")] {
+                state.phase = phase
+                XCTAssertFalse(state.showsCaptureControls, "\(phase)")
+            }
         }
-        let state = AppState()
+    }
+
+    // MARK: - Review of PR #130
+
+    /// Finding 4. The chord or the agent key that started a capture holds it open, in toggle mode
+    /// too, so the x does not show. A chord that only re-labelled a toggle capture does not hold
+    /// it: its release does not end it, so the x stays.
+    func testAHeldChordOrAgentKeyHidesTheX() {
+        keepingHoldToTalk {
+            let viewModel = recording()
+            let state = viewModel.state
+            state.holdToTalkEnabled = false
+            state.commandCaptureArmed = true
+            XCTAssertTrue(state.showsCaptureControls, "the chord re-labelled a toggle capture")
+            viewModel.commandChordOwnsSession = true
+            XCTAssertFalse(state.showsCaptureControls, "the chord started it and holds it open")
+            XCTAssertFalse(state.notchWindowTakesClicks)
+            viewModel.commandChordOwnsSession = false
+            viewModel.agentKeyOwnsSession = true
+            XCTAssertFalse(state.showsCaptureControls, "the agent key started it and holds it open")
+            viewModel.cancelCapture(source: .bar)
+            state.phase = .recording
+            XCTAssertTrue(state.showsCaptureControls, "the end of the capture let go of the key")
+        }
+    }
+
+    /// Finding 1. The no-words beat is a confirmation with no tap target. The next dictation hides
+    /// it, and the hold rule keeps a hidden confirmation's clock for up to 30 s, so it would show
+    /// after that dictation's paste. The start of a dictation clears it. `startRecording` needs the
+    /// microphone, so the clear is read from the source, and the hold is driven.
+    func testANewDictationClearsAHeldCancelledBeat() throws {
+        let t0 = Date()
+        AppClock.pinned = t0
+        let viewModel = recording()
+        viewModel.cancelCapture(source: .bar)
+        let state = viewModel.state
+        XCTAssertEqual(state.commandConfirmationTarget, NotchTapTarget.none)
         state.phase = .recording
-        state.holdToTalkEnabled = true
-        XCTAssertFalse(state.showsCaptureControls, "a held key")
-        XCTAssertFalse(state.notchWindowTakesClicks)
-        state.handsFreeActive = true
-        XCTAssertTrue(state.showsCaptureControls, "hands-free")
-        XCTAssertTrue(state.notchWindowTakesClicks, "the x takes a click")
-        state.handsFreeActive = false
-        state.holdToTalkEnabled = false
-        XCTAssertTrue(state.showsCaptureControls, "toggle")
-        for phase: RecordingPhase in [.idle, .preparingModels, .stopping, .failed("x")] {
-            state.phase = phase
-            XCTAssertFalse(state.showsCaptureControls, "\(phase)")
+        for t in stride(from: 0.5, through: 10, by: 0.5) {
+            AppClock.pinned = t0.addingTimeInterval(t)
+            state.holdTimedBanners()
+        }
+        state.phase = .idle
+        XCTAssertEqual(state.notchBand, .commandConfirmation, "held, the beat outlives the next dictation")
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(
+            contentsOf: root.appendingPathComponent("Sources/WhisperMaster/App/DictationViewModel.swift"),
+            encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "func startRecording("))
+        let end = try XCTUnwrap(text.range(of: "\n    func ", range: start.upperBound..<text.endIndex))
+        let body = text[start.upperBound..<end.lowerBound]
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(
+            body.contains("if state.commandConfirmationTarget == .none { state.commandConfirmation = nil"),
+            "the start of a dictation clears a news-only confirmation")
+    }
+
+    /// Finding 2. The cancelled stream can still deliver an update after the cancel, and the next
+    /// capture's stream delivers its own. Only the current capture's words are kept.
+    func testAnUpdateFromACancelledCaptureIsDropped() async throws {
+        let fake = SlowFakeTranscriber(cancelMs: 10, reloadMs: 10)
+        let viewModel = viewModel(fake)
+        try await viewModel.startEngine()
+        viewModel.state.phase = .recording
+        viewModel.cancelCapture(source: .bar)
+        try await viewModel.startEngine()
+        viewModel.state.phase = .recording
+
+        let handlers = await fake.handlers
+        XCTAssertEqual(handlers.count, 2)
+        handlers[0](Self.heard("words from the cancelled capture"))
+        handlers[1](Self.heard("the next dictation"))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(viewModel.rawConfirmedTranscript, "the next dictation")
+    }
+
+    /// Finding 3. A cancel and a failure end the session before they await the engine, so the x
+    /// pressed in that time finds nothing live: no Cancelled band, no second teardown.
+    func testTheXRefusesWhileASessionEnds() async {
+        let cancelled = recording("send the draft to Priya")
+        cancelled.cancelSession()
+        XCTAssertEqual(cancelled.state.phase, .idle, "the cancel ended the session before its await")
+        XCTAssertFalse(cancelled.state.showsCaptureControls)
+        cancelled.cancelCapture(source: .bar)
+        XCTAssertNil(cancelled.state.cancelledText, "the x did nothing")
+
+        await keepingTheClipboard {
+            let words = "send the draft to Priya \(UUID())"
+            let failed = recording(words, SlowFakeTranscriber(cancelMs: 200, reloadMs: 10))
+            let failure = Task { await failed.handleFailure(FluidAudioStreamingTranscriber.TranscriberError.notStarted) }
+            for _ in 0..<10 { await Task.yield() }
+            XCTAssertNotEqual(failed.state.phase, .recording, "the failure ended the session before its await")
+            failed.cancelCapture(source: .bar)
+            await failure.value
+            XCTAssertNil(failed.state.cancelledText, "the x did nothing")
+            XCTAssertEqual(failed.state.undeliveredText, words)
+            XCTAssertEqual(failed.state.undeliveredTitle, "Dictation failed")
         }
     }
 }
@@ -352,6 +459,9 @@ actor SlowFakeTranscriber: LocalStreamingTranscriber {
     private let reloadNanoseconds: UInt64
     /// Every buffer that reached `append` while started.
     private(set) var appended = 0
+    /// The update handler of each `start`, oldest first. A test calls an old one to play an
+    /// update that the cancelled stream delivers late.
+    private(set) var handlers: [@Sendable (StreamingTranscriptUpdate) -> Void] = []
 
     init(cancelMs: UInt64 = 100, reloadMs: UInt64 = 150) {
         cancelNanoseconds = cancelMs * 1_000_000
@@ -361,6 +471,7 @@ actor SlowFakeTranscriber: LocalStreamingTranscriber {
     func prepareModels(progress: @escaping @Sendable (DownloadProgress) -> Void) async throws {}
 
     func start(updateHandler: @escaping @Sendable (StreamingTranscriptUpdate) -> Void) async throws {
+        handlers.append(updateHandler)
         started = true
         manager.streaming = true
     }

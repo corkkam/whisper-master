@@ -92,9 +92,10 @@ struct DictationStatusView: View {
 
     /// Whether the *key* is what's keeping the band open. False in toggle mode and
     /// while a double-tap has latched the session hands-free — both cases where
-    /// the user has let go and the line needs to say why it's still listening.
+    /// the user has let go and the line needs to say why it's still listening. The x reads the
+    /// same test (`AppState.keyHoldsCaptureOpen`).
     private var keyIsHoldingItOpen: Bool {
-        state.holdToTalkEnabled && !state.handsFreeActive
+        state.keyHoldsCaptureOpen
     }
 
     // MARK: - Subviews

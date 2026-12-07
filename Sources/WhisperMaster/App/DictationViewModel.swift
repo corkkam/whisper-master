@@ -74,8 +74,11 @@ final class DictationViewModel {
     /// True when the chord is what *started* the running session (nothing else was
     /// holding it open), so breaking the chord is what should stop it. False when
     /// the chord merely re-labelled a session the push-to-talk key owns — there,
-    /// letting go of control must not cut the recording short.
-    private var commandChordOwnsSession = false
+    /// letting go of control must not cut the recording short. Mirrored into
+    /// `state.heldKeyOwnsCapture`, which hides the x. Settable so a test can press without a mic.
+    var commandChordOwnsSession = false {
+        didSet { state.heldKeyOwnsCapture = commandChordOwnsSession || agentKeyOwnsSession }
+    }
     /// True when a signed-out press of the chord (or the agent key) landed on a
     /// session the push-to-talk key already opened. The words are held, never typed:
     /// the press said "assistant", and the assistant is behind sign-in
@@ -95,8 +98,10 @@ final class DictationViewModel {
     private var agentArmed = false
     /// True when the agent key is what *started* the running session, so its release
     /// is what should stop it. False when it only re-labelled a session the
-    /// push-to-talk key owns.
-    private var agentKeyOwnsSession = false
+    /// push-to-talk key owns. Mirrored like `commandChordOwnsSession`.
+    var agentKeyOwnsSession = false {
+        didSet { state.heldKeyOwnsCapture = commandChordOwnsSession || agentKeyOwnsSession }
+    }
     /// When the agent key went down, so its release can tell a tap from a hold.
     private var agentKeyDownAt: Date?
     /// Whether an agent band was on screen at the press — a tap then means
@@ -287,6 +292,12 @@ final class DictationViewModel {
         // Words held after a cancel go when the next dictation starts (`cancelCapture`).
         state.cancelledText = nil
         state.cancelledAt = nil
+        // "Cancelled" and "Heard nothing" are news about the last press. Hidden by this one, the
+        // hold rule would show them after this paste.
+        if state.commandConfirmationTarget == .none {
+            state.commandConfirmation = nil
+            state.commandConfirmationAt = nil
+        }
         // Start collecting this session's audio, in case it turns into a spoken note
         // (see `noteAudioWriter`).
         noteAudioWriter = SessionAudioWriter()
@@ -320,17 +331,7 @@ final class DictationViewModel {
                 state.download = nil
                 state.statusMessage = "Voice engine ready. Starting microphone..."
 
-                try await startEngine { [weak self] update in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        self.applyTranscriptUpdate(update)
-                        if update.isConfirmed {
-                            self.state.statusMessage = "Receiving confirmed local transcript..."
-                        } else {
-                            self.state.statusMessage = "Receiving live partial transcript..."
-                        }
-                    }
-                }
+                try await startEngine()
                 Diagnostics.shared.mark(.engineStarted)
                 // The last await before the capture comes up: nothing below suspends.
                 if await abortStartIfEndRequested() { return }
@@ -2344,11 +2345,21 @@ final class DictationViewModel {
 
     /// The engine half of a start, once the model is ready (`startRecording`). A cancel still
     /// in flight ends first (`cancelTask`).
-    func startEngine(
-        updateHandler: @escaping @Sendable (StreamingTranscriptUpdate) -> Void
-    ) async throws {
+    func startEngine() async throws {
         await cancelTask?.value
-        try await transcriber.start(updateHandler: updateHandler)
+        // The cancelled stream can still speak after the cancel. Its words are not this capture's.
+        let generation = captureGeneration
+        try await transcriber.start { [weak self] update in
+            Task { @MainActor in
+                guard let self, generation == self.captureGeneration else { return }
+                self.applyTranscriptUpdate(update)
+                if update.isConfirmed {
+                    self.state.statusMessage = "Receiving confirmed local transcript..."
+                } else {
+                    self.state.statusMessage = "Receiving live partial transcript..."
+                }
+            }
+        }
     }
 
     /// Where a cancel came from. The x on the bar is the only source today.
@@ -2361,14 +2372,9 @@ final class DictationViewModel {
     /// already gave wait 6 s on the band behind Keep text, and nowhere else.
     func cancelCapture(source: CancelSource) {
         guard state.phase == .recording else { return }
-        microphoneCapture.stop()
         let salvaged = salvagedStreamingTranscript()
+        endCapture()
         state.phase = .idle
-        captureGeneration += 1
-        let appends = Array(pendingAppendTasks.values)
-        pendingAppendTasks.removeAll()
-        // The latch, the gesture, the arms, the selection, the note audio, the start time, the level.
-        teardownSession()
         reconcileMediaPlayback()
         // The band holds its own copy for 6 s. The stream's copy goes now.
         rawConfirmedTranscript = ""
@@ -2385,7 +2391,22 @@ final class DictationViewModel {
             state.cancelledText = salvaged
             state.cancelledAt = AppClock.now
         }
+    }
+
+    /// The synchronous end of a live capture, shared by the x, a cancel and a failure. It stops the
+    /// mic, raises `captureGeneration`, takes `pendingAppendTasks` and runs `teardownSession()`
+    /// (the latch, the arms, the selection, the note audio, the start time, the level). The engine
+    /// cancel runs after, in `cancelTask`. The caller sets the phase in the same step, so the x
+    /// finds no live capture while the engine ends (review of PR #130, finding 3).
+    private func endCapture() {
+        microphoneCapture.stop()
+        captureGeneration += 1
+        let appends = Array(pendingAppendTasks.values)
+        pendingAppendTasks.removeAll()
+        teardownSession()
+        let previous = cancelTask
         cancelTask = Task { [transcriber] in
+            await previous?.value
             for append in appends { await append.value }
             await transcriber.cancel()
         }
@@ -2413,15 +2434,9 @@ final class DictationViewModel {
             // The start Task owns the engine until it ends, so it does the cancel.
             sessionIntent.requestEnd()
         case .recording:
-            microphoneCapture.stop()
-            teardownSession()
-            cancelTask = Task {
-                await transcriber.cancel()
-                await MainActor.run {
-                    self.state.phase = .idle
-                    self.state.statusMessage = "Session cancelled."
-                }
-            }
+            endCapture()
+            state.phase = .idle
+            state.statusMessage = "Session cancelled."
         }
     }
 
@@ -2829,39 +2844,35 @@ final class DictationViewModel {
     func handleFailure(_ error: Error) async {
         // Read before the cancel and the teardown. Only a live recording has words.
         let salvaged = state.phase == .recording ? salvagedStreamingTranscript() : ""
-        microphoneCapture.stop()
-        await transcriber.cancel()
-        await MainActor.run {
-            // A session that never produced a transcript can't be a command, so its
-            // arms and latch die here and the notch stops claiming one is in flight.
-            self.teardownSession()
-            // Access turned off is not a failure of ours, so it gets no red "Failed"
-            // line: the band names the cause and a tap opens the Privacy pane.
-            if case MicrophoneCaptureService.CaptureError.permissionDenied = error {
-                self.state.phase = .idle
-                self.state.statusMessage = "Microphone access is off."
-                self.showCommandConfirmation(
-                    "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
-                    window: AppState.failedBannerDuration, chime: false,
-                    target: .microphoneSettings)
-                return
-            }
+        // A session that never produced a transcript can't be a command, so its arms and latch die
+        // here and the notch stops claiming one is in flight. The phase changes in this same step,
+        // before the engine await, so the x cannot end this session a second time.
+        endCapture()
+        // Access turned off is not a failure of ours, so it gets no red "Failed"
+        // line: the band names the cause and a tap opens the Privacy pane.
+        if case MicrophoneCaptureService.CaptureError.permissionDenied = error {
+            state.phase = .idle
+            state.statusMessage = "Microphone access is off."
+            showCommandConfirmation(
+                "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
+                window: AppState.failedBannerDuration, chime: false,
+                target: .microphoneSettings)
+        } else if !salvaged.isEmpty {
             // Words the stream already gave go to the undelivered band, which says the dictation
             // failed. Idle, not `.failed`: that band shows only at idle.
-            if !salvaged.isEmpty {
-                self.state.phase = .idle
-                self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
-                self.copyToClipboard(salvaged)
-                self.state.undeliveredText = salvaged
-                self.state.undeliveredTitle = "Dictation failed"
-                self.state.undeliveredTranscriptAt = Date()
-                return
-            }
-            self.state.phase = .failed(error.localizedDescription)
-            self.state.failedAt = Date()
-            self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
-            self.scheduleFailedReset()
+            state.phase = .idle
+            state.statusMessage = "Transcription failed: \(error.localizedDescription)"
+            copyToClipboard(salvaged)
+            state.undeliveredText = salvaged
+            state.undeliveredTitle = "Dictation failed"
+            state.undeliveredTranscriptAt = Date()
+        } else {
+            state.phase = .failed(error.localizedDescription)
+            state.failedAt = Date()
+            state.statusMessage = "Transcription failed: \(error.localizedDescription)"
+            scheduleFailedReset()
         }
+        await cancelTask?.value
     }
 
     /// After a failure has been on screen for `failedBannerDuration`, quietly

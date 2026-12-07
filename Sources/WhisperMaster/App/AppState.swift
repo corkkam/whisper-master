@@ -1265,10 +1265,20 @@ final class AppState {
             && preparingEngine == nil
     }
 
+    /// The chord or the agent key started the live capture, so its release ends it. Only the view
+    /// model writes it, from its two "owns the session" flags.
+    var heldKeyOwnsCapture = false
+
+    /// A held key keeps the capture open: push-to-talk with no latch, or the chord or the agent
+    /// key that started it. The bar caption and the x read this one test.
+    var keyHoldsCaptureOpen: Bool {
+        (holdToTalkEnabled && !handsFreeActive) || heldKeyOwnsCapture
+    }
+
     /// Whether the bar draws the x (and takes its click): a live recording that no held key
     /// keeps open. The view, the window and the band table read this one test.
     var showsCaptureControls: Bool {
-        phase == .recording && !(holdToTalkEnabled && !handsFreeActive)
+        phase == .recording && !keyHoldsCaptureOpen
     }
 
     /// Show a brief "learned <word>" confirmation right after auto-learn adds a
