@@ -8,11 +8,13 @@ import SwiftUI
 /// They disagreed on padding (9, 10 and `Theme.Space.md`), on height (about 20 to 28pt)
 /// and on type, so two buttons side by side never lined up.
 ///
-/// **Three fills, no ember.** Ember means a live capture, so it is never a button fill
+/// **Four fills, no ember.** Ember means a live capture, so it is never a button fill
 /// on the bezel (`UI/CLAUDE.md`).
 ///   - `.bone`: the one action a band exists for. Dark ink on bone.
 ///   - `.soft`: a supporting action. Bone ink on a 12% bone fill.
 ///   - `.none`: no fill. A text or icon action that stays out of the way.
+///   - `.ring`: a hairline ring, for a control on the live bar (the x). It draws at `height` and
+///     takes clicks in a `hitTarget` square, because the bar is only as tall as the menu bar.
 /// `danger` swaps the ink to `Theme.Notch.danger` and never the fill.
 ///
 /// The geometry is pinned (`height`, `horizontalPadding`, `spacing`), not measured: the
@@ -22,7 +24,7 @@ import SwiftUI
 /// Reduce Transparency: the soft fill is a flat 12% tint on the flat black surface. It
 /// is not a material and nothing behind it shows through, so it needs no opaque variant.
 struct NotchButton: View {
-    enum Fill: Equatable { case bone, soft, none }
+    enum Fill: Equatable { case bone, soft, none, ring }
     enum Ink: Equatable { case surface, text, secondary, danger }
 
     /// Visible text, or nil for an icon-only button.
@@ -46,6 +48,8 @@ struct NotchButton: View {
     /// Glyph size in an icon-only button and beside a title.
     static let iconOnlyGlyph: CGFloat = 11
     static let titledGlyph: CGFloat = 10
+    /// The click target of a `.ring` button. The ring itself draws at `height`.
+    static let hitTarget: CGFloat = 28
 
     @Environment(\.isEnabled) private var isEnabled
 
@@ -91,7 +95,7 @@ struct NotchButton: View {
         switch fill {
         case .bone: Theme.Notch.text
         case .soft: Theme.Notch.text.opacity(0.12)
-        case .none: .clear
+        case .none, .ring: .clear
         }
     }
 
@@ -112,8 +116,10 @@ struct NotchButton: View {
             .frame(minWidth: Self.height, minHeight: Self.height, maxHeight: Self.height)
             .fixedSize()
             .background(Capsule().fill(fillColor))
+            .overlay(Capsule().strokeBorder(fill == .ring ? Theme.Notch.textSecondary : .clear, lineWidth: 1))
+            .padding(fill == .ring ? (Self.hitTarget - Self.height) / 2 : 0)
             // A clear fill is not hit-tested, so the padding would not be a target.
-            .contentShape(Capsule())
+            .contentShape(fill == .ring ? AnyShape(Rectangle()) : AnyShape(Capsule()))
             .opacity(isEnabled ? 1 : 0.45)
         }
         .buttonStyle(.plain)

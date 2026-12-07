@@ -28,6 +28,9 @@ final class DictationPillWindow {
     private let onToggleDueReminder: () -> Void
     private let onCompleteNowReminder: (UUID) -> Void
     private let onJoin: (URL) -> Void
+    /// The x on the live bar, and Keep text on the Cancelled band. Injected by `AppDelegate`.
+    private let onCancelCapture: () -> Void
+    private let onKeepCancelled: () -> Void
 
     private var screenObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -47,7 +50,9 @@ final class DictationPillWindow {
         onDraft: @escaping (NotchDraftBanner.Action) -> Void = { _ in },
         onToggleDueReminder: @escaping () -> Void = {},
         onCompleteNowReminder: @escaping (UUID) -> Void = { _ in },
-        onJoin: @escaping (URL) -> Void = { _ in }
+        onJoin: @escaping (URL) -> Void = { _ in },
+        onCancelCapture: @escaping () -> Void = {},
+        onKeepCancelled: @escaping () -> Void = {}
     ) {
         self.state = state
         self.onOpenNotes = onOpenNotes
@@ -59,6 +64,8 @@ final class DictationPillWindow {
         self.onToggleDueReminder = onToggleDueReminder
         self.onCompleteNowReminder = onCompleteNowReminder
         self.onJoin = onJoin
+        self.onCancelCapture = onCancelCapture
+        self.onKeepCancelled = onKeepCancelled
 
         panel = NSPanel(
             contentRect: .zero,
@@ -88,7 +95,9 @@ final class DictationPillWindow {
             onDraft: onDraft,
             onToggleDueReminder: onToggleDueReminder,
             onCompleteNowReminder: onCompleteNowReminder,
-            onJoin: onJoin))
+            onJoin: onJoin,
+            onCancelCapture: onCancelCapture,
+            onKeepCancelled: onKeepCancelled))
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
 
@@ -180,7 +189,9 @@ final class DictationPillWindow {
             onDraft: onDraft,
             onToggleDueReminder: onToggleDueReminder,
             onCompleteNowReminder: onCompleteNowReminder,
-            onJoin: onJoin)
+            onJoin: onJoin,
+            onCancelCapture: onCancelCapture,
+            onKeepCancelled: onKeepCancelled)
     }
 
     private func observeEnvironment() {

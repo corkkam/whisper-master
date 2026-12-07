@@ -17,7 +17,7 @@ import Foundation
 enum NotchBand: CaseIterable {
     // Banners.
     case approval, agentAsk, draft, agentGlance, agentWorking, agentReply
-    case dueReminder, commandConfirmation, daySummary, undelivered
+    case dueReminder, commandConfirmation, daySummary, cancelled, undelivered
     case agentNudge, learned, cleanupReady, meeting, bluetooth, reminder
     // The dictation line, in the order of `NotchActivity.resolve`.
     case download, failed, polished, listening, polishing, preparing, transcribing, delivered, readyNotice
@@ -37,6 +37,8 @@ extension NotchBand {
         case whenTargeted
         /// The day summary: only when the answer is long and opens with Copy.
         case whenExpandedAnswer
+        /// The dictation bar: only while it draws the x (`AppState.showsCaptureControls`).
+        case whenCaptureControls
     }
 
     /// Whether the surface is dropped down while the band wins.
@@ -64,9 +66,9 @@ extension NotchBand {
 
     private static func line(
         _ form: NotchForm, _ width: NotchSurfaceWidth, blocksHover: Bool = true,
-        expansion: Expansion = .always
+        expansion: Expansion = .always, clicks: Clicks = .never
     ) -> Row {
-        Row(isBanner: false, form: form, width: width, clicks: .never, blocksHover: blocksHover,
+        Row(isBanner: false, form: form, width: width, clicks: clicks, blocksHover: blocksHover,
             expansion: expansion)
     }
 
@@ -88,7 +90,7 @@ extension NotchBand {
         case .agentWorking:
             Self.banner(form: .row, width: .wide, clicks: .always)
         // The nudge is a pointer to another session, so it has to be tappable.
-        case .dueReminder, .undelivered, .agentNudge, .meeting, .bluetooth:
+        case .dueReminder, .cancelled, .undelivered, .agentNudge, .meeting, .bluetooth:
             Self.banner(clicks: .always)
         // A confirmation that is only news ("Heard nothing") takes no click, so the menu bar
         // behind it keeps them.
@@ -107,7 +109,10 @@ extension NotchBand {
         case .polished:
             Self.line(.band, .wide)
         // The delivered beat keeps the bar's row: a `.glyph` badge put the check behind the housing.
-        case .listening, .polishing, .transcribing, .delivered:
+        // The live bar takes a click only while it draws the x.
+        case .listening:
+            Self.line(.row, .wide, clicks: .whenCaptureControls)
+        case .polishing, .transcribing, .delivered:
             Self.line(.row, .wide)
         // A sentence, too long for a wing: it drops a band.
         case .readyNotice:
@@ -148,6 +153,7 @@ extension NotchBand {
         case .dueReminder: state.shouldShowDueReminderBanner
         case .commandConfirmation: state.shouldShowCommandConfirmation
         case .daySummary: state.shouldShowDaySummary
+        case .cancelled: state.shouldShowCancelled
         case .undelivered: state.shouldShowUndeliveredBanner
         case .agentNudge: state.shouldShowAgentNudge
         case .learned: state.shouldShowLearnedBanner
@@ -203,6 +209,7 @@ extension NotchBand {
         case .never: false
         case .whenTargeted: state.commandConfirmationTarget != .none
         case .whenExpandedAnswer: state.shouldShowExpandedAnswer
+        case .whenCaptureControls: state.showsCaptureControls
         }
         return own || (state.ambientRowTakesClicks && form(in: state) == .row)
     }
@@ -301,6 +308,12 @@ extension AppState {
             $0.activeDaySummary = nil
             $0.daySummaryAt = nil
             $0.daySummaryWasSpoken = false
+        },
+        // Never dropped: the words are the user's, and Keep is their only way back.
+        TimedBanner(band: .cancelled, at: \.cancelledAt, window: { _ in AppState.cancelledWindow },
+                    dropAfter: nil) {
+            $0.cancelledText = nil
+            $0.cancelledAt = nil
         },
     ]
 

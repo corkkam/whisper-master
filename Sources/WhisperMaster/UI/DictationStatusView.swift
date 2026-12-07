@@ -29,6 +29,8 @@ struct DictationStatusView: View {
     /// The day, for the leading edge. Present only in the row form, and only when
     /// something is actually inside its horizon — see `NotchNowRow`.
     var ambient: NotchAmbientSlot?
+    /// The x on the live bar. Drawn only while listening and `AppState.showsCaptureControls`.
+    var onCancel: () -> Void = {}
 
     var body: some View {
         Group {
@@ -117,7 +119,8 @@ struct DictationStatusView: View {
             verticalInset: rowVerticalInset,
             labelMaxWidth: rowLabelMaxWidth,
             ambient: ambient,
-            stateIsLive: activity == .listening
+            stateIsLive: activity == .listening,
+            onCancel: activity == .listening && state.showsCaptureControls ? onCancel : nil
         )
     }
 

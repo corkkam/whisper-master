@@ -23,7 +23,18 @@ final class DictationViewModel {
     var crewConsoleWatching: () -> Bool = { false }
     private let transcriber: any LocalStreamingTranscriber
     private let textInjector: TextInjector
-    private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
+    private(set) var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
+    /// Raised by each cancel from the bar (`cancelCapture`). The buffer closure that
+    /// `startRecording` hands the microphone keeps the value it started with, and
+    /// `enqueueAudioBuffer` drops a buffer that carries another one, so a buffer still in
+    /// flight after a cancel never reaches the next session. Not the phase: the microphone
+    /// starts while the phase is still `.preparingModels`.
+    private(set) var captureGeneration = 0
+    /// The engine's cancel while it runs after a cancel. The next start waits for it before
+    /// `transcriber.start` (`startEngine`): `FluidAudioStreamingTranscriber.cancel()` swaps in
+    /// a fresh manager after a second await, so a start inside it started the old manager and
+    /// the next dictation lost its words (`CancelCaptureTests`).
+    private(set) var cancelTask: Task<Void, Never>?
     private var preparationTask: Task<Void, Never>?
     /// The paste in flight, if any. The next `pasteViaClipboard` awaits it before it takes its
     /// snapshot, or it would save the first transcript as "the user's clipboard".
@@ -39,7 +50,7 @@ final class DictationViewModel {
     /// notes people dictate fastest. The cost is a mono int16 downmix per buffer,
     /// which is nothing beside Parakeet, and the samples are dropped at the end of
     /// any session that didn't become a note.
-    private var noteAudioWriter: SessionAudioWriter?
+    private(set) var noteAudioWriter: SessionAudioWriter?
     /// Ceiling on collected note audio (5 min at capture rate ≈ 10 MB). A latched
     /// hands-free session has no natural end, so this is what stops an idle latch
     /// from growing the heap all afternoon.
@@ -47,7 +58,7 @@ final class DictationViewModel {
     private let releaseTailNanoseconds: UInt64 = 80_000_000
     /// When the current recording actually started capturing, for the analytics
     /// duration bucket. `nil` between sessions.
-    private var recordingStartedAt: Date?
+    private(set) var recordingStartedAt: Date?
     /// What the person asked of the session while it was still starting: an end, a
     /// hands-free latch. The start Task reads it after each await. Reset by every
     /// start and when the start Task ends (`SessionIntent`).
@@ -124,11 +135,11 @@ final class DictationViewModel {
     /// Merge accumulator for confirmed streaming chunks. Kept unfiltered so
     /// `TranscriptMerger`'s overlap detection always compares raw engine text
     /// against raw engine text; only what goes into `state` is filler-filtered.
-    private var rawConfirmedTranscript = ""
+    private(set) var rawConfirmedTranscript = ""
     /// Latest full volatile track from the engine (the current sliding window),
     /// kept so a failed/empty engine finish can still deliver what streaming
     /// produced. The full window — not the truncated live-pill remainder.
-    private var rawVolatileTranscript = ""
+    private(set) var rawVolatileTranscript = ""
     /// The engine's newest hypothesis for the current window — the tail shown
     /// after `rawConfirmedTranscript`.
     private var latestHypothesis = ""
@@ -272,6 +283,10 @@ final class DictationViewModel {
         silenceWatch = SilenceWatch()
         state.silentInputName = nil
         state.undeliveredNeedsAccessibility = false
+        state.undeliveredTitle = nil
+        // Words held after a cancel go when the next dictation starts (`cancelCapture`).
+        state.cancelledText = nil
+        state.cancelledAt = nil
         // Start collecting this session's audio, in case it turns into a spoken note
         // (see `noteAudioWriter`).
         noteAudioWriter = SessionAudioWriter()
@@ -330,11 +345,13 @@ final class DictationViewModel {
                     }
                 }
 
+                // A buffer from before a cancel carries the old value and is dropped.
+                let generation = captureGeneration
                 try microphoneCapture.start(
                     bufferHandler: { [weak self] buffer in
                         guard let self else { return }
                         Task { @MainActor in
-                            self.enqueueAudioBuffer(buffer)
+                            self.enqueueAudioBuffer(buffer, generation: generation)
                         }
                     },
                     levelHandler: { [weak self] level in
@@ -2325,11 +2342,65 @@ final class DictationViewModel {
         return await formatter.format(raw)
     }
 
-    /// The engine half of a start, once the model is ready (`startRecording`).
+    /// The engine half of a start, once the model is ready (`startRecording`). A cancel still
+    /// in flight ends first (`cancelTask`).
     func startEngine(
         updateHandler: @escaping @Sendable (StreamingTranscriptUpdate) -> Void
     ) async throws {
+        await cancelTask?.value
         try await transcriber.start(updateHandler: updateHandler)
+    }
+
+    /// Where a cancel came from. The x on the bar is the only source today.
+    enum CancelSource { case bar }
+
+    /// The x on the bar: throw a live recording away at once. Only `.recording`; a start in
+    /// flight is the start Task's to drop (`cancelSession`). The phase is idle before this
+    /// returns, so the next press starts at once, and its start waits for the engine's cancel.
+    /// It writes no trace row, no history row and no note, and plays no sound. Words the stream
+    /// already gave wait 6 s on the band behind Keep text, and nowhere else.
+    func cancelCapture(source: CancelSource) {
+        guard state.phase == .recording else { return }
+        microphoneCapture.stop()
+        let salvaged = salvagedStreamingTranscript()
+        state.phase = .idle
+        captureGeneration += 1
+        let appends = Array(pendingAppendTasks.values)
+        pendingAppendTasks.removeAll()
+        // The latch, the gesture, the arms, the selection, the note audio, the start time, the level.
+        teardownSession()
+        reconcileMediaPlayback()
+        // The band holds its own copy for 6 s. The stream's copy goes now.
+        rawConfirmedTranscript = ""
+        rawVolatileTranscript = ""
+        latestHypothesis = ""
+        state.resetTranscript()
+        state.statusMessage = "Session cancelled."
+        Analytics.shared.send(.dictationDiscarded(reason: .cancelled))
+        if salvaged.isEmpty {
+            showCommandConfirmation(
+                "Cancelled", icon: "xmark", detail: "", window: AppState.cancelledBeatDuration,
+                chime: false, target: .none)
+        } else {
+            state.cancelledText = salvaged
+            state.cancelledAt = AppClock.now
+        }
+        cancelTask = Task { [transcriber] in
+            for append in appends { await append.value }
+            await transcriber.cancel()
+        }
+    }
+
+    /// Keep text on the cancel band: the words go where undelivered words go, to the clipboard
+    /// and the undelivered band, with their own headline.
+    func keepCancelledText() {
+        guard let text = state.cancelledText else { return }
+        state.cancelledText = nil
+        state.cancelledAt = nil
+        copyToClipboard(text)
+        state.undeliveredText = text
+        state.undeliveredTitle = "Kept on the clipboard"
+        state.undeliveredTranscriptAt = Date()
     }
 
     /// Throw the session away: files nothing, plays no sound. Does nothing when no
@@ -2344,7 +2415,7 @@ final class DictationViewModel {
         case .recording:
             microphoneCapture.stop()
             teardownSession()
-            Task {
+            cancelTask = Task {
                 await transcriber.cancel()
                 await MainActor.run {
                     self.state.phase = .idle
@@ -2469,7 +2540,8 @@ final class DictationViewModel {
         pendingAppendTasks.removeAll()
     }
 
-    private func enqueueAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+    func enqueueAudioBuffer(_ buffer: AVAudioPCMBuffer, generation: Int) {
+        guard generation == captureGeneration else { return }
         Diagnostics.shared.noteAudioBuffer(buffer)
         // Tee the mic into the note recorder. This is *collection*, not a second
         // capture — one tap, and the buffer is already in hand, so nothing here goes
@@ -2755,6 +2827,8 @@ final class DictationViewModel {
     }
 
     func handleFailure(_ error: Error) async {
+        // Read before the cancel and the teardown. Only a live recording has words.
+        let salvaged = state.phase == .recording ? salvagedStreamingTranscript() : ""
         microphoneCapture.stop()
         await transcriber.cancel()
         await MainActor.run {
@@ -2770,6 +2844,17 @@ final class DictationViewModel {
                     "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
                     window: AppState.failedBannerDuration, chime: false,
                     target: .microphoneSettings)
+                return
+            }
+            // Words the stream already gave go to the undelivered band, which says the dictation
+            // failed. Idle, not `.failed`: that band shows only at idle.
+            if !salvaged.isEmpty {
+                self.state.phase = .idle
+                self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
+                self.copyToClipboard(salvaged)
+                self.state.undeliveredText = salvaged
+                self.state.undeliveredTitle = "Dictation failed"
+                self.state.undeliveredTranscriptAt = Date()
                 return
             }
             self.state.phase = .failed(error.localizedDescription)
@@ -2912,7 +2997,7 @@ final class DictationViewModel {
         }
     }
 
-    private func applyTranscriptUpdate(_ update: StreamingTranscriptUpdate) {
+    func applyTranscriptUpdate(_ update: StreamingTranscriptUpdate) {
         if update.isConfirmed, !update.confirmedText.isEmpty {
             Diagnostics.shared.noteFirstConfirmed()
             rawConfirmedTranscript = TranscriptMerger.mergedConfirmed(
