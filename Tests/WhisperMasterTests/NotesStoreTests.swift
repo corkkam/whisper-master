@@ -245,6 +245,130 @@ final class NotesStoreTests: XCTestCase {
         XCTAssertTrue(store.dirtyIDs.isEmpty)
     }
 
+    // MARK: - Merge keeps the on-device fields
+
+    private func meetingNote(_ id: UUID = UUID(), audioName: String = "\(UUID().uuidString).m4a") -> Note {
+        Note(id: id, title: "Weekly sync", body: "notes", isPinned: true,
+             transcript: "SECRET spoken words",
+             audio: NoteAudio(fileName: audioName, durationMs: 60_000), colorIndex: 3)
+    }
+
+    /// The bug: a remote edit replaced the whole row, and the server copy has no
+    /// transcript, recording, pin or colour, so the first edit from another Mac erased them.
+    func testARemoteEditKeepsTheLocalTranscriptAudioPinAndColour() {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        let local = meetingNote()
+        store.upsertNote(local)
+
+        let remote = Note(id: local.id, title: "Renamed on the other Mac", body: "new body",
+                          updatedAt: Date(timeIntervalSinceNow: 60), colorIndex: 0)
+        store.mergeRemote(notes: [remote], reminders: [])
+
+        let stored = store.notes.first!
+        XCTAssertEqual(stored.title, "Renamed on the other Mac")
+        XCTAssertEqual(stored.body, "new body")
+        XCTAssertEqual(stored.transcript, "SECRET spoken words")
+        XCTAssertEqual(stored.audio, local.audio)
+        XCTAssertTrue(stored.isPinned)
+        XCTAssertEqual(stored.colorIndex, 3)
+    }
+
+    func testANewRemoteNoteNeverTakesTranscriptOrAudioFromTheRemoteCopy() {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        store.mergeRemote(notes: [meetingNote()], reminders: [])
+        let stored = store.notes.first!
+        XCTAssertEqual(stored.title, "Weekly sync")
+        XCTAssertNil(stored.transcript)
+        XCTAssertNil(stored.audio)
+    }
+
+    func testARemoteTombstoneDeletesTheRecordingAndBlanksTheRow() throws {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        let fileName = "merge-test-\(UUID().uuidString).m4a"
+        try FileManager.default.createDirectory(at: NoteAudioStore.directory, withIntermediateDirectories: true)
+        let file = NoteAudioStore.url(for: fileName)
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let local = meetingNote(audioName: fileName)
+        store.upsertNote(local)
+        let tombstone = Note(id: local.id, title: "Weekly sync", body: "notes",
+                             updatedAt: Date(timeIntervalSinceNow: 60), deletedAt: Date(timeIntervalSinceNow: 60))
+        store.mergeRemote(notes: [tombstone], reminders: [])
+
+        let stored = store.notes.first!
+        XCTAssertNotNil(stored.deletedAt)
+        XCTAssertNil(stored.audio)
+        XCTAssertNil(stored.transcript)
+        XCTAssertEqual(stored.title, "")
+        XCTAssertEqual(stored.body, "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the recording goes with the note")
+    }
+
+    // MARK: - updateNote
+
+    func testUpdateNoteChangesTheStoredNoteStampsItAndMarksItDirty() {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        let note = meetingNote()
+        store.upsertNote(note)
+        store.clearDirty(store.dirtyIDs)
+        let before = store.notes.first!.updatedAt
+
+        store.updateNote(note.id) { $0.title = "Renamed" }
+
+        let stored = store.notes.first!
+        XCTAssertEqual(stored.title, "Renamed")
+        XCTAssertEqual(stored.body, "notes")
+        XCTAssertEqual(stored.transcript, "SECRET spoken words")
+        XCTAssertGreaterThanOrEqual(stored.updatedAt, before)
+        XCTAssertTrue(store.dirtyIDs.contains(note.id))
+    }
+
+    /// A copy read before a pin, a rename or a delete must not undo it.
+    func testUpdateNoteLeavesAMissingOrDeletedNoteAlone() {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        var ran = false
+        store.updateNote(UUID()) { _ in ran = true }
+        XCTAssertFalse(ran)
+        XCTAssertTrue(store.notes.isEmpty, "a missing note is not created")
+
+        let note = Note(title: "gone")
+        store.upsertNote(note)
+        store.deleteNote(note.id)
+        store.clearDirty(store.dirtyIDs)
+        store.updateNote(note.id) { $0.title = "back"; ran = true }
+        XCTAssertFalse(ran)
+        XCTAssertNotNil(store.notes.first?.deletedAt)
+        XCTAssertEqual(store.notes.first?.title, "")
+        XCTAssertTrue(store.visibleNotes.isEmpty, "a deleted note does not come back")
+        XCTAssertTrue(store.dirtyIDs.isEmpty)
+    }
+
+    func testDeletingANoteBlanksItsTextAndTranscriptSoTheTombstoneSyncsBlank() {
+        let store = NotesStore(fileURL: tempURL(), load: false)
+        let note = meetingNote()
+        store.upsertNote(note)
+        store.deleteNote(note.id)
+        let stored = store.notes.first!
+        XCTAssertEqual(stored.title, "")
+        XCTAssertEqual(stored.body, "")
+        XCTAssertNil(stored.transcript)
+        XCTAssertNil(stored.audio)
+        XCTAssertNotNil(stored.deletedAt)
+    }
+
+    // MARK: - Recording file names
+
+    func testARecordingNameCannotPointOutsideTheAudioFolder() {
+        let dir = NoteAudioStore.directory.standardizedFileURL.path
+        for name in ["a.m4a", "../../x.wav", "/etc/passwd", "..", ".", "", "x/../../y"] {
+            let url = NoteAudioStore.url(for: name).standardizedFileURL
+            XCTAssertEqual(url.deletingLastPathComponent().path, dir, "\(name) escaped")
+        }
+        XCTAssertEqual(NoteAudioStore.url(for: "a.m4a").lastPathComponent, "a.m4a")
+        XCTAssertEqual(NoteAudioStore.url(for: "../../x.wav").lastPathComponent, "x.wav")
+    }
+
     // MARK: - Activation
 
     func testActivateAndDeactivateAreScoped() {

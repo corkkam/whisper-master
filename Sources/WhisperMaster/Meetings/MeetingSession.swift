@@ -290,9 +290,11 @@ final class MeetingSession {
     /// How often the running notes are refreshed.
     static let liveNotesInterval: TimeInterval = 180
 
-    init(call: DetectedCall, now: Date = Date()) {
+    /// `glossary` is read once here: a term added during the meeting applies from the next one.
+    init(call: DetectedCall, glossary: [String] = [], now: Date = Date()) {
         self.call = call
         self.startedAt = now
+        transcript.glossary = glossary
     }
 
     /// Shown in the live header when the tap has run a while, heard nothing but

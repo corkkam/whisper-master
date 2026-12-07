@@ -46,13 +46,16 @@ enum AgentAsk: Sendable, Equatable {
             // hangs behind a card nobody can dismiss. Fall through to an approval.
         }
 
+        let card = AgentApproval.card(tool: event.toolName, input: input)
         return .approval(
             AgentApproval(
                 requestID: requestID,
                 tool: event.toolName ?? "",
                 headline: AgentApproval.headline(tool: event.toolName, input: input,
                                                  permTitle: event.permTitle),
-                detail: event.description ?? sessionTitle))
+                detail: event.description ?? sessionTitle,
+                payload: card?.payload ?? "",
+                cardTitle: card?.title ?? ""))
     }
 }
 
@@ -67,6 +70,31 @@ struct AgentApproval: Sendable, Equatable {
     var tool: String
     var headline: String
     var detail: String
+    /// The command or the link, whole, which the card draws in its scroll area. Empty
+    /// for any tool the card has no title for, and the card then shows `headline`.
+    /// `headline` is unchanged: the turn log, VoiceOver and the Always label read it.
+    var payload: String = ""
+    /// The card's title when it shows `payload`: what the tool does, in words.
+    var cardTitle: String = ""
+
+    /// The card shows a title and a scrolling payload rather than the one-line headline.
+    var showsPayload: Bool { !payload.isEmpty && !cardTitle.isEmpty }
+
+    /// The title and the whole payload for the two tools whose payload is long and
+    /// model-composed: a shell command and a link. The headline cuts both at the tail.
+    static func card(tool: String?, input: JSONValue) -> (title: String, payload: String)? {
+        switch tool {
+        case "Bash":
+            if let command = input.string("command"), !command.isEmpty {
+                return ("Run a shell command", command)
+            }
+        case "WebFetch":
+            if let url = input.string("url"), !url.isEmpty { return ("Fetch a web page", url) }
+        default:
+            break
+        }
+        return nil
+    }
 
     /// What the card says, in the user's terms rather than the tool's.
     ///
@@ -127,8 +155,8 @@ struct AgentChoice: Sendable, Equatable {
     var questions: [Question]
     /// The session this came from, for the card's second line.
     var context: String
-    /// True for a question read off Shed's terminal. The notch shows those in full
-    /// (`NotchShedChoiceCard`) instead of deferring long ones.
+    /// True for a question read off Shed's terminal, or a Crew question (`CrewRuns`).
+    /// The notch shows those in full (`NotchShedChoiceCard`) instead of deferring long ones.
     var isShed = false
 
     /// The notch answers one question at a time. Claude almost always asks one, and

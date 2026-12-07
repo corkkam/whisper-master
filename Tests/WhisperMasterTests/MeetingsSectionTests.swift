@@ -35,13 +35,11 @@ final class MeetingsSectionTests: XCTestCase {
                        "signed out: the note must not go to the store that loads nothing")
     }
 
-    func testAMeetingNoteIsToldByItsM4aRecording() {
-        func note(_ audio: NoteAudio?) -> Note { Note(title: "Weekly sync", audio: audio) }
-        XCTAssertTrue(MeetingsSettingsView.isMeetingNote(
-            note(NoteAudio(fileName: "\(UUID().uuidString).m4a", durationMs: 60_000))))
-        XCTAssertFalse(MeetingsSettingsView.isMeetingNote(
-            note(NoteAudio(fileName: "\(UUID().uuidString).wav", durationMs: 4_000))),
-            "a dictated note's recording is a WAV")
-        XCTAssertFalse(MeetingsSettingsView.isMeetingNote(note(nil)))
+    func testDeletingAMeetingNoteWarnsAboutTheTranscriptAndRecording() {
+        let here = NotesSettingsView.deleteMeetingNoteMessage(hasLocalRecording: true)
+        XCTAssertEqual(here, "Deletes the notes, the transcript and the recording. This cannot be undone.")
+        let elsewhere = NotesSettingsView.deleteMeetingNoteMessage(hasLocalRecording: false)
+        XCTAssertEqual(elsewhere, here
+            + " This also deletes the recording and transcript on the Mac that recorded it.")
     }
 }

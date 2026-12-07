@@ -49,7 +49,7 @@ SUB_KEYS = {
     "budget": {"per_task_usd", "per_day_usd", "per_loop_usd", "call_reserve_usd", "cap_headroom",
                "five_hour_max_pct", "seven_day_max_pct", "max_five_hour_pct", "max_seven_day_pct",
                "snapshot_max_age_s", "snapshot_max_age_auto_s", "allow_unknown_window",
-               "overage_guard_verified", "account", "max_budget_usd"},
+               "overage_guard_verified", "account", "config_dir", "max_budget_usd"},
     "autonomy": {"level", "set_at", "expires_at", "set_by"},
     "guard": {"protected", "deny_bash"},
     "eval": {"commands", "timeout_s"},
@@ -487,6 +487,12 @@ def d19(c):
             out.append(_e("error", rel, "budget.%s must be 0 to 100" % k))
     if "cap_headroom" in b and not (_num(b["cap_headroom"]) and 0 < b["cap_headroom"] <= 1):
         out.append(_e("error", rel, "budget.cap_headroom must be above 0 and at most 1"))
+    bad = config.config_dir_error(c.cfg)
+    if bad:
+        out.append(_e("error", rel, bad))
+    elif b.get("config_dir") is None:
+        out.append(_e("warn", rel, "budget.config_dir is not set: Crew runs use the login of whoever starts them. "
+                                   "Run crew config set config_dir <folder>"))
     caps = {}  # model -> smallest cap among the agents that run on it
     reserve = b.get("call_reserve_usd") or {}
     for a in c.agents:

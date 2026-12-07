@@ -49,7 +49,8 @@ struct OnboardingStageView: View {
                 time: orbTime,
                 staticFrame: model.policy.orbIsStatic,
                 gain: 0,
-                gather: f.orbGather
+                gather: f.orbGather,
+                tint: .bone
             )
             .position(x: f.width / 2, y: geometry.notchHeight + f.orbCenterY)
             Text(OnboardingCopy.wordmark)

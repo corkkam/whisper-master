@@ -40,8 +40,45 @@ to trust either string. UI details are in `Sources/WhisperMaster/UI/CLAUDE.md`.
   `takeAudio`-shaped because the recording is **consumed on first use** — one
   capture yields one recording, attached to whichever note it produced.
 - **Audio is deliberately not synced.** `NotesSyncClient` pushes the rows; the WAV
-  stays on the Mac that recorded it. So a synced note names a file that isn't here,
-  and `NoteAudioStore.playableURL` reports that rather than rendering a play button
-  that does nothing. Deleting a note keeps the row as a sync tombstone but deletes
+  stays on the Mac that recorded it. So a note that synced from another Mac has no
+  `audio` (see the merge rule below), and `NoteAudioStore.playableURL` also returns nil
+  for a name whose file is gone, rather than rendering a play button that does
+  nothing. Deleting a note keeps the row as a sync tombstone but deletes
   the recording outright — it's the biggest thing the app writes and there's nothing
-  for another Mac to reconcile.
+  for another Mac to reconcile. It also blanks `title`, `body` and `transcript`, so the
+  tombstone syncs blank. (A tombstone that synced before 1.5.1 still holds its text on
+  the server; it is not scrubbed.)
+- **A sync pull never touches the on-device fields** (`NotesStore.mergeRemote`). The
+  server stores title, body and dates only, so a pulled `Note` decodes with no
+  transcript, no audio and a default colour. When the remote copy wins, the stored row
+  keeps its own `transcript`, `audio`, `isPinned` and `colorIndex`. A new remote id
+  gets `audio` and `transcript` nil. Before 1.5.1 the remote row replaced the whole
+  note, so the first edit from another Mac erased a meeting's transcript and recording
+  on the Mac that made them. A remote tombstone deletes the recording on this Mac
+  (`NoteAudioStore.delete`), clears `audio` and `transcript`, and blanks the text.
+  `NotesStoreTests` locks each of these.
+- **Anything that reads a note and writes it later uses `NotesStore.updateNote(_:_:)`,
+  never `upsertNote`.** `upsertNote` writes the caller's whole copy, so a stale copy
+  overwrites a newer rename, pin or edit and brings back a deleted note. `updateNote`
+  runs the change on the stored row, stamps `updatedAt`, marks it dirty, and does
+  nothing for a missing or deleted note. The note editor saves an existing note
+  through it (title and body only), and the meeting notes pass uses it for its
+  second write. `upsertNote` stays for a note that has no stored row yet.
+- **`NoteAudioPlayer` plays one recording and keeps its position.** Besides `toggle` (play, stop, back to the start:
+  the sticky card), it has `togglePause` (keeps the file loaded and the position), `seek(_:to:)` (loads paused, never
+  starts playback), `play(_:from:)` and `setRate` (1, 1.5 or 2, kept for the next file). `load` sets `enableRate = true`
+  before `prepareToPlay()`, because a rate set after is ignored. A seek goes through `clamped(_:length:)`, so a time
+  past the end, a negative one, `nan` or infinity stays inside the file. The position is **not observed**: the meeting
+  view reads `position(of:)` and `length(of:)` inside a `TimelineView` (every 0.25 s), so nothing publishes while the
+  player is paused. `stopIfLoaded(_:)` stops only when that note is the loaded one: the meeting view calls it before it deletes
+  the note and when it disappears, so a recording never plays on with no control and no note. `NoteAudioPlayerTests` writes a one-second WAV and removes it.
+- **A stored recording name is never trusted as a path.** `NoteAudioStore.url(for:)`
+  keeps only the last path component, so `../../x` cannot leave the audio folder or
+  make `delete` remove something else. `NoteWire` is internal so a test can lock its
+  six keys (`id`, `title`, `body`, `createdAt`, `updatedAt`, `deletedAt`).
+- **The stored note format is locked to the 1.5.0 key set.** `Note` encodes ten keys (`id`, `title`,
+  `body`, `createdAt`, `updatedAt`, `deletedAt`, `isPinned`, `transcript`, `audio`, `colorIndex`),
+  `NoteAudio` two, `NoteWire` six. The meeting note view adds no field: `MeetingNoteReader` reads a meeting note
+  from `body` and `transcript` (`Meetings/CLAUDE.md`). `MeetingNoteReaderTests` locks the key sets and loads a
+  literal 1.5.0 notes file. A new key is a data-format decision, because stable and beta share one notes file
+  and an older build erases a key it does not know.

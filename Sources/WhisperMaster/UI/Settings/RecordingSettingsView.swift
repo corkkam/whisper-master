@@ -39,6 +39,23 @@ struct RecordingSettingsView: View {
                     ThemeToggle(isOn: $state.soundEnabled, label: "Play start / stop sound")
                 }
             }
+
+            // Both persist already (`nowSurfaceEnabled`, `quickActionsEnabled`: defaults keys).
+            // The sound switch stays in Dictation above, with the other recording behaviour.
+            SectionLabel("Notch")
+            SettingsCard {
+                SettingsRow("Show my day on the notch",
+                            subtitle: "A meeting about to start, or a reminder that is late. "
+                                + "Nothing shows when your day is quiet.") {
+                    ThemeToggle(isOn: $state.nowSurfaceEnabled, label: "Show my day on the notch")
+                }
+                RowDivider()
+                SettingsRow("Open the panel on hover",
+                            subtitle: "Rest the pointer on the notch to see today, your notes "
+                                + "and a few switches.") {
+                    ThemeToggle(isOn: $state.quickActionsEnabled, label: "Open the panel on hover")
+                }
+            }
         }
     }
 

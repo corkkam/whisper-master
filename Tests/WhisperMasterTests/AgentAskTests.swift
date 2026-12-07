@@ -27,6 +27,39 @@ final class AgentAskTests: XCTestCase {
         XCTAssertEqual(approval.headline, "Run  rm -rf build/")
     }
 
+    /// The card shows a title and the whole command; the headline the turn log,
+    /// VoiceOver and the Always label read is unchanged.
+    func testACommandAndALinkCarryTheirOwnTitleAndPayload() throws {
+        let command = "rm -rf build/ && swift build -c release --arch arm64 --disable-keychain"
+        guard case .approval(let bash) = AgentAsk.make(
+            from: try permissionEvent(tool: "Bash", input: #"{"command":"\#(command)"}"#),
+            sessionTitle: "repo") else { return XCTFail("expected an approval") }
+        XCTAssertEqual(bash.cardTitle, "Run a shell command")
+        XCTAssertEqual(bash.payload, command)
+        XCTAssertEqual(bash.headline, "Run  \(command)")
+        XCTAssertTrue(bash.showsPayload)
+
+        guard case .approval(let fetch) = AgentAsk.make(
+            from: try permissionEvent(tool: "WebFetch", input: #"{"url":"https://example.com/a?b=c"}"#),
+            sessionTitle: "repo") else { return XCTFail("expected an approval") }
+        XCTAssertEqual(fetch.cardTitle, "Fetch a web page")
+        XCTAssertEqual(fetch.payload, "https://example.com/a?b=c")
+        XCTAssertEqual(fetch.headline, "Fetch  https://example.com/a?b=c")
+    }
+
+    /// Any other tool, and a command with nothing in it, keep the one-line headline.
+    func testAnyOtherToolFallsBackToTheHeadline() throws {
+        for (tool, input) in [("Edit", #"{"file_path":"/a/b/c.swift"}"#), ("Bash", "{}"),
+                              ("Bash", #"{"command":""}"#), ("Mystery", "{}")] {
+            guard case .approval(let approval) = AgentAsk.make(
+                from: try permissionEvent(tool: tool, input: input), sessionTitle: "repo")
+            else { return XCTFail("expected an approval") }
+            XCTAssertEqual(approval.payload, "", tool)
+            XCTAssertEqual(approval.cardTitle, "", tool)
+            XCTAssertFalse(approval.showsPayload, tool)
+        }
+    }
+
     func testAPathIsShortenedFromTheInformativeEnd() {
         // The tail of a path is what identifies it, and a Swift project is full of
         // files that share a leaf name.

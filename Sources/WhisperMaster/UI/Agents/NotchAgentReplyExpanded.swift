@@ -117,12 +117,12 @@ struct NotchAgentReplyExpanded: View {
         }
     }
 
-    /// "whisper-master · 3m 12s · 1 file changed" — the turn's provenance in one
+    /// "whisper-master · 3m · 1 file changed" — the turn's provenance in one
     /// line, so nothing further down has to spend a row on it.
     private var context: String {
         var parts: [String] = []
         if !repo.isEmpty { parts.append(repo) }
-        if let duration, duration >= 1 { parts.append(NotchAgentReplyBanner.compact(duration)) }
+        if let duration, let compact = NotchAgentReplyBanner.compact(duration) { parts.append(compact) }
         if !editedPaths.isEmpty {
             parts.append(
                 editedPaths.count == 1 ? "1 file changed" : "\(editedPaths.count) files changed")

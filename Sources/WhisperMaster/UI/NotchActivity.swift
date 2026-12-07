@@ -107,13 +107,14 @@ enum NotchActivity: Equatable {
     /// Where the band's light comes from.
     ///
     /// Light has to belong to something or it reads as a stain. The working states
-    /// put the orb at the trailing edge, so that is where their light sits; the
-    /// delivered checkmark and the failure line are centred badges with nothing at
-    /// the trailing edge, so a glow over there would float in empty space.
+    /// put the orb at the trailing edge, and the delivered check takes the orb's slot
+    /// there, so that is where their light sits; the failure line and the Ready notice
+    /// are centred with nothing at the trailing edge, so a glow over there would float
+    /// in empty space.
     var lightAnchor: UnitPoint {
         switch self {
-        case .delivered, .failed, .readyNotice: .center
-        case .idle, .preparing, .listening, .transcribing, .polishing, .polished: .trailing
+        case .failed, .readyNotice: .center
+        case .idle, .preparing, .listening, .transcribing, .polishing, .polished, .delivered: .trailing
         }
     }
 
@@ -126,6 +127,19 @@ enum NotchActivity: Equatable {
         case .preparing, .transcribing: .working
         case .idle, .polished, .delivered, .failed, .readyNotice: nil
         }
+    }
+
+    /// The same caption from the app's own state, for a caller that has no band to read.
+    @MainActor
+    func label(for state: AppState) -> String {
+        label(
+            holdToTalk: state.holdToTalkEnabled && !state.handsFreeActive,
+            commandCapture: state.commandCaptureArmed || state.commandAgentRunning,
+            agentActivity: state.agentActivity,
+            agentTarget: state.agentCaptureArmed
+                ? (state.agents.promptTarget?.repo ?? "the agent") : nil,
+            remoteMark: state.commandAgentTier.remoteName,
+            silentInput: state.silentInputName)
     }
 
     /// The state in words — the leading edge of the bar before the first word
@@ -157,12 +171,17 @@ enum NotchActivity: Equatable {
     /// - Parameter remoteMark: the remote tier the assistant's words are going to
     ///   (`AgentTier.remoteName`), or nil on this Mac. The mark leads the caption, so a
     ///   caption cut at the wing's cap loses the connector name and never the mark.
+    /// - Parameter silentInput: the input device's name while `SilenceWatch` is firing,
+    ///   or nil. It outranks every other listening caption: a destination or a mode is
+    ///   no use when nothing is arriving.
     func label(holdToTalk: Bool,
                commandCapture: Bool = false,
                agentActivity: AgentActivity? = nil,
                agentTarget: String? = nil,
-               remoteMark: String? = nil) -> String {
+               remoteMark: String? = nil,
+               silentInput: String? = nil) -> String {
         switch self {
+        case .listening where silentInput != nil: SilenceWatch.headline(forInputNamed: silentInput ?? "")
         case .listening where agentTarget != nil: "Dictating to \(agentTarget ?? "")"
         // Not "Taking a command": the chord asks as well as instructs, and a user
         // mid-question shouldn't be told the band is waiting for an order.

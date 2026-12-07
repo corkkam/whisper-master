@@ -9,7 +9,7 @@ import SwiftUI
 enum SettingsSection: String, CaseIterable, Identifiable {
     case today
     case notes
-    /// The note taker's home: start or stop notes, the offer switch, earlier meeting notes.
+    /// The note taker's home: start or stop notes, every earlier meeting, the offer switch.
     case meetings
     case connectors
     /// Shed's page, in the window rather than a window of its own (`ShedCodingView`).
@@ -131,7 +131,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .notes: return "Jot notes and set reminders that follow you across your Macs."
         case .meetings: return "Record both sides of a call. The recording and transcript stay on this Mac."
         case .connectors: return "Link your calendar so Typing.sucks can brief you and act on what you say."
-        case .coding: return "Your Claude Code and Codex sessions on this Mac, through Shed."
+        // Shown above the Crew page and the set-up page: Shed's own page has no header.
+        case .coding: return "Your coding agents on this Mac. Give a task, answer a question, see what it did."
         case .settings: return "Everything you can tune, in one warm place."
         case .insights: return "Your dictation at a glance — words, speed, and streaks."
         case .engine: return "Everything runs on-device. Your audio never leaves this Mac."
@@ -207,6 +208,9 @@ struct SettingsView: View {
     /// Which half of Notes & Reminders is showing. Held here, above both the sidebar
     /// sub-rows and the page's tab bar, so the two are one selection.
     @State private var notesTab: NotesTab = .overview
+    /// The meeting note open in the Notes page, or nil for the list. Set from
+    /// `AppState.requestedMeetingID` (the banner, a meeting card, its Edit button).
+    @State private var openMeetingID: UUID?
     /// Whether the sidebar's Notes group is expanded. Starts open — a collapsed
     /// group on first run hides the feature's two halves behind a chevron nobody
     /// knows to click.
@@ -251,6 +255,24 @@ struct SettingsView: View {
         selection = section.isAvailable ? section : .today
     }
 
+    /// Open one meeting in the Notes page. A missing, deleted or non-meeting id, and a person who
+    /// is signed out, get the Notes list instead.
+    private func openMeeting(_ id: UUID) {
+        state.requestedMeetingID = nil
+        select(.notes)
+        guard selection == .notes else { return }
+        if state.accountSignedIn,
+           MeetingNoteReader.openableMeeting(id: id, in: state.notesStore.notes) != nil {
+            openMeetingID = id
+        } else {
+            openMeetingID = nil
+            notesTab = .notes
+        }
+    }
+
+    /// The Notes page is showing one meeting, not the list.
+    private var showsMeeting: Bool { selection == .notes && openMeetingID != nil && state.accountSignedIn }
+
     var body: some View {
         ZStack {
             WarmBackground()
@@ -274,6 +296,15 @@ struct SettingsView: View {
                 select(requested)
                 state.requestedSettingsSection = nil
             }
+            if let meeting = state.requestedMeetingID { openMeeting(meeting) }
+        }
+        .onChange(of: state.requestedMeetingID) { _, requested in
+            if let requested { openMeeting(requested) }
+        }
+        // Another section closes the meeting. Notes itself does not, so the request
+        // that selects Notes and the one that opens the meeting can arrive in either order.
+        .onChange(of: selection) { _, section in
+            if section != .notes { openMeetingID = nil }
         }
         .onChange(of: state.requestedSettingsSection) { _, requested in
             guard let requested else { return }
@@ -362,6 +393,7 @@ struct SettingsView: View {
             if section == .notes {
                 notesExpanded = selection == .notes ? !notesExpanded : true
             }
+            openMeetingID = nil
             selection = section
         } label: {
             HStack(spacing: 12) {
@@ -434,6 +466,7 @@ struct SettingsView: View {
         let isSelected = selection == .notes && notesTab == candidate
         return Button {
             notesTab = candidate
+            openMeetingID = nil
             selection = .notes
         } label: {
             HStack(spacing: 9) {
@@ -472,7 +505,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var detail: some View {
-        if selection == .coding {
+        if selection == .coding, codingPage == .shed {
             // Shed's page brings its own scrolling, sidebar and headers, so it fills
             // the pane edge to edge, clipped to the panel's rounded trailing corners.
             ShedCodingView(state: state)
@@ -483,13 +516,23 @@ struct SettingsView: View {
         }
     }
 
+    /// The Coding tab shows the Crew's page when Shed does not answer (dev builds, where
+    /// the Crew exists), and `CodingSetupView` on other builds. See `CodingPage`.
+    /// shortcut: with Shed and a Crew both present, Shed's page wins and the Crew is
+    /// reached by the chord and the rail; add a switch at the top when both are common.
+    private var codingPage: CodingPage {
+        .pick(shedAvailable: state.agents.shed.isAvailable, crewAvailable: FeatureFlags.crewAvailable)
+    }
+
+    private var showsCrewPage: Bool { codingPage == .crew }
+
     private var scrollingDetail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if selection.isPrimary {
                     // Today renders its own greeting header; the other primaries
                     // use the shared kicker/title header.
-                    if selection != .today {
+                    if selection != .today, !showsMeeting {
                         header(selection)
                     }
                 } else {
@@ -523,9 +566,11 @@ struct SettingsView: View {
     /// reminders squeezed beside it, so the notes page gets a wider measure. The
     /// window is 80% of the screen (`applyDefaultWindowFrame`), so the room exists.
     /// The lab joins notes at the wider measure for the same reason: it is a
-    /// table of models beside a rail of cases, not a reading column.
+    /// table of models beside a rail of cases, not a reading column. The Crew console
+    /// is a stage beside a task list, so it takes the wide measure too.
     private var contentMaxWidth: CGFloat {
-        selection == .notes || selection == .lab ? 1180 : 780
+        if showsMeeting { return 780 }
+        return selection == .notes || selection == .lab || (selection == .coding && showsCrewPage) ? 1180 : 780
     }
 
     private func header(_ section: SettingsSection) -> some View {
@@ -591,7 +636,11 @@ struct SettingsView: View {
             // unreachable there — but a stale `requestedSettingsSection` must not
             // be able to render an unreleased panel.
             if selection.isAvailable {
-                NotesSettingsView(state: state, tab: $notesTab)
+                if let id = openMeetingID {
+                    MeetingNoteView(noteID: id, state: state, onBack: { openMeetingID = nil })
+                } else {
+                    NotesSettingsView(state: state, tab: $notesTab)
+                }
             } else {
                 ComingSoonPanel(section: .notes)
             }
@@ -599,10 +648,7 @@ struct SettingsView: View {
             // Defensive, like Notes: the sidebar row is disabled when the feature is
             // closed, and a closed note taker must not render a Start button.
             if selection.isAvailable {
-                MeetingsSettingsView(state: state, openNotes: {
-                    notesTab = .notes
-                    selection = .notes
-                })
+                MeetingsSettingsView(state: state)
             } else {
                 ComingSoonPanel(section: .meetings)
             }
@@ -613,8 +659,12 @@ struct SettingsView: View {
                 ComingSoonPanel(section: .connectors)
             }
         case .coding:
-            // `detail` draws this tab without the scrolling column; kept for the switch.
-            ShedCodingView(state: state)
+            // Shed's page is drawn by `detail` without the scrolling column.
+            switch codingPage {
+            case .crew: CrewConsoleView(state: state, console: state.agents.crewConsole)
+            case .shed: ShedCodingView(state: state)
+            case .setup: CodingSetupView(state: state, openAgentSettings: { selection = .agents })
+            }
         case .settings:
             GeneralSettingsView(viewModel: viewModel, state: state, openSubPage: { selection = $0 })
         case .engine:

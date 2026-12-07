@@ -12,6 +12,10 @@ final class DictationPillWindow {
     /// Opens Settings → Notes & Reminders when the command-confirmation banner is
     /// tapped. Injected by `AppDelegate`, which owns the settings window.
     private let onOpenNotes: () -> Void
+    /// Opens the Microphone or Sound pane when the confirmation band's target says so.
+    private let onOpenSystemSettings: (NotchTapTarget) -> Void
+    /// Opens the Accessibility pane from the undelivered banner's **Open Settings**.
+    private let onOpenAccessibility: () -> Void
     /// Copies the undelivered transcript when its banner's Copy button is tapped.
     /// Injected by `AppDelegate`, which owns the view model that does the copying.
     private let onCopyUndelivered: () -> Void
@@ -36,6 +40,8 @@ final class DictationPillWindow {
     init(
         state: AppState,
         onOpenNotes: @escaping () -> Void = {},
+        onOpenSystemSettings: @escaping (NotchTapTarget) -> Void = { _ in },
+        onOpenAccessibility: @escaping () -> Void = {},
         onCopyUndelivered: @escaping () -> Void = {},
         onCopyAnswer: @escaping () -> Void = {},
         onDraft: @escaping (NotchDraftBanner.Action) -> Void = { _ in },
@@ -45,6 +51,8 @@ final class DictationPillWindow {
     ) {
         self.state = state
         self.onOpenNotes = onOpenNotes
+        self.onOpenSystemSettings = onOpenSystemSettings
+        self.onOpenAccessibility = onOpenAccessibility
         self.onCopyUndelivered = onCopyUndelivered
         self.onCopyAnswer = onCopyAnswer
         self.onDraft = onDraft
@@ -73,6 +81,8 @@ final class DictationPillWindow {
         host = NSHostingView(rootView: DictationPillContent(
             state: state,
             onOpenNotes: onOpenNotes,
+            onOpenSystemSettings: onOpenSystemSettings,
+            onOpenAccessibility: onOpenAccessibility,
             onCopyUndelivered: onCopyUndelivered,
             onCopyAnswer: onCopyAnswer,
             onDraft: onDraft,
@@ -85,6 +95,7 @@ final class DictationPillWindow {
         observeEnvironment()
         startFollowing()
         reposition()
+        followClicks()
     }
 
     func show() {
@@ -107,6 +118,23 @@ final class DictationPillWindow {
         // answer is the same on nearly every tick.
         guard panel.ignoresMouseEvents == interactive else { return }
         panel.ignoresMouseEvents = !interactive
+    }
+
+    /// Whether the panel takes a click now. Tests read it.
+    var takesClicks: Bool { !panel.ignoresMouseEvents }
+
+    /// Clicks follow the band in the step that changes it, so a click on a card that just dropped
+    /// lands, and a menu-bar click just after a band retracts reaches the menu. Observation fires
+    /// before the write, so the read waits for the next main-actor turn, the one SwiftUI draws the
+    /// band in. The 0.5 s tick in `AppDelegate` stays the backstop for a band that ends on a clock,
+    /// which no write announces.
+    private func followClicks() {
+        let takesClicks = withObservationTracking {
+            state.notchWindowTakesClicks
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followClicks() }
+        }
+        setInteractive(takesClicks)
     }
 
     /// The display the pointer is on, so a multi-monitor setup shows the band
@@ -145,6 +173,8 @@ final class DictationPillWindow {
             geometry: geometry,
             layout: layout,
             onOpenNotes: onOpenNotes,
+            onOpenSystemSettings: onOpenSystemSettings,
+            onOpenAccessibility: onOpenAccessibility,
             onCopyUndelivered: onCopyUndelivered,
             onCopyAnswer: onCopyAnswer,
             onDraft: onDraft,

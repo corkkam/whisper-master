@@ -34,6 +34,12 @@ struct MeetingNotesGenerator {
 
     // These strings go into `Note.body`, which syncs, while the transcript and the recording
     // do not. So each one must stay true on a Mac that did not record the meeting.
+    //
+    // **Every string from here to `notesFooter`, and `savedNotice`, is frozen as of 1.5.0.**
+    // Notes already stored and synced hold them, and `MeetingNoteReader` finds a meeting note
+    // and its state by matching them as whole lines. A reworded string would turn every old
+    // note into plain text. New wording gets a new constant, and the reader's table learns
+    // both. `MeetingNoteReaderTests.testTheFrozenStringsAreLiteral` locks each one.
     static let lowConfidenceNotice =
         "The speech was hard to recognise. Check the transcript on the Mac that recorded this meeting before you rely on these notes."
 
@@ -45,6 +51,12 @@ struct MeetingNotesGenerator {
     static let nothingClearNotice = "Nothing in the speech was clear enough to note."
 
     static let notesFooter = "Written by the on-device model from speech recognition."
+
+    /// The three bodies `MeetingController.placeholderBody` files before the notes pass.
+    static let noSpeechNotice = "No speech was transcribed. The recording is saved."
+    static let writingNotice = "Writing notes..."
+    static let noModelNotice =
+        "Transcript and recording saved. Install the assistant model in Settings to get meeting notes."
 
     /// The heading `appendingOwnNotes` writes. `finalBody` keeps the footer above it.
     static let ownNotesHeading = "## My notes"
@@ -147,6 +159,29 @@ struct MeetingNotesGenerator {
             model = String(model[..<split.lowerBound])
         }
         return [warning, model, notesFooter].compactMap { $0 }.joined(separator: "\n\n") + own
+    }
+
+    /// What the user has typed under "## My notes" in a note body: the text after the
+    /// last "\n\n## My notes\n", the same split `finalBody` uses. Empty when there is
+    /// none. The notes pass reads it from the stored note when it writes, so what the
+    /// user typed while the model ran is kept.
+    static func ownNotesBlock(in body: String) -> String {
+        guard let split = body.range(of: "\n\n" + ownNotesHeading + "\n", options: .backwards) else { return "" }
+        return String(body[split.upperBound...])
+    }
+
+    /// The body the notes pass writes over the placeholder. `finalNotes` is called with
+    /// no own notes; the block comes from `currentBody`, the note as stored at write time.
+    static func passBody(_ outcome: Outcome, currentBody: String, warning: String?, hasAudio: Bool) -> String {
+        let own = ownNotesBlock(in: currentBody)
+        switch outcome {
+        case .notes(let notes):
+            return appendingOwnNotes(finalBody(notes: notes, warning: warning), own)
+        case .nothingClear:
+            return nothingClearBody(ownNotes: own, warning: warning, hasAudio: hasAudio)
+        case .failed:
+            return notesFailedBody(ownNotes: own, warning: warning, hasAudio: hasAudio)
+        }
     }
 
     /// Split a rendered transcript into map chunks on turn boundaries.

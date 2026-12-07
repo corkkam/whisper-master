@@ -30,17 +30,18 @@ struct NotchAgentReplyBanner: View {
     }
 
     private var detail: String {
-        guard let duration, duration >= 1 else { return repo }
-        return "\(repo) · \(Self.compact(duration))"
+        guard let duration, let compact = Self.compact(duration) else { return repo }
+        return "\(repo) · \(compact)"
     }
 
-    /// Seconds under a minute, then minutes. The band has no room for "3 minutes and
-    /// 12 seconds" and nobody reads it there.
-    static func compact(_ seconds: TimeInterval) -> String {
+    /// Whole minutes, and nothing under a minute: the notch never counts in seconds. A turn
+    /// of 59.6 s rounds up to "1m" like `NowPhrase`, so the sentence never says "0m".
+    static func compact(_ seconds: TimeInterval) -> String? {
         let whole = Int(seconds.rounded())
-        if whole < 60 { return "\(whole)s" }
+        if whole < 60 { return nil }
         let minutes = whole / 60
-        let remainder = whole % 60
-        return remainder == 0 ? "\(minutes)m" : "\(minutes)m \(remainder)s"
+        if minutes < 60 { return "\(minutes)m" }
+        let remainder = minutes % 60
+        return remainder == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(remainder)m"
     }
 }

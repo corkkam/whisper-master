@@ -17,7 +17,9 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push waits for the release in flight. Cancelling it lost 1.5.1-dev.1:
+  # the next run saw "version unchanged" and skipped.
+  cancel-in-progress: false
 
 # Least privilege by default. The release job below re-grants `contents: write`
 # for the release-tag push, so this only narrows the read-only gate job.
@@ -74,7 +76,10 @@ jobs:
     # build/xcodebuild-Release.log, which the runner never uploads). That is why
     # 1.2.9 and 1.2.10 both had to be cut by hand from a local checkout. Keep
     # this image at the major Xcode the project actually builds with.
-    runs-on: macos-26
+    # A dev release runs on the owner's Mac when the repo variable MAC_RUNS_ON
+    # is set (see test.yml). A stable release stays on a hosted runner: it
+    # restores the model cache into ~/Library and launches the app for the eval.
+    runs-on: ${{ github.ref_name == 'dev' && fromJSON(vars.MAC_RUNS_ON || '"macos-26"') || 'macos-26' }}
     # Holds the job until the `corkkam` owner approves it in the Actions tab, so
     # no merge can ship a signed, notarized update on its own. The environment
     # (Settings > Environments > release) has corkkam as required reviewer and
@@ -97,7 +102,8 @@ jobs:
           echo "xcode=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Install build tools
-        run: brew install xcodegen rclone
+        # Installs only what is missing, so the owner's Mac keeps its own versions.
+        run: for tool in xcodegen rclone; do command -v "$tool" >/dev/null || brew install "$tool"; done
 
       - name: Import Developer ID signing certificate
         env:
@@ -107,6 +113,8 @@ jobs:
           set -euo pipefail
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          # Kept so the cleanup step can put the owner's search list back.
+          security list-keychains -d user | sed 's/"//g' > "$RUNNER_TEMP/keychains.before"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -164,8 +172,10 @@ jobs:
             # at release time. Bump deliberately. NOTE: this package's postinstall
             # (node ./install.js) downloads its platform binary, so --ignore-scripts
             # is NOT usable here — it would leave `posthog-cli` with no executable.
-            npm install -g @posthog/cli@0.11.1
-            posthog-cli --version
+            # A prefix in the job's temp folder, not -g: the owner's Mac keeps its own npm.
+            npm install --prefix "$RUNNER_TEMP/posthog" @posthog/cli@0.11.1
+            echo "$RUNNER_TEMP/posthog/node_modules/.bin" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/posthog/node_modules/.bin/posthog-cli" --version
           else
             echo "POSTHOG_CLI_API_KEY unset — skipping CLI install; dSYMs will not be uploaded."
           fi
@@ -178,7 +188,9 @@ jobs:
         # are hits. Build/ is left out because `clean` deletes it anyway.
         # Keyed on the Xcode build and project.yml, so a toolchain or dependency
         # change starts cold once. Only push runs on dev and main can write this
-        # key; a pull request's cache stays in its own scope.
+        # key; a pull request's cache stays in its own scope. Hosted only: the
+        # cache holds a hosted runner's absolute paths.
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -345,3 +357,13 @@ jobs:
         # so it runs even when an earlier step fails.
         if: always()
         run: rm -f "$RUNNER_TEMP/notary_key.p8"
+
+      - name: Remove the build keychain
+        # On the owner's Mac the search list outlives the job. Put it back and
+        # delete the keychain that holds the Developer ID key.
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/keychains.before" ]; then
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains.before")
+          fi
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true

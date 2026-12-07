@@ -48,6 +48,8 @@ struct OrbView: View {
     var gain: Double? = nil
     /// How far the dots have spread out of the centre (see `ThinkingOrb.gather`).
     var gather: Double = 1
+    /// The dots' hue. `nil` follows the figure (`defaultTint`).
+    var tint: OrbTint?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -63,6 +65,15 @@ struct OrbView: View {
     /// `level * 18` matches the old orb's level→activity mapping.
     nonisolated static func waveActivity(_ level: Float) -> Double {
         Double(min(1, max(0, level * 18)))
+    }
+
+    /// Ember while it listens, signal while the machine works. A caller with another
+    /// reason passes its own (`.bone` is "the rest"). Ember is for a live capture only.
+    static func defaultTint(for mode: Mode) -> OrbTint {
+        switch mode {
+        case .listening: .ember
+        case .working, .thinking: .signal
+        }
     }
 
     private var orbState: OrbState {
@@ -83,7 +94,8 @@ struct OrbView: View {
             extraOpts: mode == .listening ? ["gain": gain ?? Self.waveGain(level: level)] : [:],
             time: time,
             staticFrame: staticFrame,
-            gather: gather
+            gather: gather,
+            tint: tint ?? Self.defaultTint(for: mode)
         )
         .scaleEffect(!entrance || reduceMotion || appeared ? 1 : 0.86)
         .opacity(!entrance || reduceMotion || appeared ? 1 : 0)

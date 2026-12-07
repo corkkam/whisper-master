@@ -27,6 +27,13 @@ struct NotchDayTimelineColumn: View {
     var isChecked: (UUID) -> Bool = { _ in false }
     var onToggle: (ReminderItem) -> Void = { _ in }
     var onJoin: (URL) -> Void = { _ in }
+    /// Called with the event after its Join opened it, so the notch row stops naming it
+    /// (`NowStore.hideJoined`). The column keeps the row.
+    var onJoined: (DayEvent) -> Void = { _ in }
+    /// When the meeting capture being held began, or nil when there is none. The hover
+    /// panel is its own window and can open over the notch's wing, so the capture is
+    /// told here too, as the column's first line.
+    var recordingSince: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -35,6 +42,8 @@ struct NotchDayTimelineColumn: View {
                 .tracking(0.6)
                 .foregroundStyle(Theme.Notch.textTertiary)
                 .accessibilityAddTraits(.isHeader)
+
+            if let recordingSince { NotchCaptureLine(since: recordingSince) }
 
             if rows.isEmpty {
                 Text("Nothing on today.")
@@ -47,7 +56,8 @@ struct NotchDayTimelineColumn: View {
                         now: now,
                         isChecked: row.reminder.map { isChecked($0.id) } ?? false,
                         onToggle: { if let reminder = row.reminder { onToggle(reminder) } },
-                        onJoin: onJoin)
+                        onJoin: onJoin,
+                        onJoined: onJoined)
                 }
                 if hidden > 0 {
                     // Said out loud rather than truncated in silence: a list that
@@ -70,6 +80,9 @@ struct NotchDayTimelineRow: View {
     var isChecked: Bool = false
     var onToggle: () -> Void = {}
     var onJoin: (URL) -> Void = { _ in }
+    /// See `NotchDayTimelineColumn.onJoined`. A pinned calendar page leaves it unset: its events are
+    /// another source's, and the notch row does not name them.
+    var onJoined: (DayEvent) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -119,7 +132,7 @@ struct NotchDayTimelineRow: View {
             Button(action: onToggle) {
                 Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isChecked ? Theme.Notch.success : Theme.Notch.accent)
+                    .foregroundStyle(isChecked ? Theme.Notch.success : ringTint)
             }
             .iconButton(size: 20, tooltip: isChecked ? "Mark not done" : "Mark done")
             .accessibilityLabel(
@@ -130,6 +143,12 @@ struct NotchDayTimelineRow: View {
                 .frame(width: 6, height: 6)
                 .frame(width: 20)
         }
+    }
+
+    /// The reminder's ring: amber once overdue and not ticked, otherwise a quiet grey.
+    /// Never ember: ember means a live capture.
+    private var ringTint: Color {
+        row.at <= now ? Theme.Notch.warning : Theme.Notch.textSecondary
     }
 
     private var eventTint: Color {
@@ -147,7 +166,10 @@ struct NotchDayTimelineRow: View {
             // The ladder's pill carries the window's button geometry, which on a
             // 28pt timeline row was half again the height of its neighbours and
             // made the one joinable meeting sit in a gap of its own.
-            NotchJoinButton(title: row.title) { onJoin(url) }
+            NotchJoinButton(title: row.title) {
+                onJoin(url)
+                if let event = row.event { onJoined(event) }
+            }
         } else {
             Text(row.source)
                 .font(Typography.notchCaption)

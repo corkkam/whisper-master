@@ -9,6 +9,17 @@ enum RecordingPhase: Equatable {
     case failed(String)
 }
 
+/// What a tap on the command-confirmation band does. `.notes` is the old behaviour
+/// (and the sign-in prompt's, which the owner of the tap routes by account). `.none` is
+/// a band that is only news, so it takes no clicks and the menu bar behind it keeps
+/// them. The two settings cases open a System Settings pane and set nothing.
+enum NotchTapTarget: Equatable {
+    case notes
+    case none
+    case microphoneSettings
+    case soundSettings
+}
+
 struct ModelDownloadSnapshot: Equatable {
     let fractionCompleted: Double
     let detail: String
@@ -65,6 +76,8 @@ final class AppState {
     // Left on disk rather than migrated away — it is never read, and deleting a key
     // buys nothing. Don't reuse the name for something else.
     static let holdToTalkDefaultsKey = "WhisperMaster.holdToTalk.v1"
+    static let autoPasteDefaultsKey = "WhisperMaster.autoPaste.v1"
+    static let soundDefaultsKey = "WhisperMaster.sound.v1"
     static let pauseMediaDefaultsKey = "WhisperMaster.pauseMediaWhileListening.v1"
     static let remindersEnabledDefaultsKey = "WhisperMaster.remindersEnabled.v1"
     static let quickActionsDefaultsKey = "WhisperMaster.quickActions.v1"
@@ -120,6 +133,8 @@ final class AppState {
     /// How long a failed-dictation message stays in the notch before it retracts
     /// on its own (so a failure isn't a wordless glyph that lingers forever).
     static let failedBannerDuration: TimeInterval = 6
+    /// How long "Heard nothing" holds: it is news, not a question, and takes no tap.
+    static let heardNothingDuration: TimeInterval = 2
     /// How long the "note saved / reminder set" confirmation stays in the notch
     /// after a voice command lands in Notes & Reminders. The default window; a
     /// longer assistant answer overrides it per-confirmation
@@ -129,10 +144,6 @@ final class AppState {
     /// `daySummaryDuration`: the user asked, and is reading a sentence rather than
     /// checking a checkmark.
     static let commandAnswerDuration: TimeInterval = 10
-    /// How long the interactive "when should this reminder be?" prompt stays down
-    /// awaiting a tap. Generous, but bounded — if the user walks away it retracts
-    /// (and no reminder is created, since none of the times were chosen).
-    static let reminderTimePromptDuration: TimeInterval = 30
     /// How long a "what's my day" answer stays down in the notch. Longer than the
     /// other hints — the user asked for it and is reading a few facts.
     static let daySummaryDuration: TimeInterval = 12
@@ -151,6 +162,8 @@ final class AppState {
     /// window for the checkbox. Short: the alert has been answered, and leaving a
     /// struck-through line on the bezel for the full window is just noise.
     static let dueReminderAnsweredHold: TimeInterval = 3
+    /// How far the banner's Snooze capsule pushes a due reminder out.
+    static let dueReminderSnooze: TimeInterval = 10 * 60
     /// How long the polished transcript stays in the notch after the on-device
     /// polish rewrote a dictation — long enough to read the new wording.
     static let polishedBeatDuration: TimeInterval = 4
@@ -221,8 +234,13 @@ final class AppState {
     /// listening with the key released. Transient (never persisted); set by the
     /// view model, cleared whenever a recording starts or stops.
     var handsFreeActive: Bool = false
-    var autoPasteEnabled: Bool = true
-    var soundEnabled: Bool = true
+    var autoPasteEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Self.autoPasteDefaultsKey) }
+    }
+    var soundEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(soundEnabled, forKey: Self.soundDefaultsKey) }
+    }
+    /// Not persisted yet: no Settings control reaches it, and the snapshot renderer sets it.
     var hidePillWhenIdle: Bool = true
     var phase: RecordingPhase = .idle
     var download: ModelDownloadSnapshot?
@@ -246,16 +264,13 @@ final class AppState {
     /// `NotesStore.restoreReminder`.
     var dueReminder: ReminderItem?
     var dueReminderAt: Date?
+    /// When a higher band first hid each timed banner (`holdTimedBanners`). No view reads it.
+    @ObservationIgnored var timedBannerHiddenAt: [NotchBand: Date] = [:]
     /// Whether the user has ticked the reminder off from the notch band. Held here
     /// rather than read back off `isCompleted` because ticking a *repeating*
     /// reminder rolls it to its next occurrence instead of completing it — the box
     /// has to stay checked either way, or the tick reads as having done nothing.
     var dueReminderCompleted: Bool = false
-    /// A spoken reminder that named no time — surfaced as an interactive notch
-    /// quick-prompt ("when?"). Transient; set by the view model when a reminder
-    /// command lands without a time, cleared once the user picks or it expires.
-    var pendingReminderPrompt: PendingReminderPrompt?
-    var pendingReminderPromptAt: Date?
     /// A brief "note saved" / "reminder set" line shown in the notch right after a
     /// voice command routes into Notes & Reminders (the paste is suppressed, so
     /// this is the only feedback). Transient; auto-expired by the refresh loop.
@@ -274,6 +289,8 @@ final class AppState {
     /// sets the window to match what it's asking the user to read.
     var commandConfirmationWindow: TimeInterval = AppState.commandConfirmationDuration
     var commandConfirmationAt: Date?
+    /// What a tap on this band does. Written on every call, like the fields above.
+    var commandConfirmationTarget: NotchTapTarget = .notes
     /// Whether a Clerk session is signed in right now (false for the length of a
     /// sign-out). A mirror for the views, written only through
     /// `DictationViewModel.setAccountSignedIn`: the pages made of an account (notes,
@@ -304,6 +321,10 @@ final class AppState {
     /// reminder's default time is one click from adjustable. Transient; consumed
     /// (and cleared) by `SettingsView` the moment it flips.
     var requestedSettingsSection: SettingsSection?
+    /// A one-shot request to open one meeting note in the main window: the notch's "Meeting
+    /// notes saved" banner, a meeting card in Notes and its Edit button set it. Consumed (and
+    /// cleared) by `SettingsView`. A missing, deleted or non-meeting id opens the Notes list.
+    var requestedMeetingID: UUID?
     /// The version string of an update Sparkle has found and the user has not
     /// installed yet, or nil when this build is current. Written **only** by the
     /// AppDelegate's `SPUUpdaterDelegate` callbacks; read by the sidebar's update
@@ -329,6 +350,10 @@ final class AppState {
     /// button. Replaced in place if a late polish produces better wording, so
     /// what the button copies is always the best version. Transient.
     var undeliveredText: String?
+    /// True when the words in `undeliveredText` had nowhere to go because Accessibility
+    /// is off, so the band offers **Open Settings** beside Copy. Set with the text in
+    /// `pasteFinal`, cleared at the start of every session.
+    var undeliveredNeedsAccessibility = false
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another
@@ -369,6 +394,10 @@ final class AppState {
     /// "smart cleanup is ready" notch banner. Transient (never persisted),
     /// auto-expired by the AppDelegate refresh loop after `cleanupReadyBannerDuration`.
     var cleanupModelReadyAt: Date?
+    /// The widest bar wing this run has needed (`NotchWingHold`). Transient. The pill
+    /// view reports the wing it needs through `raiseNotchWing` and `releaseNotchWing`,
+    /// so only `AppState` writes the mark.
+    private(set) var notchWingHold = NotchWingHold()
     /// When the Ready notice went up: setup closed before the speech files were
     /// ready, and they now are. Transient (never persisted), written only by the
     /// view model and only on change. While a higher band holds the notch, the
@@ -629,6 +658,11 @@ final class AppState {
     var transcript = TranscriptSnapshot()
     var statusMessage: String = "Getting voice engine ready..."
     var audioLevel: Float = 0
+    /// The input device's name while the microphone is delivering only silence
+    /// (`SilenceWatch` has fired), else nil. `NotchActivity.label` reads it, so the
+    /// band says "No sound from …" in place of "Dictating". Cleared at start, stop and
+    /// cancel, and the moment a buffer with sound arrives.
+    var silentInputName: String?
     var history: [TranscriptHistoryEntry] = []
     /// User-maintained terms to bias decoding toward (proper nouns, jargon
     /// like "RAG"). Persisted; applied on each recording.
@@ -704,7 +738,9 @@ final class AppState {
     /// click straight through — the black fill and every non-control part of the
     /// row are explicitly non-hittable for exactly that reason.
     var ambientRowTakesClicks: Bool {
-        guard nowSurfaceEnabled, let item = now.item else { return false }
+        // The capture dot takes no click. The item beside it does: its checkbox and Join are
+        // controls like any other.
+        guard nowSurfaceEnabled, let item = now.item(capturing: meetings.holdsCapture) else { return false }
         return item.reminderID != nil
             || (item.joinURL != nil && (item.kind == .meetingNow || item.kind == .meetingSoon))
     }
@@ -784,7 +820,7 @@ final class AppState {
     var shouldShowAgentNudge: Bool {
         guard agentNudgesEnabled, let raisedAt = agents.nudgeAt, agents.nudge != nil
         else { return false }
-        guard Date().timeIntervalSince(raisedAt) < AgentSurfaceController.nudgeHold
+        guard AppClock.now.timeIntervalSince(raisedAt) < AgentSurfaceController.nudgeHold
         else { return false }
         return canShowAgentNudge
     }
@@ -823,6 +859,14 @@ final class AppState {
 
     static let deskHandOffDefaultsKey = "WhisperMaster.deskHandOff.v1"
 
+    /// The one-time consent for `delegate_task` to start a Crew task (`CrewHandOffRow`).
+    /// Off until the user agrees, and sign-out drops it, like the Desk's.
+    var crewHandOffAllowed: Bool = false {
+        didSet { UserDefaults.standard.set(crewHandOffAllowed, forKey: Self.crewHandOffDefaultsKey) }
+    }
+
+    static let crewHandOffDefaultsKey = "WhisperMaster.crewHandOff.v1"
+
     /// Show Shed's Claude Code and Codex agents in the notch. On unless turned off;
     /// with no Shed running there is simply nothing to show.
     var shedEnabled: Bool = true {
@@ -849,6 +893,10 @@ final class AppState {
     var crewFacesEnabled: Bool = false {
         didSet { UserDefaults.standard.set(crewFacesEnabled, forKey: Self.crewFacesDefaultsKey) }
     }
+
+    /// The Crew console (the Coding tab's Crew page) is on screen. It is not saved. It keeps
+    /// the Crew reader running while "Show Crew faces" is off (`AppDelegate.reconcileCrewRail`).
+    var crewConsoleOpen = false
 
     /// Keep the lead face on screen after a run ends.
     var crewFacesAlwaysShow: Bool = false {
@@ -953,13 +1001,19 @@ final class AppState {
         agentNudgesEnabled =
             UserDefaults.standard.object(forKey: Self.agentNudgesDefaultsKey) as? Bool ?? true
         deskHandOffAllowed = UserDefaults.standard.bool(forKey: Self.deskHandOffDefaultsKey)
+        crewHandOffAllowed = UserDefaults.standard.bool(forKey: Self.crewHandOffDefaultsKey)
         shedEnabled = UserDefaults.standard.object(forKey: Self.shedEnabledDefaultsKey) as? Bool ?? true
         shedURL = UserDefaults.standard.string(forKey: Self.shedURLDefaultsKey) ?? ""
         crewFacesEnabled = UserDefaults.standard.object(forKey: Self.crewFacesDefaultsKey) as? Bool ?? false
         crewFacesAlwaysShow =
             UserDefaults.standard.object(forKey: Self.crewFacesAlwaysShowDefaultsKey) as? Bool ?? false
+        agents.crewConsole.handOffAllowed = crewHandOffAllowed
+        agents.crewConsole.onOpen = { [weak self] open in self?.crewConsoleOpen = open }
         // Opt-out: on unless the user has explicitly turned it off.
         holdToTalkEnabled = UserDefaults.standard.object(forKey: Self.holdToTalkDefaultsKey) as? Bool ?? true
+        // Opt-out: an absent key means on, so a launch before the first change reads true.
+        autoPasteEnabled = UserDefaults.standard.object(forKey: Self.autoPasteDefaultsKey) as? Bool ?? true
+        soundEnabled = UserDefaults.standard.object(forKey: Self.soundDefaultsKey) as? Bool ?? true
         pauseMediaWhileListening =
             UserDefaults.standard.object(forKey: Self.pauseMediaDefaultsKey) as? Bool ?? true
         meetingDetectionEnabled =
@@ -1039,28 +1093,17 @@ final class AppState {
         }
     }
 
-    /// Show the interactive "when should this reminder be?" quick-prompt. Highest
-    /// priority band — it's the immediate, actionable consequence of the command
-    /// the user just spoke, and it needs a tap. Time-bounded so it can't linger.
-    var shouldShowReminderTimePrompt: Bool {
-        guard let at = pendingReminderPromptAt, pendingReminderPrompt != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.reminderTimePromptDuration
-            && phase == .idle
-            && download == nil
-            && preparingEngine == nil
-    }
-
     /// Whether the surface is free to *carry* a due reminder — the display gate
     /// below minus its time window. Split out because the announcement's clock
     /// only runs while it's actually visible: a dictation started mid-window hides
     /// the band, and an alert the user never saw must not expire behind it. The
     /// AppDelegate refresh loop reads this to hold the window open.
-    /// The three bands it defers to each either await a tap (the approval card,
-    /// the "when?" quick-prompt) or hold something the user can't get back from
-    /// anywhere else on screen (the undelivered hint's Copy button). Because the
-    /// clock pauses rather than running behind them, both alerts get their turn
-    /// instead of one eating the other. Nothing below them outranks a reminder
-    /// the user scheduled.
+    /// The bands it defers to each either await a tap (the approval card) or hold
+    /// something the user can't get back from anywhere else on screen (the undelivered
+    /// hint's Copy button), or are an agent surface the user is reading (the glance, the
+    /// working row, the reply). Because the clock pauses rather than running behind them
+    /// (`holdTimedBanners`), both alerts get their turn instead of one eating the other.
+    /// Nothing below them outranks a reminder the user scheduled.
     var canShowDueReminderBanner: Bool {
         phase == .idle
             && download == nil
@@ -1068,18 +1111,33 @@ final class AppState {
             && approvals.pending == nil
             && !shouldShowAgentAsk
             && !shouldShowAgentDraft
-            && !shouldShowReminderTimePrompt
+            && !shouldShowAgentGlance
+            && !shouldShowAgentWorking
+            && !shouldShowAgentReply
             && !shouldShowUndeliveredBanner
     }
 
     /// Show a reminder that has come due. It outranks every passive hint below —
     /// it's a scheduled alert the user set for themselves, and it replaced a
     /// system notification, so it can't be the thing that gets buried. It still
-    /// yields to a pending write approval and the "when?" quick-prompt, both of
-    /// which are waiting on a tap.
+    /// yields to a pending write approval, which is waiting on a tap.
     var shouldShowDueReminderBanner: Bool {
         guard let at = dueReminderAt, dueReminder != nil, canShowDueReminderBanner else { return false }
-        return Date().timeIntervalSince(at) < dueReminderWindow
+        return AppClock.now.timeIntervalSince(at) < dueReminderWindow
+    }
+
+    /// The banner's Snooze capsule: the reminder comes due again in `dueReminderSnooze` and
+    /// the band closes. The notch ranks it again at once, so it does not read as overdue for
+    /// the minute until the tick.
+    /// shortcut: a repeating reminder moves its due date, so its series shifts by the snooze,
+    /// as the alarm window's Snooze already does. Upgrade with a stored snoozed-until field.
+    func snoozeDueReminder() {
+        guard let reminder = dueReminder else { return }
+        notesStore.snoozeReminder(reminder.id, by: Self.dueReminderSnooze)
+        dueReminder = nil
+        dueReminderAt = nil
+        dueReminderCompleted = false
+        now.recompute()
     }
 
     /// How long the band holds from `dueReminderAt` — the full announcement, or the
@@ -1098,27 +1156,24 @@ final class AppState {
         daySummaryWasSpoken ? Self.spokenAnswerTailHold : Self.daySummaryDuration
     }
 
-    /// Show the brief "note saved / reminder set" confirmation. Sits just under
-    /// the quick-prompt (the two never coincide for one command).
+    /// Show the brief "note saved / reminder set" confirmation.
     var shouldShowCommandConfirmation: Bool {
         guard let at = commandConfirmationAt, commandConfirmation != nil else { return false }
-        return Date().timeIntervalSince(at) < commandConfirmationWindow
+        return AppClock.now.timeIntervalSince(at) < commandConfirmationWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
-            && !shouldShowReminderTimePrompt
             && !shouldShowDueReminderBanner
     }
 
     /// Show the "what's my day" answer. High priority — the user just asked for
-    /// it — but yields to the quick-prompt/command confirmation which need a tap.
+    /// it — but yields to the command confirmation, which needs a tap.
     var shouldShowDaySummary: Bool {
         guard let at = daySummaryAt, activeDaySummary != nil else { return false }
-        return Date().timeIntervalSince(at) < daySummaryWindow
+        return AppClock.now.timeIntervalSince(at) < daySummaryWindow
             && phase == .idle
             && download == nil
             && preparingEngine == nil
-            && !shouldShowReminderTimePrompt
             && !shouldShowCommandConfirmation
             && !shouldShowDueReminderBanner
     }
@@ -1152,7 +1207,7 @@ final class AppState {
     /// recording) and the user hasn't dismissed it.
     var shouldShowBluetoothBanner: Bool {
         bluetoothInputActive && !bluetoothBannerDismissed && phase == .idle
-            && !shouldShowReminderTimePrompt && !shouldShowCommandConfirmation
+            && !shouldShowCommandConfirmation
             && !shouldShowDaySummary
             && !shouldShowDueReminderBanner
     }
@@ -1181,7 +1236,7 @@ final class AppState {
     /// everything else. Idle only, so a new dictation takes the band back.
     var shouldShowAgentDraft: Bool {
         guard let at = agentDraftAt, agentDraft != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.agentDraftDuration
+        return AppClock.now.timeIntervalSince(at) < Self.agentDraftDuration
             && approvals.pending == nil
             && !shouldShowAgentAsk
             && phase == .idle
@@ -1193,7 +1248,7 @@ final class AppState {
     /// the gentle reminder — it's the immediate result of the user's action.
     var shouldShowUndeliveredBanner: Bool {
         guard let at = undeliveredTranscriptAt else { return false }
-        return Date().timeIntervalSince(at) < Self.undeliveredBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.undeliveredBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1203,7 +1258,7 @@ final class AppState {
     /// term. Same immediacy tier as the undelivered hint; sits just under it.
     var shouldShowLearnedBanner: Bool {
         guard let at = learnedTermAt, learnedTerm != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.learnedBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.learnedBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1217,7 +1272,7 @@ final class AppState {
     /// only this completion signal does.)
     var shouldShowCleanupReadyBanner: Bool {
         guard let at = cleanupModelReadyAt else { return false }
-        return Date().timeIntervalSince(at) < Self.cleanupReadyBannerDuration
+        return AppClock.now.timeIntervalSince(at) < Self.cleanupReadyBannerDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1231,7 +1286,7 @@ final class AppState {
     /// higher-priority action hints above it.
     var shouldShowDeliveredBeat: Bool {
         guard let at = deliveredAt else { return false }
-        return Date().timeIntervalSince(at) < Self.deliveredBeatDuration
+        return AppClock.now.timeIntervalSince(at) < Self.deliveredBeatDuration
             && phase == .idle
             && download == nil
             && preparingEngine == nil
@@ -1273,7 +1328,7 @@ final class AppState {
     /// redundant.
     var shouldShowPolishedBeat: Bool {
         guard let at = polishedAt, polishedText != nil else { return false }
-        return Date().timeIntervalSince(at) < Self.polishedBeatDuration
+        return AppClock.now.timeIntervalSince(at) < Self.polishedBeatDuration
             && phase == .idle
             && !isPolishing
             && download == nil
@@ -1307,30 +1362,17 @@ final class AppState {
     /// doubt the *dictation* surface wins, because it's the one reporting something
     /// the user is doing right now.
     var notchIsOccupied: Bool {
-        if phase != .idle { return true }
-        if download != nil || preparingEngine != nil { return true }
-        if approvals.pending != nil || shouldShowAgentDraft { return true }
-        if shouldShowAgentAsk || shouldShowAgentGlance || shouldShowAgentWorking
-            || shouldShowAgentReply { return true }
-        return shouldShowReminderTimePrompt
-            || shouldShowDueReminderBanner
-            || shouldShowCommandConfirmation
-            || shouldShowDaySummary
-            || shouldShowBluetoothBanner
-            || shouldShowMeetingBanner
-            || shouldShowUndeliveredBanner
-            || shouldShowAgentNudge
-            || shouldShowLearnedBanner
-            || shouldShowCleanupReadyBanner
-            || shouldShowReminder
-            || shouldShowDeliveredBeat
-            || shouldShowLiveTranscript
-            || shouldShowPolishedBeat
+        notchBand.blocksHover(in: self)
     }
 
     func resetTranscript() {
         transcript = TranscriptSnapshot()
     }
+
+    /// The pill view's two calls for `NotchWingHold`: the wing this frame needs, and the
+    /// bar closing. Both change nothing when the mark already holds.
+    func raiseNotchWing(to wing: CGFloat) { notchWingHold.raise(to: wing) }
+    func releaseNotchWing() { notchWingHold.release() }
 
     /// Prepend a new transcript to history, returning its id so a later
     /// background refinement can update the same entry (or `nil` if the text was
