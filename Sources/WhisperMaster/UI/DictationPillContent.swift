@@ -252,7 +252,19 @@ struct DictationPillContent: View {
     /// idle (`AppState.shouldShowReminder` already gates that).
     private var showReminder: Bool { notchBand == .reminder }
 
-    private var bandThickness: CGFloat {
+    /// The band's height: its content, and above it the strip that a display with no notch
+    /// keeps for the capture marks (`markStrip`).
+    private var bandThickness: CGFloat { bandContentThickness + markStrip }
+
+    /// With no notch the band has no dead-zone above it, so a band that shows a capture
+    /// mark starts its content below the marks. Zero on a notched display and on a band
+    /// with no mark (`NotchSurfaceLayout.markStrip`).
+    private var markStrip: CGFloat {
+        layout.markStrip(
+            for: geometry, showsMark: NotchCaptureMarks.marks(for: state) != NotchCaptureMarks.Marks())
+    }
+
+    private var bandContentThickness: CGFloat {
         if showApproval, let approval = state.approvals.pending {
             return NotchApprovalBanner.thickness(for: approval, banner: layout.bannerThickness)
         }
@@ -512,7 +524,7 @@ struct DictationPillContent: View {
             bottomCornerRadius: layout.bottomCornerRadius
         )
 
-        let marks = NotchCaptureMarks.marks(for: state, hasNotch: geometry.hasNotch)
+        let marks = NotchCaptureMarks.marks(for: state)
 
         Group {
             if isNotchRow {
@@ -525,15 +537,15 @@ struct DictationPillContent: View {
             } else {
                 VStack(spacing: 0) {
                     // Camera dead-zone — nothing renders behind the physical notch.
-                    // Non-hittable so clicks above the band fall through to the
-                    // menu bar.
+                    // With no notch, the strip the capture marks sit in. Non-hittable
+                    // so clicks above the band fall through to the menu bar.
                     Color.clear
-                        .frame(height: geometry.notchHeight)
+                        .frame(height: geometry.notchHeight + markStrip)
                         .allowsHitTesting(false)
 
                     band
                         .frame(maxWidth: .infinity)
-                        .frame(height: bandThickness)
+                        .frame(height: bandContentThickness)
                 }
             }
         }
