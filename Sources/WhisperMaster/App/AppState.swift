@@ -259,6 +259,8 @@ final class AppState {
     /// `NotesStore.restoreReminder`.
     var dueReminder: ReminderItem?
     var dueReminderAt: Date?
+    /// When a higher band first hid each timed banner (`holdTimedBanners`). No view reads it.
+    @ObservationIgnored var timedBannerHiddenAt: [NotchBand: Date] = [:]
     /// Whether the user has ticked the reminder off from the notch band. Held here
     /// rather than read back off `isCompleted` because ticking a *repeating*
     /// reminder rolls it to its next occurrence instead of completing it — the box
@@ -1089,9 +1091,10 @@ final class AppState {
     /// AppDelegate refresh loop reads this to hold the window open.
     /// The bands it defers to each either await a tap (the approval card) or hold
     /// something the user can't get back from anywhere else on screen (the undelivered
-    /// hint's Copy button). Because the clock pauses rather than running behind them,
-    /// both alerts get their turn instead of one eating the other. Nothing below them
-    /// outranks a reminder the user scheduled.
+    /// hint's Copy button), or are an agent surface the user is reading (the glance, the
+    /// working row, the reply). Because the clock pauses rather than running behind them
+    /// (`holdTimedBanners`), both alerts get their turn instead of one eating the other.
+    /// Nothing below them outranks a reminder the user scheduled.
     var canShowDueReminderBanner: Bool {
         phase == .idle
             && download == nil
@@ -1099,6 +1102,9 @@ final class AppState {
             && approvals.pending == nil
             && !shouldShowAgentAsk
             && !shouldShowAgentDraft
+            && !shouldShowAgentGlance
+            && !shouldShowAgentWorking
+            && !shouldShowAgentReply
             && !shouldShowUndeliveredBanner
     }
 

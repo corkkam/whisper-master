@@ -225,8 +225,7 @@ extension NotchBand {
 
     /// A place where the old lists disagreed with each other or with the band that won. Each keeps
     /// its old answer, so the move to one table changed no behaviour. `NotchBandTests` names each
-    /// one and holds the old copy of every list against the table. Whether to fix one is a
-    /// decision for a later change.
+    /// one and pins it. Whether to fix one is a decision for a later change.
     enum Exception: CaseIterable {
         /// The delivered beat is live under a banner. `isNotchRow` let that beat pull the banner
         /// into the menu-bar row, so the card drew at row height. Form only.
@@ -269,5 +268,67 @@ extension AppState {
     var notchWindowTakesClicks: Bool {
         notchBand.isInteractive(in: self)
             || NotchBand.Exception.windowOnly.contains { $0.applies(in: self) }
+    }
+
+    /// A banner on a clock: its `at` stamp, its window, how long it may wait hidden, and what
+    /// ends it.
+    struct TimedBanner {
+        let band: NotchBand
+        let at: ReferenceWritableKeyPath<AppState, Date?>
+        let window: @MainActor (AppState) -> TimeInterval
+        /// Hidden longer than this, the banner is dropped. Nil: never dropped.
+        let dropAfter: TimeInterval?
+        let clear: @MainActor (AppState) -> Void
+    }
+
+    /// The banners the hold rule covers. A new timed band is one entry.
+    static let timedBanners: [TimedBanner] = [
+        // Never dropped: the person set it for this moment, and the band is its whole delivery.
+        TimedBanner(band: .dueReminder, at: \.dueReminderAt, window: { $0.dueReminderWindow },
+                    dropAfter: nil) {
+            $0.dueReminder = nil
+            $0.dueReminderAt = nil
+            $0.dueReminderCompleted = false
+        },
+        TimedBanner(band: .commandConfirmation, at: \.commandConfirmationAt,
+                    window: { $0.commandConfirmationWindow }, dropAfter: 30) {
+            $0.commandConfirmation = nil
+            $0.commandConfirmationAt = nil
+        },
+        // After 5 minutes its "next event" time is stale.
+        TimedBanner(band: .daySummary, at: \.daySummaryAt, window: { $0.daySummaryWindow },
+                    dropAfter: 5 * 60) {
+            $0.activeDaySummary = nil
+            $0.daySummaryAt = nil
+            $0.daySummaryWasSpoken = false
+        },
+    ]
+
+    /// The hold rule, run on the 0.5 s tick (`AppDelegate`). A timed banner that a higher band
+    /// hides keeps its clock: its `at` moves with the time, so it shows its full window when it
+    /// comes back, and it is dropped once it has waited longer than `dropAfter`. A clock that ran
+    /// out on screen ends the banner. One that ran out between two ticks while it was hidden (the
+    /// Mac slept) is still hidden, and the next tick asks the resolver again.
+    func holdTimedBanners() {
+        let now = AppClock.now
+        for banner in Self.timedBanners {
+            let hiddenAt = timedBannerHiddenAt[banner.band]
+            guard let at = self[keyPath: banner.at] else {
+                if hiddenAt != nil { timedBannerHiddenAt[banner.band] = nil }
+                continue
+            }
+            let clockOut = now.timeIntervalSince(at) >= banner.window(self)
+            let hidden = clockOut ? hiddenAt != nil : notchBand != banner.band
+            if !hidden {
+                if hiddenAt != nil { timedBannerHiddenAt[banner.band] = nil }
+                if clockOut { banner.clear(self) }
+            } else if let limit = banner.dropAfter, now.timeIntervalSince(hiddenAt ?? now) > limit {
+                timedBannerHiddenAt[banner.band] = nil
+                banner.clear(self)
+            } else {
+                if hiddenAt == nil { timedBannerHiddenAt[banner.band] = now }
+                self[keyPath: banner.at] = now
+            }
+        }
     }
 }

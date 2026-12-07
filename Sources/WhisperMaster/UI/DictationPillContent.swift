@@ -56,8 +56,9 @@ struct DictationPillContent: View {
     /// A reminder that has come due — the app's own scheduled alert, which lands
     /// here rather than in Notification Centre. Outranks every hint below it: the
     /// user set it for a moment, and this band is the whole of its delivery.
-    /// (`AppState.canShowDueReminderBanner` already yields it to the approval card
-    /// and the undelivered hint, and pauses its clock while it does.)
+    /// (`AppState.canShowDueReminderBanner` already yields it to the approval card,
+    /// the agent bands and the undelivered hint, and `AppState.holdTimedBanners`
+    /// pauses its clock while it does.)
     private var showDueReminder: Bool { notchBand == .dueReminder }
 
     /// The "note saved / reminder set" confirmation after a spoken command routed

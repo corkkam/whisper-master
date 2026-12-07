@@ -1,17 +1,16 @@
 import XCTest
 @testable import WhisperMaster
 
-/// `NotchBand` against a copy of the old lists.
+/// `NotchBand`: the one table, and the clock of the timed banners.
 ///
 /// The notch used to decide what it showed in six places that were kept in step by hand: the
 /// `show*` chain in `DictationPillContent`, `isNotchRow`, `surfaceKind`, `isExpanded`, the hit-test
-/// list, the window's `setInteractive` list in `AppDelegate`, and `AppState.notchIsOccupied`. The
-/// `Legacy` struct below is a verbatim copy of that code. For every single rung and every pair of
-/// rungs, the table has to give the same winner, form, width, clicks (the view's and the window's),
-/// hover answer and expansion. Where the old lists disagreed, the table keeps the old answer and the
-/// disagreement is a named `NotchBand.Exception`, pinned by its own test.
-///
-/// The next change deletes `Legacy`.
+/// list, the window's `setInteractive` list in `AppDelegate`, and `AppState.notchIsOccupied`. A
+/// verbatim copy of that code was held against the table for every rung and every pair of rungs,
+/// until the band timing change deleted it. What it proved stays here in the table's own terms:
+/// what each rung alone gives (`alone`, taken from the old lists), and each place where the old
+/// lists disagreed as a named `NotchBand.Exception`: every pair leaves the table only through one,
+/// every exception is reached by a pair, and each is pinned by its own test.
 @MainActor
 final class NotchBandTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -203,37 +202,35 @@ final class NotchBandTests: XCTestCase {
             occupied: state.notchIsOccupied, expanded: band.isExpanded(in: state))
     }
 
-    /// Builds a state from the rungs, in order, and holds the table against the old copy. Returns
-    /// the exceptions the state exercised, and appends a line to `problems` for each mismatch.
+    /// Builds a state from the rungs, in order. Returns its values and the exceptions it exercised,
+    /// and appends a line to `problems` where the form leaves the table or the window leaves the
+    /// band with no exception that names it.
     private func check(
         _ rungs: [Rung], hidePillWhenIdle: Bool, problems: inout [String]
-    ) -> Set<NotchBand.Exception> {
+    ) -> (Values, Set<NotchBand.Exception>) {
         let state = AppState()
         state.hidePillWhenIdle = hidePillWhenIdle
         for rung in rungs { rung.apply(state) }
         let label = rungs.map(\.name).joined(separator: " + ")
             + (hidePillWhenIdle ? " (hidden at idle)" : "")
-        let old = Legacy(state: state).values
-        let new = table(state)
-        if old != new { problems.append("\(label)\n    old: \(old)\n    new: \(new)") }
+        let values = table(state)
 
         var exercised = Set<NotchBand.Exception>()
-        let tableForm = new.winner.row.form
-        if old.form != tableForm {
+        if values.form != values.winner.row.form {
             if NotchBand.Exception.deliveredBeatPullsBannerIntoRow.applies(in: state) {
                 exercised.insert(.deliveredBeatPullsBannerIntoRow)
             } else {
                 problems.append("\(label): the form differs from the table and no exception names it")
             }
         }
-        if old.windowClicks != old.viewClicks {
+        if values.windowClicks != values.viewClicks {
             let named = NotchBand.Exception.windowOnly.filter { $0.applies(in: state) }
-            if old.viewClicks || named.isEmpty {
-                problems.append("\(label): the old lists disagree and no exception names it")
+            if values.viewClicks || named.isEmpty {
+                problems.append("\(label): the window and the band disagree and no exception names it")
             }
             exercised.formUnion(named)
         }
-        return exercised
+        return (values, exercised)
     }
 
     private func report(_ problems: [String]) {
@@ -244,22 +241,70 @@ final class NotchBandTests: XCTestCase {
 
     func testEveryRungHasATestState() {
         XCTAssertEqual(Set(rungs.map(\.band)), Set(NotchBand.allCases))
+        XCTAssertEqual(Set(rungs.map(\.name)), Set(alone.keys))
     }
 
-    func testEveryRungAloneWinsAsTheTableSaysAndMatchesTheOldChain() {
+    /// What each rung alone gives, taken from the old lists before they were deleted: form, width,
+    /// clicks (the band's and the window's agree for every rung alone), whether the notch is
+    /// occupied, and whether the band drops down (`unless hidden`: not at idle with
+    /// `hidePillWhenIdle`).
+    private let alone: [String: String] = [
+        "approval": "band wide clicks occupied expanded",
+        "agent ask": "band wide clicks occupied expanded",
+        "agent ask from Shed": "band wide clicks occupied expanded",
+        "agent ask from Crew": "band wide clicks occupied expanded",
+        "draft": "band wide clicks occupied expanded",
+        "agent glance": "band wide clicks occupied expanded",
+        "agent working": "row wide clicks occupied expanded",
+        "agent reply": "band wide clicks occupied expanded",
+        "due reminder": "band banner clicks occupied expanded",
+        "confirmation": "band banner clicks occupied expanded",
+        "confirmation without a tap target": "band banner occupied expanded",
+        "day summary": "band banner occupied expanded",
+        "long answer": "band banner clicks occupied expanded",
+        "undelivered": "band banner clicks occupied expanded",
+        "agent nudge": "band banner clicks occupied expanded",
+        "learned word": "band banner occupied expanded",
+        "cleanup ready": "band banner occupied expanded",
+        "meeting offer": "band banner clicks occupied expanded",
+        "bluetooth": "band banner clicks occupied expanded",
+        "gentle reminder": "band banner occupied expanded",
+        "download": "band banner occupied expanded unless hidden",
+        "failed": "band banner occupied expanded",
+        "polished": "band wide occupied expanded",
+        "listening": "row wide occupied expanded",
+        "polishing": "row wide occupied expanded",
+        "preparing the engine": "row wide occupied expanded unless hidden",
+        "stopping": "row wide occupied expanded",
+        "preparing models": "row wide occupied expanded",
+        "delivered": "row wide occupied expanded",
+        "ready notice": "band banner expanded",
+        "Shed working": "row wide expanded",
+        "day item with a control": "row wide clicks expanded",
+        "day item without a control": "row wide expanded",
+        "capture at rest": "row glyph expanded",
+        "idle": "row wide",
+    ]
+
+    func testEveryRungAloneWinsAndGivesWhatTheOldListsGave() {
         var problems: [String] = []
         for rung in rungs {
-            for hidden in [true, false] {
-                _ = check([rung], hidePillWhenIdle: hidden, problems: &problems)
-            }
-            let state = AppState()
-            rung.apply(state)
-            XCTAssertEqual(state.notchBand, rung.band, rung.name)
+            let (shown, _) = check([rung], hidePillWhenIdle: false, problems: &problems)
+            let (hidden, _) = check([rung], hidePillWhenIdle: true, problems: &problems)
+            XCTAssertEqual(shown.winner, rung.band, rung.name)
+            XCTAssertEqual(shown.viewClicks, shown.windowClicks, rung.name)
+            var words = ["\(shown.form)", "\(shown.width)"]
+            if shown.viewClicks { words.append("clicks") }
+            if shown.occupied { words.append("occupied") }
+            if shown.expanded { words.append(hidden.expanded ? "expanded" : "expanded unless hidden") }
+            XCTAssertEqual(words.joined(separator: " "), alone[rung.name], rung.name)
         }
         report(problems)
     }
 
-    func testEveryPairOfRungsMatchesTheOldChainInBothOrders() {
+    /// Both orders, because two rungs that seed the same agent controller build two states: the
+    /// second seed replaces the first.
+    func testEveryPairOfRungsLeavesTheTableOnlyThroughANamedException() {
         var problems: [String] = []
         var exercised = Set<NotchBand.Exception>()
         let all = rungs
@@ -267,7 +312,7 @@ final class NotchBandTests: XCTestCase {
             for j in all.indices where j > i {
                 for order in [[all[i], all[j]], [all[j], all[i]]] {
                     for hidden in [true, false] {
-                        exercised.formUnion(check(order, hidePillWhenIdle: hidden, problems: &problems))
+                        exercised.formUnion(check(order, hidePillWhenIdle: hidden, problems: &problems).1)
                     }
                 }
             }
@@ -289,7 +334,6 @@ final class NotchBandTests: XCTestCase {
         let s = state(["learned word", "delivered"])
         XCTAssertEqual(s.notchBand, .learned)
         XCTAssertEqual(NotchBand.learned.row.form, .band)
-        XCTAssertEqual(Legacy(state: s).values.form, .row)
         XCTAssertEqual(s.notchBand.form(in: s), .row)
         XCTAssertTrue(NotchBand.Exception.deliveredBeatPullsBannerIntoRow.applies(in: s))
         XCTAssertEqual(state(["learned word"]).notchBand.form(in: state(["learned word"])), .band)
@@ -297,9 +341,6 @@ final class NotchBandTests: XCTestCase {
 
     func testTheWindowTakesTheDayControlWhileABandHidesIt() {
         let s = state(["learned word", "day item with a control"])
-        let old = Legacy(state: s).values
-        XCTAssertTrue(old.windowClicks)
-        XCTAssertFalse(old.viewClicks)
         XCTAssertFalse(s.notchBand.isInteractive(in: s))
         XCTAssertTrue(s.notchWindowTakesClicks)
         XCTAssertTrue(NotchBand.Exception.dayControlHiddenByBand.applies(in: s))
@@ -308,10 +349,7 @@ final class NotchBandTests: XCTestCase {
     func testTheWindowTakesClicksForAnUndeliveredHintBehindAQuietBand() {
         for quiet in ["confirmation without a tap target", "day summary"] {
             let s = state([quiet, "undelivered"])
-            let old = Legacy(state: s).values
             XCTAssertNotEqual(s.notchBand, .undelivered, quiet)
-            XCTAssertTrue(old.windowClicks, quiet)
-            XCTAssertFalse(old.viewClicks, quiet)
             XCTAssertFalse(s.notchBand.isInteractive(in: s), quiet)
             XCTAssertTrue(s.notchWindowTakesClicks, quiet)
             XCTAssertTrue(NotchBand.Exception.undeliveredHiddenByQuietBand.applies(in: s), quiet)
@@ -321,10 +359,7 @@ final class NotchBandTests: XCTestCase {
     func testTheWindowTakesClicksForTheBluetoothHintBehindAQuietBand() {
         for quiet in ["learned word", "cleanup ready"] {
             let s = state([quiet, "bluetooth"])
-            let old = Legacy(state: s).values
             XCTAssertNotEqual(s.notchBand, .bluetooth, quiet)
-            XCTAssertTrue(old.windowClicks, quiet)
-            XCTAssertFalse(old.viewClicks, quiet)
             XCTAssertFalse(s.notchBand.isInteractive(in: s), quiet)
             XCTAssertTrue(s.notchWindowTakesClicks, quiet)
             XCTAssertTrue(NotchBand.Exception.bluetoothHiddenByQuietBand.applies(in: s), quiet)
@@ -339,256 +374,105 @@ final class NotchBandTests: XCTestCase {
         XCTAssertTrue(s.notchIsOccupied)
     }
 
-    // MARK: - The old code, verbatim
+    // MARK: - Timing
 
-    /// A copy of the old `DictationPillContent` chain, `AppDelegate.setInteractive` list and
-    /// `AppState.notchIsOccupied`, taken before the table replaced them. Do not edit it to follow
-    /// the table: it is the reference. The one change is the term for the reminder-time prompt,
-    /// which was deleted as dead code: nothing ever set `pendingReminderPrompt`.
-    @MainActor
-    private struct Legacy {
-        let state: AppState
-        let layout = NotchSurfaceLayout()
-        let geometry = NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512)
+    /// The window's clicks follow the band in the step that changes it, with no 0.5 s tick between.
+    func testClicksChangeInTheSameStepAsTheBand() async {
+        let s = AppState()
+        let window = DictationPillWindow(state: s)
+        XCTAssertFalse(window.takesClicks)
 
-        var isFailed: Bool {
-            if case .failed = state.phase { return true }
-            return false
+        s.bluetoothInputActive = true
+        for _ in 0..<10 where !window.takesClicks { await Task.yield() }
+        XCTAssertTrue(window.takesClicks, "the band that takes a click dropped, and the window did not follow")
+
+        s.bluetoothInputActive = false
+        for _ in 0..<10 where window.takesClicks { await Task.yield() }
+        XCTAssertFalse(window.takesClicks, "the band retracted, and the window still takes the menu bar's clicks")
+    }
+
+    /// Runs the tick's hold rule every 0.5 s, from `from` to `to` seconds after `now`.
+    private func tick(_ state: AppState, from: TimeInterval, to: TimeInterval) {
+        for t in stride(from: from, through: to, by: 0.5) {
+            AppClock.pinned = now.addingTimeInterval(t)
+            state.holdTimedBanners()
         }
+    }
 
-        var showDueReminder: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && state.shouldShowDueReminderBanner }
+    /// A reminder that comes due during a 30 s agent reply still shows its full 8 s afterward.
+    func testAReminderDueDuringAnAgentReplyShowsItsFullTimeAfterward() {
+        let s = state(["agent reply", "due reminder"])
+        XCTAssertEqual(s.notchBand, .agentReply)
+        XCTAssertFalse(s.canShowDueReminderBanner)
+        tick(s, from: 0.5, to: 30)
+        s.agents.closeGlance()
+        XCTAssertEqual(s.notchBand, .dueReminder)
+        tick(s, from: 30.5, to: 37.5)
+        XCTAssertEqual(s.notchBand, .dueReminder)
+        tick(s, from: 38, to: 38)
+        XCTAssertNil(s.dueReminder)
+    }
 
-        var showCommandConfirmation: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && state.shouldShowCommandConfirmation }
-
-        var showDaySummary: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && state.shouldShowDaySummary }
-
-        var showApproval: Bool { state.approvals.pending != nil }
-
-        var showAgentAsk: Bool { state.shouldShowAgentAsk }
-
-        var showAgentGlance: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentGlance }
-
-        var showDraft: Bool { state.shouldShowAgentDraft }
-
-        var showAgentWorking: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentWorking }
-
-        var showShedWorking: Bool {
-            state.agents.shed.hasRunning && !bandIsBanner && !isFailed && state.download == nil
-                && !state.shouldShowLiveTranscript && !state.shouldShowPolishedBeat
-                && !state.shouldShowDeliveredBeat && !state.shouldShowReadyNotice
-                && state.preparingEngine == nil && state.phase == .idle
+    /// A timed banner that a higher band hides keeps its clock, and shows its full time afterward.
+    func testATimedBannerThatAHigherBandHidesKeepsItsClock() {
+        let idle: (AppState) -> Void = { $0.phase = .idle }
+        let closeAgent: (AppState) -> Void = { $0.agents.closeGlance() }
+        let cases: [(banner: String, band: NotchBand, window: TimeInterval, hider: String, reveal: (AppState) -> Void)] = [
+            ("due reminder", .dueReminder, AppState.dueReminderBannerDuration, "listening", idle),
+            ("due reminder", .dueReminder, AppState.dueReminderBannerDuration, "agent glance", closeAgent),
+            ("due reminder", .dueReminder, AppState.dueReminderBannerDuration, "agent working", closeAgent),
+            ("confirmation", .commandConfirmation, AppState.commandConfirmationDuration, "listening", idle),
+            ("day summary", .daySummary, AppState.daySummaryDuration, "listening", idle),
+        ]
+        for c in cases {
+            AppClock.pinned = now
+            let s = state([c.hider, c.banner])
+            let label = "\(c.banner) under \(c.hider)"
+            XCTAssertNotEqual(s.notchBand, c.band, label)
+            tick(s, from: 0.5, to: 20)
+            c.reveal(s)
+            XCTAssertEqual(s.notchBand, c.band, label)
+            tick(s, from: 20.5, to: 20 + c.window - 0.5)
+            XCTAssertEqual(s.notchBand, c.band, label)
+            tick(s, from: 20 + c.window, to: 20 + c.window)
+            XCTAssertNotEqual(s.notchBand, c.band, label)
         }
+    }
 
-        var showAgentReply: Bool { !showAgentAsk && !showDraft && state.shouldShowAgentReply }
+    /// A command confirmation hidden for more than 30 s is dropped: it reports a moment that has passed.
+    func testAConfirmationHiddenForMoreThan30sIsDropped() {
+        let s = state(["listening", "confirmation"])
+        tick(s, from: 0, to: 30)
+        XCTAssertNotNil(s.commandConfirmation)
+        tick(s, from: 30.5, to: 30.5)
+        XCTAssertNil(s.commandConfirmation)
+        s.phase = .idle
+        XCTAssertNotEqual(s.notchBand, .commandConfirmation)
+    }
 
-        var nowItem: NowItem? {
-            guard state.nowSurfaceEnabled else { return nil }
-            return state.now.item(capturing: holdsCapture)
-        }
+    /// A day answer hidden for more than 5 minutes is dropped: its "next event" time is stale.
+    func testADayAnswerHiddenForMoreThan5MinutesIsDropped() {
+        let s = state(["listening", "day summary"])
+        tick(s, from: 0, to: 300)
+        XCTAssertNotNil(s.activeDaySummary)
+        tick(s, from: 300.5, to: 300.5)
+        XCTAssertNil(s.activeDaySummary)
+        s.phase = .idle
+        XCTAssertNotEqual(s.notchBand, .daySummary)
+    }
 
-        var holdsCapture: Bool { state.meetings.holdsCapture }
-
-        var showCaptureOnly: Bool {
-            holdsCapture && !showShedWorking && !bandIsBanner && !isFailed && state.download == nil
-                && !hasContent && !showsReadyNotice
-        }
-
-        var showAmbientOnly: Bool {
-            nowItem != nil && !showShedWorking && !bandIsBanner && !isFailed && state.download == nil
-                && !state.shouldShowLiveTranscript && !state.shouldShowPolishedBeat
-                && !state.shouldShowDeliveredBeat && !state.shouldShowReadyNotice
-                && state.preparingEngine == nil && state.phase == .idle
-        }
-
-        var showUndelivered: Bool { !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showCommandConfirmation && !showDaySummary && state.shouldShowUndeliveredBanner }
-
-        var showAgentNudge: Bool { state.shouldShowAgentNudge }
-
-        var showLearned: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && state.shouldShowLearnedBanner }
-
-        var showCleanupReady: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && state.shouldShowCleanupReadyBanner }
-
-        var showMeeting: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && state.shouldShowMeetingBanner }
-
-        var showBanner: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && !showMeeting && state.shouldShowBluetoothBanner }
-
-        var showReminder: Bool { !showAgentNudge && !showApproval && !showAgentAsk && !showDraft && !showAgentGlance && !showAgentWorking && !showAgentReply && !showDueReminder && !showCommandConfirmation && !showDaySummary && !showUndelivered && !showLearned && !showCleanupReady && !showMeeting && !showBanner && state.shouldShowReminder }
-
-        var isNotchRow: Bool {
-            if showAgentWorking || showShedWorking { return true }
-            if showAmbientOnly || showCaptureOnly { return true }
-            if showsReadyNotice { return false }
-            guard bandIsDictation || isDeliveredBadge else { return false }
-            return transcriptModel.isEmpty
-        }
-
-        var bandIsBanner: Bool {
-            showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentWorking || showAgentReply || showDueReminder || showCommandConfirmation || showDaySummary || showUndelivered
-                || showAgentNudge || showLearned || showCleanupReady || showMeeting || showBanner || showReminder
-        }
-
-        var bandIsDictation: Bool {
-            !bandIsBanner && !isFailed && state.download == nil
-        }
-
-        var activity: NotchActivity {
-            return bandIsBanner ? .idle : NotchActivity.resolve(from: state)
-        }
-
-        var showsReadyNotice: Bool { activity == .readyNotice }
-
-        var transcriptModel: NotchTranscriptModel {
-            guard bandIsDictation,
-                  state.shouldShowPolishedBeat,
-                  let polished = state.polishedText
-            else { return NotchTranscriptModel() }
-            return .resolve(
-                confirmed: polished,
-                partial: "",
-                width: NotchTranscriptRow.textWidth(
-                    surfaceWidth: layout.surfaceWidth(for: geometry, .wide))
-            )
-        }
-
-        var surfaceKind: NotchSurfaceWidth {
-            if showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentWorking
-                || showAgentReply { return .wide }
-            if showAmbientOnly || showShedWorking { return .wide }
-            if showCaptureOnly { return .glyph }
-            guard bandIsDictation, !showsReadyNotice else { return .banner }
-            return .wide
-        }
-
-        var isDeliveredBadge: Bool {
-            !state.shouldShowLiveTranscript
-                && !state.shouldShowPolishedBeat
-                && state.preparingEngine == nil
-                && state.shouldShowDeliveredBeat
-        }
-
-        var isExpanded: Bool {
-            if showApproval
-                || showAgentAsk
-                || showDraft
-                || showAgentGlance
-                || showAgentWorking
-                || showAgentReply
-                || showDueReminder || showCommandConfirmation || showDaySummary || showUndelivered
-                || showAgentNudge || showLearned || showCleanupReady || showMeeting || showBanner || showReminder
-                || state.shouldShowDeliveredBeat || state.shouldShowLiveTranscript
-                || state.shouldShowPolishedBeat || showsReadyNotice { return true }
-            if showAmbientOnly || showShedWorking || showCaptureOnly { return true }
-            guard hasContent else { return false }
-            if state.phase == .idle && state.hidePillWhenIdle { return false }
-            return true
-        }
-
-        var hasContent: Bool {
-            if showAmbientOnly { return true }
-            if state.download != nil || state.preparingEngine != nil { return true }
-            if state.shouldShowDeliveredBeat { return true }
-            if state.shouldShowLiveTranscript || state.shouldShowPolishedBeat { return true }
-            switch state.phase {
-            case .recording, .preparingModels, .stopping, .failed: return true
-            case .idle: return false
-            }
-        }
-
-        var ambientSlotExists: Bool { nowItem != nil && (isNotchRow || showAmbientOnly) }
-
-        var hasAnswerDocument: Bool {
-            showDaySummary && state.shouldShowExpandedAnswer && state.activeDaySummary?.headline != nil
-        }
-
-        /// `DictationPillContent`'s `.allowsHitTesting` list.
-        var viewClicks: Bool {
-            showApproval || showAgentAsk || showDraft || showAgentGlance || showAgentReply || showAgentWorking
-                || showAgentNudge || showMeeting || showBanner
-                || (showCommandConfirmation && state.commandConfirmationTarget != .none)
-                || showUndelivered || showDueReminder || hasAnswerDocument
-                || (ambientSlotExists && state.ambientRowTakesClicks)
-        }
-
-        /// `AppDelegate`'s `setInteractive` list.
-        var windowClicks: Bool {
-            state.ambientRowTakesClicks
-                || state.approvals.pending != nil
-                || state.shouldShowAgentDraft
-                || state.shouldShowAgentNudge
-                || state.shouldShowAgentAsk
-                || state.shouldShowAgentGlance
-                || state.shouldShowAgentReply
-                || state.shouldShowAgentWorking
-                || state.shouldShowBluetoothBanner
-                || state.shouldShowMeetingBanner
-                || (state.shouldShowCommandConfirmation && state.commandConfirmationTarget != .none)
-                || state.shouldShowDueReminderBanner
-                || state.shouldShowUndeliveredBanner
-                || state.shouldShowExpandedAnswer
-        }
-
-        /// `AppState.notchIsOccupied`.
-        var occupied: Bool {
-            if state.phase != .idle { return true }
-            if state.download != nil || state.preparingEngine != nil { return true }
-            if state.approvals.pending != nil || state.shouldShowAgentDraft { return true }
-            if state.shouldShowAgentAsk || state.shouldShowAgentGlance || state.shouldShowAgentWorking
-                || state.shouldShowAgentReply { return true }
-            return state.shouldShowDueReminderBanner
-                || state.shouldShowCommandConfirmation
-                || state.shouldShowDaySummary
-                || state.shouldShowBluetoothBanner
-                || state.shouldShowMeetingBanner
-                || state.shouldShowUndeliveredBanner
-                || state.shouldShowAgentNudge
-                || state.shouldShowLearnedBanner
-                || state.shouldShowCleanupReadyBanner
-                || state.shouldShowReminder
-                || state.shouldShowDeliveredBeat
-                || state.shouldShowLiveTranscript
-                || state.shouldShowPolishedBeat
-        }
-
-        /// The band the old view drew, in the order of its `band` builder.
-        var winner: NotchBand {
-            if showApproval { return .approval }
-            if showAgentAsk { return .agentAsk }
-            if showDraft { return .draft }
-            if showAgentWorking { return .agentWorking }
-            if showAgentReply { return .agentReply }
-            if showAgentGlance { return .agentGlance }
-            if showDueReminder { return .dueReminder }
-            if showCommandConfirmation { return .commandConfirmation }
-            if showDaySummary { return .daySummary }
-            if showAgentNudge { return .agentNudge }
-            if showUndelivered { return .undelivered }
-            if showLearned { return .learned }
-            if showCleanupReady { return .cleanupReady }
-            if showMeeting { return .meeting }
-            if showBanner { return .bluetooth }
-            if showReminder { return .reminder }
-            if showShedWorking { return .shedWorking }
-            if showAmbientOnly { return .ambient }
-            if showCaptureOnly { return .captureOnly }
-            // `DictationStatusView`'s branches.
-            switch activity {
-            case .preparing: return state.download != nil ? .download : .preparing
-            case .failed: return .failed
-            case .polished: return .polished
-            case .listening: return .listening
-            case .polishing: return .polishing
-            case .transcribing: return .transcribing
-            case .delivered: return .delivered
-            case .readyNotice: return .readyNotice
-            case .idle: return .idle
-            }
-        }
-
-        var values: Values {
-            Values(
-                winner: winner, form: isNotchRow ? .row : .band, width: surfaceKind,
-                viewClicks: viewClicks, windowClicks: windowClicks, occupied: occupied,
-                expanded: isExpanded)
-        }
+    /// A hidden due reminder is never dropped, not after ten minutes and not across an hour the Mac
+    /// slept with no tick. It shows its full 8 s once the notch is free.
+    func testAHiddenDueReminderIsNeverDropped() {
+        let s = state(["listening", "due reminder"])
+        tick(s, from: 0, to: 600)
+        tick(s, from: 4200, to: 4200)
+        XCTAssertNotNil(s.dueReminder)
+        s.phase = .idle
+        XCTAssertEqual(s.notchBand, .dueReminder)
+        tick(s, from: 4200.5, to: 4207.5)
+        XCTAssertEqual(s.notchBand, .dueReminder)
+        tick(s, from: 4208, to: 4208)
+        XCTAssertNil(s.dueReminder)
     }
 }
