@@ -84,11 +84,7 @@ struct NotchAgentPanel: View {
                     textGivesWayToTrailing: true,
                     subtitle: { Text("Too long for the notch · answer in kunai") },
                     trailing: {
-                        Button("Skip") { onAnswer(primary, []) }
-                            .buttonStyle(.plain)
-                            .font(Typography.notchCaption)
-                            .foregroundStyle(Theme.Notch.textTertiary)
-                            .pointerCursor()
+                        NotchButton("Skip") { onAnswer(primary, []) }
                     })
             }
         }
@@ -97,16 +93,42 @@ struct NotchAgentPanel: View {
     /// Height of the ambient context row.
     static let contextRowHeight: CGFloat = 34
 
+    /// The approval card's own metrics, pinned like the choice card's: the band's height
+    /// is decided before the card lays out.
+    enum Metrics {
+        /// One caption line of the payload. The banner already holds the title and the
+        /// codebase; each payload line is charged on top of it.
+        static let payloadLineHeight: CGFloat = NotchPayloadText.lineHeight
+        /// Lines the payload shows before it scrolls.
+        static let maxPayloadLines = ApprovalCopy.maxVisibleScrollLines
+    }
+
+    /// Lines the payload takes: the estimate on the wide card, at most
+    /// `Metrics.maxPayloadLines`, and then it scrolls. The estimate sets only the height.
+    static func payloadLines(of approval: AgentApproval) -> Int {
+        min(Metrics.maxPayloadLines, max(1, ApprovalCopy.estimatedLines(approval.payload)))
+    }
+
+    /// The approval band: the banner, and a line more for each line of the payload. A
+    /// card with no payload (any tool but a command or a link) is the banner alone.
+    static func approvalThickness(_ approval: AgentApproval, banner: CGFloat) -> CGFloat {
+        guard approval.showsPayload else { return banner }
+        return banner + CGFloat(payloadLines(of: approval)) * Metrics.payloadLineHeight
+    }
+
     /// The tallest this band can ever be: the fullest choice card (four options,
-    /// multi-select, so it carries a Send) plus the context row.
+    /// multi-select, so it carries a Send) or an approval with a full payload, plus the
+    /// context row.
     ///
     /// `NotchSurfaceLayout.maxBandThickness` reads this. The panel is sized once at
     /// window creation, so a band taller than its panel is clipped by its own
     /// window — the same trap `maxStateLabelWing` exists for on the width axis.
-    static let maxThickness: CGFloat =
+    static func maxThickness(banner: CGFloat) -> CGFloat {
         max(NotchAgentChoiceCard.Metrics.height(optionCount: AgentChoice.maxVisibleOptions),
-            NotchShedChoiceCard.Metrics.height)
+            NotchShedChoiceCard.Metrics.height,
+            banner + CGFloat(Metrics.maxPayloadLines) * Metrics.payloadLineHeight)
         + contextRowHeight
+    }
 
     /// How tall the whole band needs to be for a given ask.
     ///
@@ -116,8 +138,8 @@ struct NotchAgentPanel: View {
     static func thickness(for ask: AgentAsk, otherSessions: Int, banner: CGFloat) -> CGFloat {
         let base: CGFloat
         switch ask {
-        case .approval:
-            base = banner
+        case .approval(let approval):
+            base = approvalThickness(approval, banner: banner)
         case .choice(let choice) where choice.isShed:
             base = NotchShedChoiceCard.Metrics.height
         case .choice(let choice):

@@ -365,10 +365,64 @@ final class ApprovalCopyTests: XCTestCase {
     /// The live card fades its foot only while text is below the visible area, with
     /// half a point of slack for rounding.
     func testTheFootFadesOnlyWhileTextIsBelow() {
-        XCTAssertFalse(NotchApprovalBanner.hasMoreBelow(contentBottom: 56, visibleHeight: 56))
-        XCTAssertFalse(NotchApprovalBanner.hasMoreBelow(contentBottom: 51, visibleHeight: 56))
-        XCTAssertTrue(NotchApprovalBanner.hasMoreBelow(contentBottom: 70, visibleHeight: 56))
-        XCTAssertFalse(NotchApprovalBanner.hasMoreBelow(contentBottom: 56.4, visibleHeight: 56))
+        XCTAssertFalse(NotchPayloadText.hasMoreBelow(contentBottom: 56, visibleHeight: 56))
+        XCTAssertFalse(NotchPayloadText.hasMoreBelow(contentBottom: 51, visibleHeight: 56))
+        XCTAssertTrue(NotchPayloadText.hasMoreBelow(contentBottom: 70, visibleHeight: 56))
+        XCTAssertFalse(NotchPayloadText.hasMoreBelow(contentBottom: 56.4, visibleHeight: 56))
+    }
+
+    // MARK: - Every write scrolls but a short closed list
+
+    /// A message and an event's title are what the person approves, and the one-line
+    /// card cut both at the tail. Only the short closed list wraps: an app, a link and a
+    /// calendar edit.
+    func testEveryWriteScrollsExceptTheShortClosedList() {
+        for tool in ["send_message", "create_calendar_event", "create_note", "create_reminder",
+                     "reply_message", "send_mail", "reply_mail", "open_file", "archive_thread",
+                     DelegateToolCatalog.delegateTask.name, "mcp_weather_get_forecast"] {
+            XCTAssertTrue(ApprovalCopy.scrollsDetail(tool: tool), tool)
+        }
+        for tool in ["open_app", "open_url", "update_calendar_event", "delete_calendar_event"] {
+            XCTAssertFalse(ApprovalCopy.scrollsDetail(tool: tool), tool)
+        }
+    }
+
+    /// A long message shows in full: four lines, then it scrolls, in a band the panel
+    /// (sized once) fits, and the card reserves the lines it will draw.
+    func testALongMessageScrollsInsideThePanel() {
+        let message = PendingApproval(
+            tool: "send_message", instanceID: UUID(), instanceLabel: "Work", target: "#general",
+            arguments: ["channel": "#general", "text": String(repeating: "word ", count: 200)])
+        XCTAssertTrue(message.scrollsDetail)
+        XCTAssertEqual(message.detailLines, ApprovalCopy.maxVisibleScrollLines)
+        XCTAssertTrue(NotchPayloadText.overflows(message.detail, lines: message.detailLines))
+        let layout = NotchSurfaceLayout()
+        let tall = NotchApprovalBanner.thickness(for: message, banner: layout.bannerThickness)
+        XCTAssertEqual(tall, layout.bannerThickness + 3 * NotchApprovalBanner.warningLineHeight)
+        let geometry = NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512)
+        XCTAssertLessThanOrEqual(tall, layout.panelSize(for: geometry).height - geometry.notchHeight)
+
+        let title = PendingApproval(
+            tool: "create_calendar_event", instanceID: UUID(), instanceLabel: "Personal",
+            target: "Personal", arguments: ["title": String(repeating: "Planning ", count: 40)])
+        XCTAssertGreaterThan(title.detailLines, 1, "a long event title is not cut at the tail")
+    }
+
+    // MARK: - Emphasis
+
+    /// Once is the strongest button, Always is quieter, and a card with a read warning
+    /// fills none of them. No keeps its danger text on every card.
+    func testOnceIsTheStrongestButtonAndAWarnedCardFillsNone() {
+        typealias C = NotchConsentChoice
+        XCTAssertEqual(C.fill(.once, warned: false), .bone)
+        XCTAssertEqual(C.fill(.always, warned: false), .soft)
+        XCTAssertEqual(C.fill(.no, warned: false), .soft)
+        for answer in [C.Answer.once, .always, .no] {
+            XCTAssertEqual(C.fill(answer, warned: true), .none, "\(answer)")
+        }
+        // The card passes its own warning, so the two cannot disagree.
+        XCTAssertNotNil(card(grantOffered: false).readWarning)
+        XCTAssertNil(card(grantOffered: true).readWarning)
     }
 
     /// The warning names what was read: the selection when that was the only read,

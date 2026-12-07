@@ -15,10 +15,14 @@ struct NotchCommandConfirmationBanner: View {
     var icon: String = "checkmark.circle.fill"
 
     var body: some View {
-        NotchBannerRow(
-            icon: icon,
-            title: message,
-            subtitle: detail
-        )
+        // No second line when there is nothing to put on it: an empty one still takes
+        // the height of a line and leaves the title riding high beside the icon.
+        if detail.isEmpty {
+            NotchBannerRow(
+                icon: icon, title: message, accessibilityText: message,
+                subtitle: { EmptyView() })
+        } else {
+            NotchBannerRow(icon: icon, title: message, subtitle: detail)
+        }
     }
 }

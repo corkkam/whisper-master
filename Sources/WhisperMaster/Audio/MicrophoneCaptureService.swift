@@ -31,6 +31,10 @@ import Foundation
 final class MicrophoneCaptureService {
     enum CaptureError: LocalizedError {
         case microphoneUnavailable
+        /// The person (or their organisation) has turned microphone access off for
+        /// this app. Not a failure of the capture graph: the notch says so and opens
+        /// the Privacy pane (`DictationViewModel.handleFailure`).
+        case permissionDenied
         case engineStartFailed
         /// The audio route changed under a live recording and the capture graph
         /// couldn't be rebuilt on the new devices.
@@ -40,6 +44,8 @@ final class MicrophoneCaptureService {
             switch self {
             case .microphoneUnavailable:
                 return "The microphone isn't available right now."
+            case .permissionDenied:
+                return "Microphone access is off."
             case .engineStartFailed:
                 return "Couldn't start the microphone."
             case .captureInterrupted:
@@ -49,7 +55,9 @@ final class MicrophoneCaptureService {
     }
 
     typealias BufferHandler = @Sendable (AVAudioPCMBuffer) -> Void
-    typealias LevelHandler = @Sendable (Float) -> Void
+    /// `nil` is a buffer that was not measured (see `measuredLevel`): the orb treats it
+    /// as 0, and `SilenceWatch` ignores it.
+    typealias LevelHandler = @Sendable (Float?) -> Void
 
     /// Rebuilt (never mutated in place) when a route change invalidates the graph,
     /// which is why this is a `var` — the *device* is still never touched.
@@ -285,7 +293,7 @@ final class MicrophoneCaptureService {
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
             guard let copied = Self.copy(buffer: buffer) else { return }
-            self.levelHandler?(Self.rmsLevel(from: copied))
+            self.levelHandler?(Self.measuredLevel(of: copied))
             self.bufferHandler?(copied)
         }
 
@@ -461,17 +469,25 @@ final class MicrophoneCaptureService {
         return nil
     }
 
-    private static func rmsLevel(from buffer: AVAudioPCMBuffer) -> Float {
-        guard let channel = buffer.floatChannelData?[0] else { return 0 }
+    /// The RMS of the loudest channel, or `nil` when the buffer was not measured (no
+    /// float data, or no frames). The loudest, not channel 0: an interface whose
+    /// microphone is on the second input has a silent first channel. Reads the levels
+    /// only; the samples go nowhere. Assumes the deinterleaved layout a tap delivers,
+    /// as `copy(buffer:)` does.
+    static func measuredLevel(of buffer: AVAudioPCMBuffer) -> Float? {
+        guard let channels = buffer.floatChannelData else { return nil }
         let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0 else { return 0 }
+        guard frameLength > 0 else { return nil }
 
-        var sumSquares: Float = 0
-        for index in 0..<frameLength {
-            let sample = channel[index]
-            sumSquares += sample * sample
+        var loudest: Float = 0
+        for channel in 0..<Int(buffer.format.channelCount) {
+            var sumSquares: Float = 0
+            for index in 0..<frameLength {
+                let sample = channels[channel][index]
+                sumSquares += sample * sample
+            }
+            loudest = max(loudest, sqrtf(sumSquares / Float(frameLength)))
         }
-
-        return sqrtf(sumSquares / Float(frameLength))
+        return loudest
     }
 }

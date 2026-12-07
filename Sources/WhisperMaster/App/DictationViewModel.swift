@@ -17,10 +17,17 @@ final class DictationViewModel {
     /// tray would otherwise leave the next single tap reading as a "stop").
     /// Settable by the App layer; no-op for headless construction.
     var hotkeyGestureReset: () -> Void = {}
+    /// The Coding page is on screen and the app is in front, so a Crew task that you typed needs no
+    /// notch card, chime or voice at its end: the Stage already says so (`CrewTellMe.route`). Read
+    /// when the result lands. `AppDelegate` sets it. A bare model, as in a test, is never watching.
+    var crewConsoleWatching: () -> Bool = { false }
     private let transcriber: FluidAudioStreamingTranscriber
     private let textInjector: TextInjector
     private var pendingAppendTasks: [UUID: Task<Void, Never>] = [:]
     private var preparationTask: Task<Void, Never>?
+    /// The paste in flight, if any. The next `pasteViaClipboard` awaits it before it takes its
+    /// snapshot, or it would save the first transcript as "the user's clipboard".
+    private var pendingPaste: Task<Void, Never>?
     /// This session's audio, kept in memory in case the capture turns into a spoken
     /// note — a note the user made by voice keeps the recording, so they can hear
     /// what they actually said rather than trusting the transcript alone.
@@ -41,6 +48,10 @@ final class DictationViewModel {
     /// When the current recording actually started capturing, for the analytics
     /// duration bucket. `nil` between sessions.
     private var recordingStartedAt: Date?
+    /// What the person asked of the session while it was still starting: an end, a
+    /// hands-free latch. The start Task reads it after each await. Reset by every
+    /// start and when the start Task ends (`SessionIntent`).
+    private(set) var sessionIntent = SessionIntent()
     /// True when the command chord (fn + control) armed the current session — its
     /// finished transcript goes to the assistant instead of being typed.
     /// Consumed (and reset) at stop, and mirrored into `state.commandCaptureArmed`
@@ -124,6 +135,10 @@ final class DictationViewModel {
     /// Smooths the raw per-buffer mic level (fast attack, slow decay) so the
     /// notch wave breathes instead of snapping to zero between words.
     private var levelEnvelope = LevelEnvelope()
+    /// Reads the same raw level as the line above, before it is smoothed, and notices a
+    /// microphone that sends only silence (`SilenceWatch`). Held per session: reset at
+    /// start, read and reset at stop, reset by `teardownSession`.
+    private var silenceWatch = SilenceWatch()
     /// Auto-clears a lingering `.failed` phase back to `.idle` so a failure
     /// message doesn't sit in the notch forever.
     private var failedResetTask: Task<Void, Never>?
@@ -148,6 +163,19 @@ final class DictationViewModel {
         self.textInjector = textInjector
         // The Desk's answer to a hand-off is read out like any assistant answer.
         state.agents.onDeskReply = { [weak self] raw in self?.speakDeskReply(raw) }
+        // A Crew run's final text always goes to the log. The notch and the voice follow `CrewTellMe`: a task
+        // that you spoke answers aloud, and a task that you typed does what Tell me says.
+        state.agents.crewRuns.onResult = { [weak self] task, text, from, spoken in
+            guard let self else { return }
+            let route = CrewTellMe.route(
+                spoken: spoken, pref: self.state.agents.crewConsole.tellMe, watching: self.crewConsoleWatching())
+            self.presentAnswer(question: task, answer: text, provenance: from,
+                               showOnNotch: route.notch, speak: route.voice)
+        }
+        // A refusal of a notch Approve, and a click on a face, always show and never speak.
+        state.agents.crewRuns.onNotice = { [weak self] task, text, from in
+            self?.presentAnswer(question: task, answer: text, provenance: from, speak: false)
+        }
     }
 
     /// Read out the opening sentence of the Desk's reply, the band's own headline.
@@ -202,6 +230,7 @@ final class DictationViewModel {
         // post-dictation is the "shows during normal dictation" bug.
         state.agents.closeGlance()
         guard state.canStart else { return }
+        sessionIntent = SessionIntent()
         // Get the speakers out of the microphone's way from the key press itself,
         // rather than waiting for the 0.5 s tick below to notice: the first words are
         // spoken immediately, and they are the ones a podcast would be mixed into.
@@ -240,6 +269,9 @@ final class DictationViewModel {
         state.polishedAt = nil
         failedResetTask?.cancel()
         levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
+        state.undeliveredNeedsAccessibility = false
         // Start collecting this session's audio, in case it turns into a spoken note
         // (see `noteAudioWriter`).
         noteAudioWriter = SessionAudioWriter()
@@ -258,13 +290,17 @@ final class DictationViewModel {
         state.statusMessage = "Getting voice engine ready..."
 
         Task {
+            // The press that opened this start is spent whichever way the Task ends.
+            defer { sessionIntent = SessionIntent() }
             do {
                 let micAllowed = await microphoneCapture.ensurePermission()
                 guard micAllowed else {
-                    throw MicrophoneCaptureService.CaptureError.microphoneUnavailable
+                    throw MicrophoneCaptureService.CaptureError.permissionDenied
                 }
+                if await abortStartIfEndRequested() { return }
 
                 try await prepareSelectedEngineIfNeeded()
+                if await abortStartIfEndRequested() { return }
 
                 state.download = nil
                 state.statusMessage = "Voice engine ready. Starting microphone..."
@@ -281,6 +317,8 @@ final class DictationViewModel {
                     }
                 }
                 Diagnostics.shared.mark(.engineStarted)
+                // The last await before the capture comes up: nothing below suspends.
+                if await abortStartIfEndRequested() { return }
 
                 // If the audio route changes mid-recording and the capture graph
                 // can't be rebuilt on the new devices, end the session honestly
@@ -302,7 +340,10 @@ final class DictationViewModel {
                     levelHandler: { [weak self] level in
                         Task { @MainActor in
                             guard let self else { return }
-                            self.state.audioLevel = self.levelEnvelope.step(target: level)
+                            // The raw level goes to the watch first; the envelope is
+                            // only for the orb. An unmeasured buffer is 0 to the orb.
+                            self.observeSilence(level)
+                            self.state.audioLevel = self.levelEnvelope.step(target: level ?? 0)
                         }
                     }
                 )
@@ -314,6 +355,7 @@ final class DictationViewModel {
                 recordingStartedAt = Date()
                 state.phase = .recording
                 state.statusMessage = "Recording with \(state.selectedEngine.displayName)..."
+                if sessionIntent.handsFreeRequested { latchHandsFree() }
                 Feedback.start(soundEnabled: state.soundEnabled)
             } catch {
                 await handleFailure(error)
@@ -327,6 +369,13 @@ final class DictationViewModel {
         // Capture session length now, at the user's stop, before the async
         // finalize work; cleared so a cancelled/failed run can't reuse it.
         let sessionDuration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        // What the microphone was doing, read now and cleared: the buffers of the release
+        // tail must not move it, and the label must not outlive the key. Only an empty
+        // transcript reads it (`showEmptyEndNotice`).
+        let silence = silenceWatch
+        let silentName = state.silentInputName
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
         // A trace is timestamped when the user *started speaking*, not when the
         // finalize happened to finish — otherwise a slow decode files the row minutes
         // after the words, and the list stops reading in the order things were said.
@@ -517,6 +566,8 @@ final class DictationViewModel {
                     // session still counted above, since a miss is worth inspecting.
                     Diagnostics.shared.finish(pasteOutcome: "empty", finalText: "")
                     state.statusMessage = "Finished local transcription."
+                    showEmptyEndNotice(
+                        silence: silence, inputName: silentName, sessionDuration: sessionDuration)
                     return
                 case .assistant:
                     reminderScheduler.noteUsed()
@@ -596,7 +647,6 @@ final class DictationViewModel {
                 Diagnostics.shared.finish(pasteOutcome: pasteOutcome, finalText: pastedText)
                 state.statusMessage = "Finished local transcription."
             } catch {
-                Diagnostics.shared.abandon()
                 await handleFailure(error)
             }
         }
@@ -1157,9 +1207,7 @@ final class DictationViewModel {
     func handleCommandChordReleased() {
         guard commandChordOwnsSession else { return }
         commandChordOwnsSession = false
-        if state.canStop {
-            stopRecording()
-        }
+        requestEnd()
     }
 
     /// A press of the chord or the agent key with no account.
@@ -1295,7 +1343,7 @@ final class DictationViewModel {
         agentKeyDownAt = nil
 
         if heldFor < Self.agentTapMaxHold {
-            if agentKeyOwnsSession, state.canStop { cancelSession() }
+            if agentKeyOwnsSession { cancelSession() }
             agentKeyOwnsSession = false
             setAgentArmed(false)
             // A tap on an open band dismisses it and stops there; a tap on a bare
@@ -1311,7 +1359,7 @@ final class DictationViewModel {
 
         guard agentKeyOwnsSession else { return }
         agentKeyOwnsSession = false
-        if state.canStop { stopRecording() }
+        requestEnd()
     }
 
     /// Longest press still read as a tap. Matches `HotkeyGesture.tapMaxHold`, which
@@ -1955,7 +2003,10 @@ final class DictationViewModel {
             // dev flag and its own consent, and never offered to a capture kept local.
             coding: .live(agents: state.agents, folderSetting: state.agentDefaultDirectory,
                           consented: FeatureFlags.agentEndpointAvailable && state.deskHandOffAllowed,
-                          staysLocal: keptLocal))
+                          staysLocal: keptLocal,
+                          // The Crew project is the one the console saved (`pinnedProject`), else
+                          // the newest in the events, so the faces need not be on.
+                          crewConsented: FeatureFlags.crewAvailable && state.crewHandOffAllowed))
         // The orb shows the thinking figure while the loop runs — the paste is
         // suppressed, so without it the notch sits silent through a multi-second
         // tool call and reads as having dropped the command. `isPolishing` is what
@@ -2062,23 +2113,29 @@ final class DictationViewModel {
     /// Put an assistant answer on every surface that outlives the band: the notch,
     /// the answer log, and the voice. The single place answers land, whatever asked
     /// for them.
+    ///
+    /// `showOnNotch` and `speak` are for a Crew task that you typed (`CrewTellMe`): with no notch the answer
+    /// goes to the log alone, and the chime goes with the notch. Every other caller shows and speaks.
     private func presentAnswer(question: String, answer: String, provenance: String,
-                               logged: Bool = true) {
-        // The question rides along for the expanded band a long answer opens into
-        // (`AppState.shouldShowExpandedAnswer`).
-        state.activeDaySummary = DaySummary(
-            headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
-            question: question)
-        state.daySummaryAt = Date()
+                               logged: Bool = true, showOnNotch: Bool = true, speak: Bool = true) {
+        if showOnNotch {
+            // The question rides along for the expanded band a long answer opens into
+            // (`AppState.shouldShowExpandedAnswer`).
+            state.activeDaySummary = DaySummary(
+                headline: answer, detail: provenance, events: [], gaps: [], scopedTo: nil,
+                question: question)
+            state.daySummaryAt = Date()
+        }
         // The band's line is truncated and gone in seconds; this is where a long
         // answer stays readable.
         if logged {
             state.appendAnswer(question: question, answer: answer, provenance: provenance)
         }
+        guard showOnNotch else { return }
         Feedback.delivered(soundEnabled: state.soundEnabled)
         // No detail: provenance ("From Work Calendar") is chrome worth seeing, not
         // hearing.
-        state.daySummaryWasSpoken = speakAnswer(headline: answer, detail: nil)
+        state.daySummaryWasSpoken = speak && speakAnswer(headline: answer, detail: nil)
     }
 
     /// Clamp the assistant's line to what the band can actually show. The banner is
@@ -2171,12 +2228,14 @@ final class DictationViewModel {
         icon: String,
         detail: String = "Saved to Notes & Reminders",
         window: TimeInterval,
-        chime: Bool = true
+        chime: Bool = true,
+        target: NotchTapTarget = .notes
     ) {
         state.commandConfirmation = message
         state.commandConfirmationDetail = detail
         state.commandConfirmationIcon = icon
         state.commandConfirmationWindow = window
+        state.commandConfirmationTarget = target
         state.commandConfirmationAt = Date()
         if chime { Feedback.delivered(soundEnabled: state.soundEnabled) }
     }
@@ -2266,21 +2325,116 @@ final class DictationViewModel {
         return await formatter.format(raw)
     }
 
+    /// Throw the session away: files nothing, plays no sound. Does nothing when no
+    /// session is live (`.idle`, `.failed`) or one is already finishing (`.stopping`).
     func cancelSession() {
-        microphoneCapture.stop()
-        // A cancelled session files nothing, so its arms die with it.
+        switch state.phase {
+        case .idle, .stopping, .failed:
+            return
+        case .preparingModels:
+            // The start Task owns the engine until it ends, so it does the cancel.
+            sessionIntent.requestEnd()
+        case .recording:
+            microphoneCapture.stop()
+            teardownSession()
+            Task {
+                await transcriber.cancel()
+                await MainActor.run {
+                    self.state.phase = .idle
+                    self.state.statusMessage = "Session cancelled."
+                }
+            }
+        }
+    }
+
+    /// The end of the person's press, from any source (key, chord, agent key, tray).
+    /// A live recording stops and is transcribed. A recording that has not begun is
+    /// marked, and the start Task drops it at its next await. Anything else is not a
+    /// session, so there is nothing to end.
+    func requestEnd() {
+        if state.canStop {
+            stopRecording()
+        } else if state.phase == .preparingModels {
+            sessionIntent.requestEnd()
+        }
+    }
+
+    /// The one place a session's leftovers are cleared when it ends without a
+    /// transcript: a cancel, a failure, or a start dropped before it began. (A stop
+    /// consumes the same state into the finalize instead, in `stopRecording`.)
+    private func teardownSession() {
+        // A latch must not outlive the session it latched.
+        hotkeyGestureReset()
+        state.handsFreeActive = false
         setCommandArmed(false)
+        setAgentArmed(false)
+        agentKeyOwnsSession = false
         commandChordOwnsSession = false
         holdWordsForSignIn = false
         _ = selectionCapture.take()
-        Task {
-            await transcriber.cancel()
-            await MainActor.run {
-                self.state.phase = .idle
-                self.state.audioLevel = 0
-                self.state.statusMessage = "Session cancelled."
-            }
+        noteAudioWriter = nil
+        recordingStartedAt = nil
+        state.audioLevel = 0
+        levelEnvelope.reset()
+        silenceWatch = SilenceWatch()
+        state.silentInputName = nil
+        Diagnostics.shared.abandon()
+    }
+
+    /// One buffer's raw level, while a recording is live. A change in whether the
+    /// microphone is silent reads the input device's name once and sets or clears the
+    /// label (`NotchActivity.label`). It sets no device and reads no words.
+    private func observeSilence(_ level: Float?) {
+        guard state.phase == .recording else { return }
+        guard silenceWatch.observe(level: level, at: ProcessInfo.processInfo.systemUptime) else { return }
+        state.silentInputName = silenceWatch.isFiring ? AudioInputDevices.currentInputName() : nil
+    }
+
+    /// The band for a session that ended with no words. A microphone that sent only
+    /// silence names itself and opens Sound settings on a tap. One that had sound, after
+    /// a hold of more than 1.5 s, says "Heard nothing" and takes no tap. Anything else
+    /// stays quiet, as it always did. No chime: nothing succeeded. Every band passes its
+    /// `detail`, so none shows the "Saved to Notes" default.
+    func showEmptyEndNotice(silence: SilenceWatch, inputName: String?, sessionDuration: TimeInterval) {
+        switch silence.emptyEnd(sessionDuration: sessionDuration) {
+        case .noSound:
+            showCommandConfirmation(
+                SilenceWatch.headline(forInputNamed: inputName ?? ""), icon: "mic.slash",
+                detail: "Tap to open Sound settings", window: AppState.failedBannerDuration,
+                chime: false, target: .soundSettings)
+        case .heardNothing:
+            showCommandConfirmation(
+                "Heard nothing", icon: "waveform", detail: "",
+                window: AppState.heardNothingDuration, chime: false, target: .none)
+        case .nothing:
+            break
         }
+    }
+
+    /// Called by the start Task after each await. When the person already let go, the
+    /// Task cancels the engine, tears the session down and goes idle, with no sound.
+    /// The phase stays `.preparingModels` until here, so two starts cannot overlap.
+    /// shortcut: a press inside the few ms of `transcriber.cancel()` is not picked up,
+    /// upgrade if a field report shows a lost second press.
+    private func abortStartIfEndRequested() async -> Bool {
+        guard sessionIntent.endRequested else { return false }
+        let intent = sessionIntent
+        await transcriber.cancel()
+        teardownSession()
+        state.phase = .idle
+        state.statusMessage = "Session cancelled."
+        // A held key that did nothing needs a word. A tap or a slip does not.
+        if intent.droppedAfterDeliberateHold {
+            showCommandConfirmation(
+                "Not started", icon: "mic.slash", detail: "",
+                window: AppState.commandConfirmationDuration, chime: false)
+        }
+        return true
+    }
+
+    private func latchHandsFree() {
+        state.handsFreeActive = true
+        state.statusMessage = "Hands-free — double-tap again to stop."
     }
 
     func cancelModelPreparation() {
@@ -2373,8 +2527,9 @@ final class DictationViewModel {
         }
         // Real ⌘V (text is already on the clipboard) so it lands in web/Electron
         // apps too. Left on the clipboard on purpose — this is a recovery action.
+        let keyCode = PasteKeyCode.current()
         Task { [textInjector] in
-            await textInjector.pressCommandV()
+            await textInjector.pressCommandV(keyCode: keyCode)
         }
     }
 
@@ -2444,6 +2599,10 @@ final class DictationViewModel {
         AgentEndpoint.setAPIKey(nil)
         state.connectedTool.consentedTo = nil
         state.deskHandOffAllowed = false
+        state.crewHandOffAllowed = false
+        // The next account must not approve a plan that this one left waiting. A run already in flight may
+        // keep going and may still end on a new plan or an answer, which shows for whoever is signed in.
+        state.agents.crewRuns.forgetPending()
     }
 
     func pasteLastTranscript() {
@@ -2459,6 +2618,13 @@ final class DictationViewModel {
     /// vs. toggle is decided upstream in `HotkeyManager`, which is what knows the
     /// shape of the gesture; by here the intent is unambiguous.
     func handleHotkeyStart() {
+        // A press while a start is still in flight, after the last one let go: the new
+        // hold owns the session, and the start Task keeps going. Ahead of the engine
+        // check below, because the Task's own engine prep sets `preparingEngine`.
+        if state.phase == .preparingModels {
+            if sessionIntent.endRequested { sessionIntent = SessionIntent() }
+            return
+        }
         if state.preparingEngine != nil {
             state.statusMessage = "Voice engine is still getting ready."
             return
@@ -2469,29 +2635,33 @@ final class DictationViewModel {
     }
 
     func handleHotkeyStop() {
-        if state.canStop {
-            stopRecording()
-        }
+        requestEnd()
     }
 
     /// A double-tap latched the running dictation open — it keeps listening with
     /// the key released, until the next double-tap. Only a live recording can be
     /// latched; anything else would leave the notch claiming hands-free with
     /// nothing running. A refused latch also resets the key's gesture, or the
-    /// latch would outlive its session and the next tap would read as "stop".
+    /// latch would outlive its session and the next tap would read as "stop". A latch that
+    /// lands while the recording is still starting is kept, and applied when it begins.
     func handleHotkeyHandsFree() {
         guard state.canStop else {
-            hotkeyGestureReset()
+            if state.phase == .preparingModels {
+                sessionIntent.handsFreeRequested = true
+            } else {
+                hotkeyGestureReset()
+            }
             return
         }
-        state.handsFreeActive = true
-        state.statusMessage = "Hands-free — double-tap again to stop."
+        latchHandsFree()
     }
 
     /// Toggle mode (`holdToTalkEnabled` off): one tap of the key flips the state.
+    /// While the recording is still starting, a tap ends it, and the next tap after
+    /// that starts it again.
     func handleHotkeyToggle() {
-        if state.canStop {
-            stopRecording()
+        if state.canStop || (state.phase == .preparingModels && !sessionIntent.endRequested) {
+            requestEnd()
         } else {
             handleHotkeyStart()
         }
@@ -2577,19 +2747,25 @@ final class DictationViewModel {
         }
     }
 
-    private func handleFailure(_ error: Error) async {
+    func handleFailure(_ error: Error) async {
         microphoneCapture.stop()
         await transcriber.cancel()
         await MainActor.run {
+            // A session that never produced a transcript can't be a command, so its
+            // arms and latch die here and the notch stops claiming one is in flight.
+            self.teardownSession()
+            // Access turned off is not a failure of ours, so it gets no red "Failed"
+            // line: the band names the cause and a tap opens the Privacy pane.
+            if case MicrophoneCaptureService.CaptureError.permissionDenied = error {
+                self.state.phase = .idle
+                self.state.statusMessage = "Microphone access is off."
+                self.showCommandConfirmation(
+                    "Microphone access is off", icon: "mic.slash", detail: "Tap to open Settings",
+                    window: AppState.failedBannerDuration, chime: false,
+                    target: .microphoneSettings)
+                return
+            }
             self.state.phase = .failed(error.localizedDescription)
-            self.state.audioLevel = 0
-            self.levelEnvelope.reset()
-            // A session that never produced a transcript can't be a command —
-            // clear the arm so the notch doesn't keep claiming one is in flight.
-            self.setCommandArmed(false)
-            self.commandChordOwnsSession = false
-            self.holdWordsForSignIn = false
-            _ = self.selectionCapture.take()
             self.state.failedAt = Date()
             self.state.statusMessage = "Transcription failed: \(error.localizedDescription)"
             self.scheduleFailedReset()
@@ -2825,6 +3001,7 @@ final class DictationViewModel {
             // Nothing was typed anywhere, so this needs the same visible recovery
             // as the no-text-field case: the words on the band plus a Copy button.
             state.undeliveredText = deterministic
+            state.undeliveredNeedsAccessibility = true
             state.undeliveredTranscriptAt = Date()
             state.statusMessage = "Copied to clipboard, press ⌘V. Enable Accessibility for auto-paste."
             scheduleRefinement(pasted: deterministic, entryID: entryID, traceID: traceID, target: nil)
@@ -2894,19 +3071,30 @@ final class DictationViewModel {
     }
 
     /// Paste `text` with a real ⌘V — a system paste that lands in web/Electron
-    /// apps, unlike synthesized per-character key events. Saves and restores the
-    /// user's clipboard around the paste, and only restores if the transcript is
-    /// still there, so it never clobbers something copied in the meantime.
+    /// apps, unlike synthesized per-character key events. Snapshots every item and type on
+    /// the clipboard first (`PasteboardSnapshot`), and puts them back 600 ms after the ⌘V
+    /// — but only when `changeCount` is still the one our own write left, so a copy the
+    /// person made in the meantime is never clobbered. One paste at a time: a second call
+    /// waits for the first to finish restoring before it snapshots.
     private func pasteViaClipboard(_ text: String) async {
-        let pasteboard = NSPasteboard.general
-        let saved = pasteboard.string(forType: .string)
-        copyToClipboard(text, concealed: true)
-        await textInjector.pressCommandV()
-        try? await Task.sleep(nanoseconds: 600_000_000)
-        if pasteboard.string(forType: .string) == text {
-            pasteboard.clearContents()
-            if let saved { pasteboard.setString(saved, forType: .string) }
+        let earlier = pendingPaste
+        let paste = Task { [self] in
+            await earlier?.value
+            await pasteOnce(text)
         }
+        pendingPaste = paste
+        await paste.value
+    }
+
+    private func pasteOnce(_ text: String) async {
+        let pasteboard = NSPasteboard.general
+        // Before anything is written: afterwards it would be the transcript that gets saved.
+        let snapshot = PasteboardSnapshot.capture(from: pasteboard)
+        copyToClipboard(text, concealed: true)
+        let ours = pasteboard.changeCount
+        await textInjector.pressCommandV(keyCode: PasteKeyCode.current())
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        snapshot.restore(to: pasteboard, ifChangeCountIs: ours)
     }
 }
 

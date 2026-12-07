@@ -9,11 +9,14 @@ struct NotchShedWorkingRow: View {
     let harnesses: [AgentHarness]
     var orbSize: CGFloat = NotchTranscriptRow.orbDiameter
     var verticalInset: CGFloat = NotchTranscriptRow.verticalPadding
+    /// The capture mark owns the leading wing: the glyphs move beside the orb.
+    @Environment(\.notchLeadingWingTaken) private var leadingTaken
 
     var body: some View {
         HStack(spacing: Theme.Space.md) {
-            ForEach(harnesses, id: \.self) { HarnessGlyph(harness: $0, size: orbSize * 0.55) }
+            if !leadingTaken { glyphs }
             Spacer(minLength: Theme.Space.sm)
+            if leadingTaken { glyphs }
             OrbView(level: 0, mode: .working, diameter: orbSize, preset: .small)
                 .frame(width: orbSize, height: orbSize)
         }
@@ -23,6 +26,10 @@ struct NotchShedWorkingRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             "\(harnesses.map(\.displayName).joined(separator: " and ")) working")
+    }
+
+    private var glyphs: some View {
+        ForEach(harnesses, id: \.self) { HarnessGlyph(harness: $0, size: orbSize * 0.55) }
     }
 }
 

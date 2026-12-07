@@ -25,44 +25,66 @@ enum VocabularyPostProcessor {
     /// count (a form already in canonical shape is a no-op, not a fix).
     static func applyCounting(_ text: String, glossary lines: [String]) -> (text: String, substitutions: Int) {
         guard !text.isEmpty else { return (text, 0) }
-        let terms = lines.compactMap { VocabularyTermParser.parse($0) }
-        guard !terms.isEmpty else { return (text, 0) }
+        return Compiled(lines).applyCounting(text)
+    }
 
-        var result = text
-        var substitutions = 0
-        for term in terms {
-            let canonical = term.text
-            // Longer forms first so a multi-word alias wins over its own words.
-            let forms = ([canonical] + term.aliases)
-                .filter { $0.count >= minLength }
-                .sorted { $0.count > $1.count }
-            for form in forms {
+    /// The glossary with its patterns built once. A meeting fixes every line it
+    /// makes, and building the patterns per line held the main actor for seconds
+    /// at Stop on a long call. Equal when the lines are equal.
+    struct Compiled: Equatable, @unchecked Sendable {
+        let lines: [String]
+        private let rules: [(regex: NSRegularExpression, replacement: String)]
+
+        init(_ lines: [String]) {
+            self.lines = lines
+            var rules: [(regex: NSRegularExpression, replacement: String)] = []
+            for term in lines.compactMap({ VocabularyTermParser.parse($0) }) {
+                let canonical = term.text
+                // Longer forms first so a multi-word alias wins over its own words.
+                let forms = ([canonical] + term.aliases)
+                    .filter { $0.count >= minLength }
+                    .sorted { $0.count > $1.count }
                 // Skip a form that already equals the canonical exactly — nothing
-                // to change — but still run when only the casing differs.
-                if form == canonical { continue }
-                let (next, n) = replaceWholeWord(in: result, form: form, with: canonical)
+                // to change — but still run when only the casing differs. The
+                // canonical itself runs last, to normalize its casing ("Nvidia" → "NVIDIA").
+                for form in forms where form != canonical {
+                    if let regex = wholeWordRegex(form) { rules.append((regex, canonical)) }
+                }
+                if let regex = wholeWordRegex(canonical) { rules.append((regex, canonical)) }
+            }
+            self.rules = rules
+        }
+
+        var isEmpty: Bool { rules.isEmpty }
+
+        func apply(_ text: String) -> String { applyCounting(text).text }
+
+        func applyCounting(_ text: String) -> (text: String, substitutions: Int) {
+            var result = text
+            var substitutions = 0
+            for rule in rules {
+                let (next, n) = replace(in: result, rule.regex, with: rule.replacement)
                 result = next
                 substitutions += n
             }
-            // Normalize casing of the canonical itself (e.g. "Nvidia" → "NVIDIA").
-            let (next, n) = replaceWholeWord(in: result, form: canonical, with: canonical)
-            result = next
-            substitutions += n
+            return (result, substitutions)
         }
-        return (result, substitutions)
+
+        static func == (lhs: Compiled, rhs: Compiled) -> Bool { lhs.lines == rhs.lines }
     }
 
-    /// Case-insensitive whole-word replacement that preserves surrounding
-    /// punctuation and spacing. Word boundaries keep "rag" from touching
-    /// "ragged" or "storage".
-    private static func replaceWholeWord(in text: String, form: String, with replacement: String) -> (text: String, count: Int) {
+    /// Case-insensitive whole-word pattern for `form`. Word boundaries keep "rag"
+    /// from touching "ragged" or "storage".
+    private static func wholeWordRegex(_ form: String) -> NSRegularExpression? {
         let escaped = NSRegularExpression.escapedPattern(for: form)
         // Custom boundaries: a form may start/end with non-word chars, so anchor
         // on "not a letter/digit" rather than \b (which fails around such forms).
         let pattern = "(?<![\\p{L}\\p{N}])\(escaped)(?![\\p{L}\\p{N}])"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return (text, 0)
-        }
+        return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+
+    /// Replacement that preserves surrounding punctuation and spacing.
+    private static func replace(in text: String, _ regex: NSRegularExpression, with replacement: String) -> (text: String, count: Int) {
         let fullRange = NSRange(text.startIndex..<text.endIndex, in: text)
         // Count only matches whose text actually differs from the replacement, so
         // an already-canonical occurrence isn't tallied as a correction.

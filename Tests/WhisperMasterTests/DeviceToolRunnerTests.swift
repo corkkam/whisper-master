@@ -474,7 +474,7 @@ final class DeviceToolRunnerTests: XCTestCase {
     /// tallest form stays inside the panel, which is sized once at window creation.
     func testTheDraftBandKeepsLineBreaksAndFitsThePanel() {
         XCTAssertEqual(NotchDraftBanner.lineCount("Hi Sam,\n\nThanks.\nDana", width: 500), 4)
-        XCTAssertLessThanOrEqual(NotchDraftBanner.maxThickness, NotchAgentPanel.maxThickness)
+        XCTAssertLessThanOrEqual(NotchDraftBanner.maxThickness, NotchAgentPanel.maxThickness(banner: 58))
         let long = String(repeating: "line\n", count: 40)
         XCTAssertEqual(NotchDraftBanner.bodyHeight(for: long, width: 500),
                        NotchTextMetrics.blockHeight(lines: NotchDraftBanner.Metrics.maxBodyLines),

@@ -225,7 +225,7 @@ enum DeviceToolCatalog {
     nonisolated(unsafe) private static let titleFont: NSFont = {
         let descriptor = NSFontDescriptor(fontAttributes: [.family: BrandFont.body])
             .addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: NSFont.Weight.semibold.rawValue]])
-        return NSFont(descriptor: descriptor, size: 12) ?? .systemFont(ofSize: 12, weight: .semibold)
+        return NSFont(descriptor: descriptor, size: 13) ?? .systemFont(ofSize: 13, weight: .semibold)
     }()
 
     /// An http or https link from the model's argument, or nil. A bare domain

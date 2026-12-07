@@ -26,9 +26,11 @@ struct NotchAgentChoiceCard: View {
     /// disagreed the band would clip its own content, which is exactly what the first
     /// render of this card did: the context row underneath was cut in half.
     enum Metrics {
-        static let header: CGFloat = 30
+        /// A 13pt title over a 12pt sub-line is about 32pt tall.
+        static let header: CGFloat = 34
         static let optionRow: CGFloat = 28
-        static let footer: CGFloat = 22
+        /// A `NotchButton` is `NotchButton.height` tall.
+        static let footer: CGFloat = NotchButton.height
         static let spacing: CGFloat = Theme.Space.sm
         static let verticalPadding: CGFloat = Theme.Space.md
 
@@ -66,7 +68,7 @@ struct NotchAgentChoiceCard: View {
                 .foregroundStyle(Theme.Notch.text)
                 .lineLimit(2)
             Text(subtitle)
-                .font(Typography.notchCaption)
+                .font(Typography.notchSubline)
                 .foregroundStyle(Theme.Notch.textSecondary)
                 .lineLimit(1)
         }
@@ -114,25 +116,13 @@ struct NotchAgentChoiceCard: View {
     @ViewBuilder
     private var footer: some View {
         HStack(spacing: Theme.Space.sm) {
-            Button("Skip") { onAnswer([]) }
-                .buttonStyle(.plain)
-                .font(Typography.notchCaption)
-                .foregroundStyle(Theme.Notch.textTertiary)
-                .pointerCursor()
-                .accessibilityLabel("Skip this question")
+            NotchButton("Skip", accessibilityLabel: "Skip this question") { onAnswer([]) }
 
             Spacer(minLength: Theme.Space.sm)
 
             if question.multiSelect {
-                Button("Send") { onAnswer(orderedSelection) }
-                    .buttonStyle(.plain)
-                    .font(Typography.notchCaption)
-                    .foregroundStyle(Theme.Notch.text)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Theme.Notch.text.opacity(selected.isEmpty ? 0.08 : 0.22)))
+                NotchButton("Send", fill: selected.isEmpty ? .soft : .bone) { onAnswer(orderedSelection) }
                     .disabled(selected.isEmpty)
-                    .pointerCursor()
             }
         }
     }

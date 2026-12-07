@@ -75,6 +75,79 @@ final class MeetingTranscriptTests: XCTestCase {
         XCTAssertEqual(transcript.segments.map(\.text), ["we agreed to move the launch to friday"])
     }
 
+    // MARK: - The glossary fixes names in every line
+
+    func testTheGlossaryFixesNamesInLiveLinesAndTheRenderedTranscript() {
+        var transcript = MeetingTranscript()
+        transcript.glossary = ["Lazur: laser", "NVIDIA"]
+        transcript.ingest(confirmed: "the laser demo is ready", from: .others, atMs: 11_000)
+        transcript.ingest(confirmed: "great the nvidia build too", from: .me, atMs: 12_000)
+        transcript.ingest(confirmed: "the laser demo is ready and laser docs", from: .others, atMs: 22_000)
+        XCTAssertEqual(transcript.cleanedSegments.map(\.text),
+                       ["the Lazur demo is ready", "great the NVIDIA build too", "and Lazur docs"])
+        XCTAssertEqual(transcript.rendered(), """
+            [00:11] Others: the Lazur demo is ready
+
+            [00:12] You: great the NVIDIA build too
+
+            [00:22] Others: and Lazur docs
+            """)
+    }
+
+    func testTheGlossaryDoesNotMoveTheSeam() {
+        // The alias has two words and the term one, so a fixed line is shorter than the
+        // raw text. The next update must still add only its new words.
+        var transcript = MeetingTranscript()
+        transcript.glossary = ["Typing.sucks: typing sucks"]
+        transcript.ingest(confirmed: "welcome to typing sucks", from: .others, atMs: 11_000)
+        transcript.ingest(confirmed: "welcome to typing sucks the demo starts now", from: .others, atMs: 22_000)
+        XCTAssertEqual(transcript.segments.map(\.text), ["welcome to Typing.sucks", "the demo starts now"])
+    }
+
+    func testTheGlossaryFixesLinesReCutFromTheFinalText() {
+        var transcript = MeetingTranscript()
+        transcript.glossary = ["Lazur: laser"]
+        transcript.ingest(confirmed: run(1, 20), from: .others, atMs: 12_000)
+        // The live text missed a window, so the final text re-cuts the lines.
+        transcript.ingest(confirmed: run(1, 20) + " " + run(37, 50), from: .others, atMs: 34_000)
+        transcript.ingest(final: run(1, 30) + " laser " + run(31, 50), from: .others, atMs: 40_000)
+        XCTAssertTrue(words(of: transcript, .others).contains("Lazur"))
+        XCTAssertFalse(words(of: transcript, .others).contains("laser"))
+    }
+
+    func testAReCutKeepsEveryWordWhenTheGlossaryJoinsTwoWords() {
+        var transcript = MeetingTranscript()
+        transcript.glossary = ["Typing.sucks: typing sucks"]
+        transcript.ingest(confirmed: run(1, 20), from: .others, atMs: 12_000)
+        transcript.ingest(confirmed: run(1, 20) + " " + run(37, 50), from: .others, atMs: 34_000)
+        transcript.ingest(final: run(1, 30) + " typing sucks " + run(31, 50), from: .others, atMs: 40_000)
+        XCTAssertEqual(words(of: transcript, .others), run(1, 30) + " Typing.sucks " + run(31, 50))
+    }
+
+    func testALongCallWithALargeGlossaryStaysFast() {
+        // Built per line, the patterns took 9.3 s at stop here (200 lines x 100 patterns, M4).
+        var transcript = MeetingTranscript()
+        transcript.glossary = (1...50).map { "Term\($0): alias\($0)" }
+        var said = ""
+        for line in 1...200 {
+            said += " alias\(line % 50 + 1) w\(line)"
+            transcript.ingest(confirmed: said, from: .others, atMs: line * 11_000)
+        }
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            transcript.ingest(final: "missed " + run(1000, 1020) + said, from: .others, atMs: 2_300_000)
+        }
+        XCTAssertTrue(words(of: transcript, .others).hasPrefix("missed w1000"))
+        XCTAssertTrue(words(of: transcript, .others).hasSuffix("Term1 w200"))
+        XCTAssertLessThan(elapsed, .seconds(1))
+    }
+
+    func testNoGlossaryLeavesTheTextAlone() {
+        var transcript = MeetingTranscript()
+        transcript.ingest(confirmed: "the laser demo is ready", from: .others, atMs: 11_000)
+        XCTAssertEqual(transcript.segments.map(\.text), ["the laser demo is ready"])
+    }
+
     // MARK: - Live text is every window, and the final text is the whole truth
 
     /// "w\(from) w\(from+1) ... w\(to)": every word is its own, so a repeat or a
