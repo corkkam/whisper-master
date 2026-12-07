@@ -142,6 +142,16 @@ struct NotchSurfaceLayout {
     /// borrow. The system menu bar is 22pt; a hair more keeps the content off both
     /// edges without reading as a band.
     var fallbackRowThickness: CGFloat = 26
+    /// With no notch there is no dead-zone above a band, so a band that shows a capture
+    /// mark (`NotchCaptureMarks`) keeps this strip above its content: the
+    /// `fallbackRowThickness` row the marks are drawn in, and 6pt of air under it.
+    var captureMarkStrip: CGFloat = 32
+
+    /// How far below the dead-zone a band starts its content. A notched display draws the
+    /// marks in its dead-zone, and a band with no mark needs no room, so both get zero.
+    func markStrip(for geometry: NotchGeometry, showsMark: Bool) -> CGFloat {
+        showsMark && !geometry.hasNotch ? captureMarkStrip : 0
+    }
 
     /// Height of the menu-bar row — the strip the dictation status sits *in* rather
     /// than below.
@@ -300,7 +310,8 @@ struct NotchSurfaceLayout {
 
     /// The tallest band the surface can ever show — what the panel has to fit.
     private func maxBandThickness(for geometry: NotchGeometry) -> CGFloat {
-        max(
+        // Any band can carry a capture mark, so a display with no notch charges the strip.
+        markStrip(for: geometry, showsMark: true) + max(
             max(
                 max(bottomThickness, reminderThickness),
                 max(
