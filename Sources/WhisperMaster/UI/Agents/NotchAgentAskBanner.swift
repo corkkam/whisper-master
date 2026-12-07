@@ -10,6 +10,11 @@ import SwiftUI
 /// The one difference is the second line. A connector approval names the connection;
 /// this names the **codebase**, because that is what identifies the session when
 /// three of them are running and only one is asking.
+///
+/// A shell command or a link is not cut at the tail of a headline: the title says what
+/// it is ("Run a shell command") and the command or link sits whole beneath the
+/// codebase, up to four lines and then scrolling, in the view the connector card uses
+/// (`NotchPayloadText`). Any other tool keeps its one-line headline.
 struct NotchAgentAskBanner: View {
     let approval: AgentApproval
     /// The repository the asking session is in.
@@ -22,18 +27,30 @@ struct NotchAgentAskBanner: View {
     var body: some View {
         NotchBannerRow(
             icon: "terminal",
-            title: approval.headline,
+            title: approval.showsPayload ? approval.cardTitle : approval.headline,
             accessibilityText: accessibilityText,
             // The payload is a command or a path the model composed, so its length is
             // unbounded. It gives way to the answers rather than pushing them past
             // the band's clip, where they would be invisible and unclickable.
             textGivesWayToTrailing: true,
-            subtitle: { Text(repo.isEmpty ? approval.detail : repo) },
+            subtitle: {
+                let context = repo.isEmpty ? approval.detail : repo
+                if approval.showsPayload {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(context)
+                        NotchPayloadText(text: approval.payload,
+                                         lines: NotchAgentPanel.payloadLines(of: approval),
+                                         identity: approval.requestID)
+                    }
+                } else {
+                    Text(context)
+                }
+            },
             trailing: {
-                HStack(spacing: 6) {
-                    choice("Once", allow: true, always: false)
-                    if offersAlways { choice("Always", allow: true, always: true) }
-                    choice("No", allow: false, always: false, isDestructive: true)
+                HStack(spacing: NotchButton.spacing) {
+                    choice("Once", .once, allow: true, always: false)
+                    if offersAlways { choice("Always", .always, allow: true, always: true) }
+                    choice("No", .no, allow: false, always: false)
                 }
             })
     }
@@ -45,17 +62,13 @@ struct NotchAgentAskBanner: View {
     }
 
     private func choice(
-        _ title: String, allow: Bool, always: Bool, isDestructive: Bool = false
+        _ title: String, _ answer: NotchConsentChoice.Answer, allow: Bool, always: Bool
     ) -> some View {
-        Button(title) { onResolve(allow, always) }
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(isDestructive ? Theme.Notch.danger : Theme.Notch.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.Notch.text.opacity(always ? 0.22 : 0.12)))
-            .accessibilityLabel(label(allow: allow, always: always))
-            .pointerCursor()
+        // No read warning here: a coding agent's card has none.
+        NotchConsentChoice(title: title, answer: answer, warned: false,
+                           accessibilityLabel: label(allow: allow, always: always)) {
+            onResolve(allow, always)
+        }
     }
 
     private func label(allow: Bool, always: Bool) -> String {

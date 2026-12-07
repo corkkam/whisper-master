@@ -146,7 +146,8 @@ final class Analytics {
     private func initializeSDKIfNeeded() {
         guard !didInitializeSDK else { return }
         guard AnalyticsConfig.isConfigured else {
-            Log.analytics.error(
+            // Expected on a local build (`dev-install.sh` sets no key), so not an error.
+            Log.analytics.info(
                 "PostHog API key not set — PostHog stays off. Fill in AnalyticsConfig.apiKey."
             )
             return

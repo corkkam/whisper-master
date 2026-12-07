@@ -24,8 +24,9 @@ def run_bin(*args, stdin=""):
 class TestBin(unittest.TestCase):
     def test_version(self):
         r = run_bin("--version")
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "crew 0.1.0"))
-        self.assertEqual(__version__, "0.1.0")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "crew " + __version__))
+        # The app refuses to start a run on a kit below 0.2.0 (CrewRuns.minKit). Raise both together.
+        self.assertGreaterEqual(tuple(int(n) for n in __version__.split(".")), (0, 2, 0))
 
     def test_version_through_a_symlink(self):
         import shutil
@@ -35,7 +36,7 @@ class TestBin(unittest.TestCase):
         link = os.path.join(d, "crew")
         os.symlink(BIN, link)
         r = subprocess.run([sys.executable, link, "--version"], capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.stdout.strip(), "crew 0.1.0")
+        self.assertEqual(r.stdout.strip(), "crew " + __version__)
 
     def test_route_help_lists_the_flags(self):
         r = run_bin("route", "--help")
@@ -124,6 +125,28 @@ class TestParsers(unittest.TestCase):
         self.assertEqual((a.event, a.agent, a.agents, a.task, a.note, a.session),
                          ("huddle.start", "nova", "pm,qa", "t", "round 2", "s"))
         self.assertTrue(self.parse("statusline", "--install").install)
+
+    def test_run_model_and_effort(self):
+        a = self.parse("run", "x", "--model", "sonnet", "--effort", "low")
+        self.assertEqual((a.model, a.effort), ("sonnet", "low"))
+        a = self.parse("run", "x")
+        self.assertEqual((a.model, a.effort), (None, None))
+        for alias in ("opus", "sonnet", "haiku"):
+            self.assertEqual(self.parse("run", "x", "--model", alias).model, alias)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for bad in (["--model", "gpt"], ["--model", "claude-opus-5-5"], ["--effort", "turbo"]):
+                with self.assertRaises(SystemExit) as cm:
+                    self.parse("run", "x", *bad)
+                self.assertEqual(cm.exception.code, 2, bad)
+
+    def test_config(self):
+        a = self.parse("config", "set", "task_cap_usd", "4.0", "--json")
+        self.assertEqual((a.action, a.key, a.value, a.json), ("set", "task_cap_usd", "4.0", True))
+        a = self.parse("config", "get", "--json")
+        self.assertEqual((a.action, a.key, a.value, a.json), ("get", None, None, True))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.parse("config", "put")
 
     def test_hooks(self):
         for h in ("event", "guard", "session-start"):

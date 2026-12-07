@@ -104,16 +104,19 @@ struct AgentSession: Sendable, Equatable, Identifiable {
 
     /// The status word at the trailing edge of a glance row.
     ///
-    /// A running turn reports **how long** it has been running, because twenty
-    /// seconds is a session thinking and twenty minutes is one worth looking at, and
-    /// only the elapsed form tells those apart.
+    /// A running turn says "Working", and from the first whole minute "Working 1m": a
+    /// minute is the finest the notch counts in. Twenty seconds is a session thinking and
+    /// twenty minutes is one worth looking at, and the minute tells those apart. A label
+    /// that counted seconds redrew the row every second for the whole turn.
     func statusLabel(now: Date) -> String {
         switch state {
         case .awaitingPermission: return "Needs you"
         case .starting: return "Starting"
         case .running:
-            guard let started = turnStartedAt else { return "Working" }
-            return "Working \(AgentSession.elapsed(sinceMilliseconds: started, now: now))"
+            guard let started = turnStartedAt,
+                  let elapsed = AgentSession.elapsed(sinceMilliseconds: started, now: now)
+            else { return "Working" }
+            return "Working \(elapsed)"
         case .idle: return "Idle"
         }
     }
@@ -126,12 +129,11 @@ struct AgentSession: Sendable, Equatable, Identifiable {
         return state == .idle ? "Waiting for your next prompt" : ""
     }
 
-    /// Compact elapsed time: seconds under a minute, then minutes, then hours. The
-    /// band has no room for "1 hour 4 minutes" and nobody reads it there anyway.
-    static func elapsed(sinceMilliseconds startedAt: Int64, now: Date) -> String {
+    /// Compact elapsed time: nil under a minute, then whole minutes, then hours. Never
+    /// seconds. The band has no room for "1 hour 4 minutes" and nobody reads it there anyway.
+    static func elapsed(sinceMilliseconds startedAt: Int64, now: Date) -> String? {
         let seconds = Int(now.timeIntervalSince1970 - Double(startedAt) / 1000)
-        guard seconds > 0 else { return "0s" }
-        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 60 { return nil }
         if seconds < 3600 { return "\(seconds / 60)m" }
         return "\(seconds / 3600)h"
     }

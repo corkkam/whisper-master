@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// The ambient slot: the one thing that is relevant right now, in the notch's
-/// leading wing.
+/// leading wing. In the day-only form on a notched display the moment word and
+/// Join move to the trailing wing (`showsMoment`, `showsJoin`).
 ///
 /// **It shares the row rather than taking it.** The trailing wing keeps the orb
 /// and whatever the app itself is doing, so a meeting three minutes away is still
@@ -28,11 +29,20 @@ struct NotchNowRow: View {
     /// Whether this row draws the Join pill itself.
     ///
     /// False in the ambient-*only* form, where the host puts it at the trailing
-    /// edge instead: with nothing else on the bar that wing is empty, and a band
-    /// with all its content bunched against one end reads as a slab rather than as
-    /// the notch opening out. While a dictation or an agent is running the wing is
-    /// spoken for, so the pill stays inline here.
+    /// edge instead: with nothing else on the bar that wing holds only the moment
+    /// word and Join, and a band with all its content bunched against one end
+    /// reads as a slab rather than as the notch opening out. While a dictation or
+    /// an agent is running the wing is spoken for, so the pill stays inline here.
     var showsJoin: Bool = true
+    /// Whether this row draws the moment word ("overdue", "in 8m", "now") itself.
+    ///
+    /// False only in the day-only form on a notched display, where the host draws
+    /// the word in the trailing wing, so the title gets the whole leading wing.
+    var showsMoment: Bool = true
+    /// A meeting capture holds the leading wing: its dot is drawn over the wing's first
+    /// 8pt (`NotchCaptureMarks`), and this row starts after it, with room enough that the
+    /// dot and an event's own amber marker do not read as one pair.
+    @Environment(\.notchLeadingWingTaken) private var capturePrefix
 
     var body: some View {
         HStack(spacing: 7) {
@@ -43,20 +53,27 @@ struct NotchNowRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .allowsHitTesting(false)
-            Text(NowPhrase.moment(for: item, now: now))
-                .font(Typography.notchBody)
-                .foregroundStyle(momentTint)
-                .lineLimit(1)
-                .layoutPriority(1)
-                .allowsHitTesting(false)
+            if showsMoment { momentText.layoutPriority(1) }
             if showsJoin, let url = item.joinURL, let onJoin, Self.isJoinable(item) {
                 NotchJoinButton(title: item.title) { onJoin(url) }
             }
         }
+        .padding(.leading, capturePrefix ? Self.capturePrefixWidth : 0)
         .frame(maxWidth: maxWidth, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.spoken(item, now: now))
     }
+
+    /// The moment word. A property of its own so the host can draw it in the trailing wing.
+    var momentText: some View {
+        Text(NowPhrase.moment(for: item, now: now))
+            .font(Typography.notchBody)
+            .foregroundStyle(momentTint)
+            .lineLimit(1)
+            .allowsHitTesting(false)
+    }
+
+    static let capturePrefixWidth = NotchCaptureMarks.dot + NotchCaptureMarks.dotGap * 2
 
     /// A checkbox for a reminder, a dot for an event. The checkbox is the same
     /// affordance the due-reminder banner and the quick-actions panel use, and it
@@ -68,7 +85,7 @@ struct NotchNowRow: View {
             Button(action: onToggle) {
                 Image(systemName: "circle")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.Notch.accent)
+                    .foregroundStyle(Self.ringTint(item.kind))
             }
             .iconButton(size: 18, tooltip: "Mark done")
             .accessibilityLabel("Mark “\(item.title)” done")
@@ -80,28 +97,28 @@ struct NotchNowRow: View {
         }
     }
 
-    /// Ember for the user's own things, amber for a meeting inside its horizon, a
-    /// quiet grey for the hour-ahead look-ahead. The look-ahead is deliberately
-    /// colourless: it is not news, it is orientation.
+    /// Amber for a meeting inside its horizon and for a reminder that is overdue, a quiet
+    /// grey for the rest. Never ember: ember means a live capture.
     private var markerTint: Color {
         switch item.kind {
         case .meetingNow, .meetingSoon: return Theme.Notch.warning
-        case .reminderOverdue, .reminderSoon: return Theme.Notch.accent
-        case .nextEvent: return Theme.Notch.textTertiary
+        case .reminderOverdue, .reminderSoon: return Self.ringTint(item.kind)
         }
+    }
+
+    /// The reminder's ring: amber once overdue, otherwise a quiet grey.
+    static func ringTint(_ kind: NowItem.Kind) -> Color {
+        kind == .reminderOverdue ? Theme.Notch.warning : Theme.Notch.textSecondary
     }
 
     private var momentTint: Color {
         switch item.kind {
         case .meetingNow, .reminderOverdue: return Theme.Notch.warning
         case .meetingSoon, .reminderSoon: return Theme.Notch.textSecondary
-        case .nextEvent: return Theme.Notch.textTertiary
         }
     }
 
-    /// Whether this rung is one you can join. A reminder never is, and neither is
-    /// the hour-ahead look-ahead — a Join pill on something an hour away invites a
-    /// click into an empty room.
+    /// Whether this rung is one you can join. A reminder never is.
     static func isJoinable(_ item: NowItem) -> Bool {
         item.joinURL != nil && (item.kind == .meetingNow || item.kind == .meetingSoon)
     }
@@ -114,7 +131,6 @@ struct NotchNowRow: View {
         case .meetingSoon: return "\(item.title), starts \(moment)"
         case .reminderOverdue: return "\(item.title), overdue"
         case .reminderSoon: return "\(item.title), due \(moment)"
-        case .nextEvent: return "Next: \(item.title) at \(moment)"
         }
     }
 
@@ -147,10 +163,15 @@ struct NotchAmbientSlot {
     var onToggle: (() -> Void)?
     var onJoin: ((URL) -> Void)?
 
-    func row(showsJoin: Bool = true) -> NotchNowRow {
+    func row(showsJoin: Bool = true, showsMoment: Bool = true) -> NotchNowRow {
         NotchNowRow(
             item: item, now: now, maxWidth: maxWidth,
-            onToggle: onToggle, onJoin: onJoin, showsJoin: showsJoin)
+            onToggle: onToggle, onJoin: onJoin, showsJoin: showsJoin, showsMoment: showsMoment)
+    }
+
+    /// The moment word alone, for the trailing wing of the day-only row on a notched display. The row's spoken label already says it, so VoiceOver skips this copy.
+    var trailingMoment: some View {
+        row(showsJoin: false).momentText.fixedSize(horizontal: true, vertical: false).accessibilityHidden(true)
     }
 
     /// The trailing-edge Join pill for the ambient-*only* form, or nil when there
@@ -196,29 +217,17 @@ struct NotchStateChip: View {
     }
 }
 
-/// The Join pill, hand-tuned for the bezel.
+/// The Join pill: a `NotchButton` with the event's name in its spoken label.
 ///
 /// **Not `.outlinedButton()`.** The button ladder only lands on `Theme.Notch`
 /// tokens under `.onDarkSurface()`, and the dictation surface deliberately does
-/// not apply it — the notch banners' own pills are hand-tuned for the same reason
-/// (they are measured against `NotchGeometry`, and a capsule swap changes the
-/// band's metrics). Reaching for the ladder here drew the app's light ink on black
-/// and the pill was invisible; this is the shape `NotchApprovalBanner` already
-/// uses for its three answers.
+/// not apply it. `NotchButton` is the one button set that is drawn for the bezel.
 struct NotchJoinButton: View {
     /// The event's name, for the spoken label only.
     let title: String
     let action: () -> Void
 
     var body: some View {
-        Button("Join", action: action)
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(Theme.Notch.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.Notch.text.opacity(0.14)))
-            .pointerCursor()
-            .accessibilityLabel("Join \(title)")
+        NotchButton("Join", accessibilityLabel: "Join \(title)", action: action)
     }
 }

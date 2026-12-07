@@ -48,9 +48,9 @@ def claude_bin() -> str:
     return os.environ.get("CREW_CLAUDE_BIN") or "claude"
 
 
-def account_name(cfg: dict) -> str:
+def account_name(cfg: dict, pinned: bool = True) -> str:
     try:
-        return config.account(cfg or {})
+        return config.account(cfg or {}, pinned)
     except Exception:
         return "default"
 
@@ -356,7 +356,7 @@ def preflight(project: str, cfg: dict, agent_id: str, *, purpose: str = "task", 
         if refusal is None and not dry_run:
             session_id = str(uuid.uuid4())
             append_unlocked(project, {"t": "reserve", "run_id": run_id, "task_id": task_id, "loop_id": loop_id,
-                                      "agent": agent_id, "cap_usd": cap})
+                                      "agent": agent_id, "cap_usd": cap, "pid": os.getpid()})
             config.write_session(session_id, {
                 "v": 1, "session": session_id, "agent": agent_id, "project": project, "task_id": task_id,
                 "run_id": run_id, "purpose": purpose, "autonomous": bool(autonomous),
@@ -401,6 +401,10 @@ def run_probe(project: str, cfg: dict, loop_id=None) -> bool:
     It does not run on overage or at L0, so it never adds overage spend.
     """
     from crew import runner
+    bad = config.config_dir_error(cfg)
+    if bad:
+        sys.stderr.write("crew: %s\n" % bad)
+        return False
     snap = read_snapshot(account_name(cfg))
     if overage_active(snap):
         sys.stderr.write("crew: probe skipped: the account is on overage until a window resets\n")
@@ -408,10 +412,13 @@ def run_probe(project: str, cfg: dict, loop_id=None) -> bool:
     if config.effective_level(cfg, config.read_ledger(project)) == "L0":
         sys.stderr.write("crew: probe skipped: the autonomy level is L0\n")
         return False
+    # --settings: the chosen login may set autoContinueAtUsageLimit, and a probe must not wait at a limit.
     argv = [claude_bin(), "-p", "--model", "haiku", "--max-budget-usd", "0.02", "--output-format", "stream-json",
-            "--verbose", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+            "--verbose", "--settings", '{"autoContinueAtUsageLimit":false}',
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
     run_id, account = new_id("r"), account_name(cfg)
-    env = runner.child_env(os.environ, {"CREW_PROJECT": project, "CREW_RUN_ID": run_id, "CREW_AUTONOMOUS": "0"})
+    env = runner.child_env(os.environ, {"CREW_PROJECT": project, "CREW_RUN_ID": run_id, "CREW_AUTONOMOUS": "0",
+                                        **config.claude_env(cfg)})
     win_before = win_summary(read_snapshot(account))
     started, result = time.time(), None
     try:
@@ -459,6 +466,10 @@ def run_budget(args) -> int:
         sys.stderr.write("crew: %s\n" % "; ".join(errors))
         return 7
     if getattr(args, "probe", False):
+        bad = config.config_dir_error(cfg)
+        if bad:
+            sys.stderr.write("crew: %s\n" % bad)
+            return 2
         if config.stop_set(project):
             sys.stderr.write("crew: a STOP file is set, probe skipped\n")
         elif not run_probe(project, cfg) and not overage_active(read_snapshot(account_name(cfg))):
@@ -529,7 +540,7 @@ def run_statusline(args) -> int:
         if isinstance(limits_, dict) and not crew_child:
             project = config.find_project(data.get("cwd") or os.getcwd())
             cfg = config.load(project)[0] if project else {}
-            write_snapshot(account_name(cfg), limits_, "statusline")
+            write_snapshot(account_name(cfg, pinned=False), limits_, "statusline")  # this session's own login
         nxt = os.environ.get("CREW_STATUSLINE_NEXT")
         if nxt:
             out = subprocess.run(["/bin/sh", "-c", nxt], input=raw, capture_output=True, text=True, timeout=10).stdout

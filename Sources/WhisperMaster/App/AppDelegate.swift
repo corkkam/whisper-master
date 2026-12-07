@@ -476,6 +476,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let key = userID ?? ""
         guard updateCheckedFor != key else { return }
         updateCheckedFor = key
+        // No identity in the line: anything on this Mac can read the unified log.
+        Log.auth.notice("Session resolved: \(userID == nil ? "signed out" : "signed in", privacy: .public)")
+        // `Scripts/dev-install.sh` deletes the feed, and a check without one only
+        // logs Sparkle's configuration error.
+        guard Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
         updaterController.updater.checkForUpdateInformation()
     }
 
@@ -583,15 +588,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reconcileCrewRail() {
         let state = viewModel.state
         let crew = state.agents.crew
-        let want = FeatureFlags.crewAvailable && state.crewFacesEnabled && !appSurfacesHidden && onboardingWindow == nil
+        // The reader also runs while the console is on screen, so the page works with the
+        // faces off. A closed or minimised window keeps its page in memory, so its `onDisappear`
+        // may not fire: the window decides.
+        let consoleOpen = state.crewConsoleOpen && window?.isVisible == true
+        let want = FeatureFlags.crewAvailable && (state.crewFacesEnabled || consoleOpen)
+            && !appSurfacesHidden && onboardingWindow == nil
         if want != appliedCrewRunning {
             if want { crew.start() } else { crew.stop() }
             appliedCrewRunning = want
         }
         if crew.showLeadWhenIdle != state.crewFacesAlwaysShow { crew.showLeadWhenIdle = state.crewFacesAlwaysShow }
-        let items = want ? crew.items : []
+        // The rail shows faces only when the person asked for them.
+        let items = want && state.crewFacesEnabled ? crew.items : []
         guard items != appliedCrewItems else { return }
-        if crewRail == nil && !items.isEmpty { crewRail = AgentRailPanel() }
+        if crewRail == nil && !items.isEmpty {
+            // A click on a face shows the question that waits, else the last result.
+            crewRail = AgentRailPanel { [weak self] _ in self?.viewModel.state.agents.crewRuns.showLast() }
+        }
         crewRail?.update(items: items)
         appliedCrewItems = items
     }
@@ -1016,41 +1030,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let connectedToolTitle { connectedToolItem?.title = connectedToolTitle }
         }
 
-        // The notch panel is click-through except while an interactive banner is
-        // up — the Bluetooth-mic "use built-in" button, the tappable command
-        // confirmation ("reminder set · tap to change"), a due reminder (tap to
-        // open it), the undelivered hint's Copy button, or a write-approval
-        // card — where clicks matter.
-        pillWindow?.setInteractive(
-            // The ambient row's checkbox and Join pill. This is the one entry here
-            // that can be true for minutes at a stretch rather than for a beat, so
-            // `DictationPillContent` marks the black fill and every non-control
-            // part of the row non-hittable — otherwise the surface would swallow
-            // menu-bar clicks for the whole ten minutes before a meeting.
-            state.ambientRowTakesClicks
-                || state.approvals.pending != nil
-                // The draft band's Replace / Copy, which is the consent to type.
-                || state.shouldShowAgentDraft
-                // The nudge is a pointer to another session, so it has to be
-                // tappable — a band that says "tap to answer" and swallows the tap
-                // is worse than no band.
-                || state.shouldShowAgentNudge
-                || state.shouldShowAgentAsk
-                || state.shouldShowAgentGlance
-                || state.shouldShowAgentReply
-                // The working row carries the stop button. Without this the window
-                // stays click-through and a click on "stop" falls through to
-                // whatever menu-bar item sits behind the band — which is how
-                // pressing stop opened a menu-bar assistant instead.
-                || state.shouldShowAgentWorking
-                || state.shouldShowBluetoothBanner
-                // "Take notes" on a detected call, and the tappable "notes saved".
-                || state.shouldShowMeetingBanner
-                || state.shouldShowCommandConfirmation
-                || state.shouldShowDueReminderBanner
-                || state.shouldShowUndeliveredBanner
-                // A long answer's Copy.
-                || state.shouldShowExpandedAnswer)
+        // The notch panel is click-through except while the band takes a click, or the day
+        // item's control is up (`NotchBand`, which holds the old list's exceptions). That can
+        // last minutes, so the view marks the black fill and every passive part non-hittable.
+        pillWindow?.setInteractive(state.notchWindowTakesClicks)
 
         // Keep the optional coding-agent key in step with the preference, and give
         // the menu bar back once a revealed session has been read.
@@ -1386,6 +1369,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .failed:
             return ("exclamationmark.triangle.fill", "Typing.sucks — error", "Error")
         case .idle:
+            // A capture session is the one state the tray must never hide: the mic may be
+            // open with no window up. It outranks the install and agent states below.
+            if state.meetings.holdsCapture {
+                let now = Date()
+                let minutes = NotchCaptureMarks.minutes(
+                    since: state.meetings.captureStartedAt ?? now, now: now)
+                return (
+                    "record.circle.fill", "Typing.sucks — recording meeting notes",
+                    NotchCaptureMarks.headline(minutes: minutes))
+            }
             if !state.selectedEngine.isInstalled {
                 return ("arrow.down.circle", "Typing.sucks — voice engine not installed", "Voice engine not installed")
             }
@@ -1473,6 +1466,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.viewModel.state.requestedSettingsSection = .notes
                 self.showWindow()
+            },
+            onOpenSystemSettings: { [weak self] target in
+                // "Microphone access is off" and "No sound from …": the pane that
+                // fixes it. Opens a pane only; no device or permission is changed.
+                switch target {
+                case .microphoneSettings: self?.permissionsManager.openMicrophoneSettings()
+                case .soundSettings: self?.permissionsManager.openSoundSettings()
+                case .notes, .none: break
+                }
+            },
+            onOpenAccessibility: { [weak self] in
+                self?.permissionsManager.openAccessibilitySettings()
             },
             onCopyUndelivered: { [weak self] in
                 // The Copy button on the "nowhere to type that" hint — hands over
@@ -1590,6 +1595,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         viewModel.hotkeyGestureReset = { [weak self] in
             self?.hotkeyManager?.resetGesture()
+        }
+        // The Coding page is open, the app is in front and its window is on screen: a typed Crew task that
+        // ends needs no notch card. Not `isKeyWindow`, because a notch panel can hold key focus.
+        viewModel.crewConsoleWatching = { [weak self] in
+            guard let self, let window = self.window else { return false }
+            return self.viewModel.state.crewConsoleOpen && window.isVisible && NSApp.isActive
+                && window.occlusionState.contains(.visible)
         }
 
         // **The assistant chord: hold fn + control.** This is the single way in to
@@ -1875,7 +1887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc
     private func stopRecording() {
-        viewModel.stopRecording()
+        viewModel.requestEnd()
     }
 
     @objc

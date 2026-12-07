@@ -123,7 +123,7 @@ final class NotchQuickActionsModel {
     /// A connector tab's rows, already windowed to what the tab shows. For a
     /// calendar that is what is still ahead today; the Today tab is where the
     /// morning that has gone lives.
-    func connectorContent(_ id: UUID, now: Date = Date()) -> NotchConnectorFeed.Content? {
+    func connectorContent(_ id: UUID, now: Date = AppClock.now) -> NotchConnectorFeed.Content? {
         guard let content = feed.entry(for: id)?.content else { return nil }
         switch content {
         case .items(let items):
@@ -133,8 +133,8 @@ final class NotchQuickActionsModel {
         }
     }
 
-    /// Rows the Settings tab draws: two rows of switches and the push-to-talk line.
-    static let settingsRowCount = 3
+    /// Rows the Settings tab draws: three rows of switches and the push-to-talk line.
+    static let settingsRowCount = 4
 
     // MARK: - What the panel holds
 
@@ -148,7 +148,7 @@ final class NotchQuickActionsModel {
     /// Resolved once per access against a single `Date()`, and the view reads it
     /// once per render into a local, so every row in a given frame agrees about
     /// what "now" is.
-    func day(at instant: Date = Date()) -> (rows: [NowTimelineRow], hidden: Int) {
+    func day(at instant: Date = AppClock.now) -> (rows: [NowTimelineRow], hidden: Int) {
         NowTimeline.window(now.timeline(now: instant, keeping: Set(ticked.keys)))
     }
 
@@ -170,6 +170,11 @@ final class NotchQuickActionsModel {
         recentNotes.contains(where: \.isPinned)
     }
 
+    /// When the meeting capture being held began. The Today column's first line.
+    var recordingSince: Date? {
+        state.meetings.holdsCapture ? state.meetings.captureStartedAt : nil
+    }
+
     /// Whether the current page has column captions over its rows — only Today
     /// does. Sizes the band with `NotchQuickActionsLayout.thickness(rows:captioned:)`.
     var isCaptioned: Bool { currentTab == .today }
@@ -180,7 +185,10 @@ final class NotchQuickActionsModel {
     var visibleRowCount: Int {
         switch currentTab {
         case .today:
-            return max(day().rows.count, recentNotes.count)
+            // The recording line is one more row in the day column. An empty day is still
+            // one line ("Nothing on today.").
+            let day = max(1, self.day().rows.count) + (recordingSince == nil ? 0 : 1)
+            return max(day, recentNotes.count)
         case .notes:
             return max(1, notesTabNotes.count)
         case .connector(let id):

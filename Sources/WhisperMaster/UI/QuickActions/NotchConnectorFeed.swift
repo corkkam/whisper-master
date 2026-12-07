@@ -48,7 +48,7 @@ final class NotchConnectorFeed {
     /// Read every pinned connection that is due. Safe to call on every open and
     /// every tab change: a read already in flight, a paused connection, and one
     /// whose credential needs the user are all skipped.
-    func refresh(_ instances: [ConnectorInstance], now: Date = Date(), force: Bool = false) {
+    func refresh(_ instances: [ConnectorInstance], now: Date = AppClock.now, force: Bool = false) {
         for instance in instances where Self.shouldRead(instance) {
             let current = entries[instance.id]
             if current?.isLoading == true { continue }
@@ -63,7 +63,7 @@ final class NotchConnectorFeed {
                 entry.isLoading = false
                 if let content {
                     entry.content = content
-                    entry.loadedAt = Date()
+                    entry.loadedAt = AppClock.now
                 }
                 self.entries[instance.id] = entry
             }
@@ -71,7 +71,7 @@ final class NotchConnectorFeed {
     }
 
     /// Put a canned answer in place — the headless snapshot renderer has no network.
-    func seed(_ id: UUID, _ content: Content, at date: Date = Date()) {
+    func seed(_ id: UUID, _ content: Content, at date: Date = AppClock.now) {
         entries[id] = Entry(content: content, loadedAt: date)
     }
 
@@ -85,7 +85,7 @@ final class NotchConnectorFeed {
     /// earn one: unread mail and the events still ahead today. Slack's read is
     /// "recent messages", not unread, so it gets no badge rather than a number that
     /// means nothing.
-    func badge(for id: UUID, now: Date = Date()) -> Int? {
+    func badge(for id: UUID, now: Date = AppClock.now) -> Int? {
         guard let content = entries[id]?.content else { return nil }
         let count: Int
         switch content {

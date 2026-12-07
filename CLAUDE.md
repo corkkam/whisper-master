@@ -456,7 +456,10 @@ the system voice. Details: **`Sources/WhisperMaster/Speech/CLAUDE.md`**.
 `microphoneCapture.start`, with a per-buffer `Task` so the tap never blocks and a
 deliberate `releaseTailNanoseconds` flush on stop — don't remove it. Details
 (Bluetooth "call mode", `AVAudioEngineConfigurationChange` recovery and its two
-loop guards, mic warm-start): **`Sources/WhisperMaster/Audio/CLAUDE.md`**.
+loop guards, mic warm-start): **`Sources/WhisperMaster/Audio/CLAUDE.md`**, which also
+holds the session-end rules: one `teardownSession()` for a cancel, a failure or a dropped
+start, and one `requestEnd()` for every release, which works while a recording is still
+starting (`SessionIntent`).
 
 ### Pausing what is already playing (`Media/`)
 
@@ -510,7 +513,9 @@ here on uses `decodeIfPresent` with a default.
 
 The notch carries the one thing that matters at this second — a meeting about to
 start, a reminder that has gone past — in the **leading** wing, beside whatever the
-app itself is doing in the trailing one. Hovering unrolls it into today as one
+app itself is doing in the trailing one. The exception is the day-only form on a
+notched display, where the moment word and the Join pill sit in the trailing wing and
+the title gets the whole leading wing. Hovering unrolls it into today as one
 ordered column. Details (the relevance ladder, the two refresh cadences, the
 conference-link allowlist): **`Sources/WhisperMaster/Now/CLAUDE.md`**; the surfaces
 are in `Sources/WhisperMaster/UI/CLAUDE.md`.
@@ -720,8 +725,10 @@ shortcut at all**.
   rounded cards to three unequal things — one was a question and two were status — and
   read as a dropdown menu rather than a notch surface.
 - **An approval reuses `NotchApprovalBanner`'s shape exactly** (`NotchAgentAskBanner`:
-  same Once / Always / No, same capsule fills, same `textGivesWayToTrailing` because
-  the payload is a model-composed command of unbounded length). A permission from
+  same Once / Always / No through one view, `NotchConsentChoice`, where Once is the strongest
+  button and a read warning fills none; same `textGivesWayToTrailing` because the payload is a
+  model-composed command of unbounded length, so a shell command or a link shows whole in the
+  scrolling `NotchPayloadText` under a title). A permission from
   Claude Code is the same question a connector write already asks, so it is the same
   object. **A choice is not** (`NotchAgentChoiceCard`, the `AskUserQuestion` tool):
   its options are model-authored sentences, so they stack, and a multi-select needs a
@@ -750,7 +757,7 @@ shortcut at all**.
     it heads** (`split()`'s one-block lookahead): splitting purely by kind stranded
     "Toolchain" and "Worktrees" in the words column while the table and fence they
     captioned sat in the other one.
-  - **The band opens as much as it needs** — `Layout.readingWidth` (860) for a
+  - **The band opens as much as it needs** — `Layout.readingWidth` (780) for a
     prose-only reply, `Layout.consoleWidth` (1120) only when there is a grid to put
     beside it. One fixed width meant a two-sentence answer was laid out across a
     thousand points, which is a slab however well it is styled. `panelSize` is sized
@@ -825,8 +832,8 @@ shortcut at all**.
 - **The ask sits directly below the connector approval card in the band ladder** and
   above everything else. Both are consent with a caller suspended behind them; the
   connector card wins because it denies itself on a timeout, so it is the one that must
-  not wait. `AppState.shouldShowAgentAsk` is the single test the ladder, the panel
-  interactivity (`setInteractive`) and `notchIsOccupied` all read.
+  not wait. `AppState.shouldShowAgentAsk` is the one test that `NotchBand.agentAsk` reads, so the ladder,
+  the panel interactivity and `notchIsOccupied` agree.
 - The controller **starts dormant** (`AppState.agents`, started from
   `proceedAfterAuthIfNeeded` with the rest of the post-gate bring-up) so `swift test`
   and the headless snapshot renderer never open a socket or poll a port — the same
@@ -898,7 +905,7 @@ sets the flag. Build it with `DIAGNOSTICS=1 bash Scripts/install.sh`. Details:
 
 ### UI iteration — headless snapshots (Debug-only)
 
-A fast loop that replaces the slow build → sign → install → relaunch cycle for UI work, **compiled out of Release** (CI builds `-configuration Release`). `WM_SNAPSHOT=<dir> .build/debug/WhisperMaster` renders every settings panel + onboarding step to PNGs via `ImageRenderer` and exits — no window, no install (`App/SnapshotMode.swift`, checked first in `AppMain`). This is how to *see* a UI change without the running app. `ImageRenderer` can't draw AppKit controls (`TextEditor`, `TextField`, the hotkey `Menu`), so those read `@Environment(\.isSnapshot)` (set true during a render) and substitute a static SwiftUI stand-in — keep that in sync when adding an NSView-backed control (e.g. `VocabularyEditor`'s add field). Mock data is seeded in `SnapshotMode.seedMockData`.
+A fast loop that replaces the slow build → sign → install → relaunch cycle for UI work, **compiled out of Release** (CI builds `-configuration Release`). `WM_SNAPSHOT=<dir> .build/debug/WhisperMaster` renders every settings panel + onboarding step to PNGs via `ImageRenderer` and exits — no window, no install (`App/SnapshotMode.swift`, checked first in `AppMain`). This is how to *see* a UI change without the running app. `ImageRenderer` can't draw AppKit controls (`TextEditor`, `TextField`, the hotkey `Menu`), so those read `@Environment(\.isSnapshot)` (set true during a render) and substitute a static SwiftUI stand-in — keep that in sync when adding an NSView-backed control (e.g. `VocabularyEditor`'s add field). Mock data is seeded in `SnapshotMode.seedMockData`. The `pill-*` and `quick-actions*` renders are deterministic (the notch's "now" is pinned through `AppClock`). Only the `pill-*` renders draw the camera housing in grey (the `quick-actions*` renders have no housing mask), and each pill also renders as `-notchless`; see `UI/CLAUDE.md`.
 
 ### Hotkey and the assistant chord (`Input/`)
 

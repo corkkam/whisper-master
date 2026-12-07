@@ -54,7 +54,7 @@ struct NotchBannerRow<Subtitle: View, Trailing: View>: View {
                         .foregroundStyle(Theme.Notch.text)
 
                     subtitle
-                        .font(Typography.notchCaption)
+                        .font(Typography.notchSubline)
                         .foregroundStyle(Theme.Notch.textSecondary)
                 }
                 .lineLimit(1)
