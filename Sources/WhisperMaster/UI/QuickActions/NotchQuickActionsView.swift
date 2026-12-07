@@ -90,7 +90,7 @@ struct NotchQuickActionsView: View {
             // Resolved once per render into a local, so every row in a frame
             // agrees about what "now" is — five rows each calling `Date()`
             // would be five slightly different days.
-            let instant = Date()
+            let instant = AppClock.now
             let day = model.day(at: instant)
             NotchDayTimelineColumn(
                 rows: day.rows,
@@ -98,7 +98,9 @@ struct NotchQuickActionsView: View {
                 now: instant,
                 isChecked: { model.isChecked($0) },
                 onToggle: { model.toggle($0) },
-                onJoin: onJoin)
+                onJoin: onJoin,
+                onJoined: { model.state.now.hideJoined($0) },
+                recordingSince: model.recordingSince)
                 .frame(maxWidth: .infinity, alignment: .leading)
             column(
                 title: model.showsPinned ? "Pinned & recent" : "Recent notes",
@@ -138,7 +140,7 @@ struct NotchQuickActionsView: View {
     }
 
     private var agentsPage: some View {
-        let instant = Date()
+        let instant = AppClock.now
         return VStack(alignment: .leading, spacing: 5) {
             ForEach(model.agentRows) { session in
                 NotchShedAgentRow(
@@ -307,8 +309,9 @@ private struct NotchQuickActionsTabBar: View {
     }
 }
 
-/// One tab: a label, an optional glyph and count, and an ember rule under it when
-/// selected. Hand-tuned rather than the button ladder — a tab is not a button with
+/// One tab: a label, an optional glyph and count, and a bone rule under it when
+/// selected. The count is an amber outline number, never a fill: ember means a live capture
+/// and nothing else on the bezel. Hand-tuned rather than the button ladder — a tab is not a button with
 /// chrome, and an outlined pill per tab read as a row of actions.
 private struct NotchTabButton: View {
     let title: String
@@ -334,10 +337,10 @@ private struct NotchTabButton: View {
                     Text(badge > 9 ? "9+" : "\(badge)")
                         .font(Typography.sans(10, .bold))
                         .monospacedDigit()
-                        .foregroundStyle(Theme.Ember.on)
+                        .foregroundStyle(Theme.Notch.warning)
                         .padding(.horizontal, 5)
                         .frame(minWidth: 16, minHeight: 16)
-                        .background(Capsule().fill(Theme.Notch.accent))
+                        .overlay(Capsule().strokeBorder(Theme.Notch.warning, lineWidth: 1))
                 }
             }
             .foregroundStyle(isSelected ? Theme.Notch.text : Theme.Notch.textSecondary)
@@ -345,7 +348,7 @@ private struct NotchTabButton: View {
             .padding(.vertical, 6)
             .overlay(alignment: .bottom) {
                 if isSelected {
-                    Rectangle().fill(Theme.Notch.accent).frame(height: 2)
+                    Rectangle().fill(Theme.Notch.text).frame(height: 2)
                 }
             }
             .contentShape(Rectangle())
@@ -391,7 +394,7 @@ private struct NotchConnectorPage: View {
                     if events.isEmpty {
                         NotchQuietLine("Nothing else today.")
                     } else {
-                        let now = Date()
+                        let now = AppClock.now
                         ForEach(events) { event in
                             NotchDayTimelineRow(
                                 row: NowTimelineRow(
@@ -485,8 +488,9 @@ private struct NotchConnectorItemRow: View {
 /// The switches worth flipping without opening a window: each one takes effect at
 /// once, persists, and costs nothing to turn on. **Smart cleanup is deliberately not
 /// here** — turning it on starts a 300 MB download whose progress only the Settings
-/// window shows. Sound and the idle notch are not here either: they don't persist
-/// across launches yet, and a switch that silently reverts is worse than none.
+/// window shows. The idle notch is not here either: `hidePillWhenIdle` does not persist
+/// across launches, and a switch that silently reverts is worse than none. The hover panel's
+/// own switch is not here: turning it off from inside it would lock the person out.
 private struct NotchSettingsPage: View {
     @Bindable var state: AppState
 
@@ -500,6 +504,9 @@ private struct NotchSettingsPage: View {
                 GridRow {
                     NotchSwitchRow(title: "Remove filler words", isOn: $state.removeFillerWordsEnabled)
                     NotchSwitchRow(title: "Learn from corrections", isOn: $state.learnCorrectionsEnabled)
+                }
+                GridRow {
+                    NotchSwitchRow(title: "Play start / stop sound", isOn: $state.soundEnabled)
                 }
             }
             HStack(spacing: 8) {
@@ -642,25 +649,15 @@ private struct NoteQuickRow: View {
     }
 }
 
-/// The band's action rung: a compact labelled pill on the ink surface. Outlined
-/// rather than filled — three equal-weight ways out of the panel, none of them the
-/// one true action, so none of them gets the ember pill.
+/// The panel's action rung: a `NotchButton` on the soft fill. Three equal-weight ways out
+/// of the panel, none of them the one true action, so none of them gets the bone fill.
 private struct QuickActionButton: View {
     let title: String
     let icon: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(Typography.sans(12, .semibold))
-            }
-        }
-        .outlinedButton()
-        .accessibilityLabel(title)
+        NotchButton(title, symbol: icon, action: action)
     }
 }
 
@@ -670,7 +667,7 @@ private struct QuickActionButton: View {
 /// "9:30 AM" today, "Tomorrow 9:30 AM", "Mon 9:30 AM" inside the week, a date
 /// beyond it, and "Overdue" once it's past.
 enum NotchQuickActionsFormat {
-    static func due(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    static func due(_ date: Date, now: Date = AppClock.now, calendar: Calendar = .current) -> String {
         if date <= now { return "Overdue" }
         let time = timeFormatter.string(from: date)
         // ⚠️ Today/tomorrow must be judged against `now`, not the ambient clock.
@@ -740,14 +737,8 @@ private struct NotchShedAgentRow: View {
                 .lineLimit(1)
             Spacer(minLength: Theme.Space.sm)
             if session.state == .running {
-                Button(action: onStop) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.Notch.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .pointerCursor()
-                .accessibilityLabel("Stop \(session.displayName)")
+                NotchButton(symbol: "stop.fill", label: "Stop \(session.displayName)",
+                            fill: .soft, action: onStop)
             }
             QuickActionButton(title: "Open", icon: "arrow.up.forward", action: onOpen)
         }

@@ -466,11 +466,30 @@ def _sh_quote(path: str) -> str:
     return '"%s"' % re.sub(r'(["$`\\])', r"\\\1", path)
 
 
+def _kit_files(root: str) -> dict:
+    """The bytes of every kit file under root/bin and root/crew, by relative path (caches left out)."""
+    out = {}
+    for part in ("bin", "crew"):
+        for folder, dirs, files in os.walk(os.path.join(root, part)):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for name in files:
+                if name.endswith((".pyc", ".tmp")):
+                    continue
+                full = os.path.join(folder, name)
+                with open(full, "rb") as fh:
+                    out[os.path.relpath(full, root)] = fh.read()
+    return out
+
+
 def install_kit(force: bool) -> str:
     """Copy crew-kit/bin and crew-kit/crew to crew_home()/kit/<version>/ and write the shim. Returns the shim path."""
     home = config.crew_home()
     dest = os.path.join(home, "kit", __version__)
     src_real, dest_real = os.path.realpath(KIT), os.path.realpath(dest)
+    # The app trusts the version in the shim, so a stale copy under the same version must not pass as current.
+    if src_real != dest_real and not force and os.path.isdir(dest) and _kit_files(KIT) != _kit_files(dest):
+        raise ValueError("kit %s is installed and differs from this source: raise __version__ or use --force"
+                         % __version__)
     # Running from the installed copy: never copy a folder onto itself.
     if src_real != dest_real and (force or not os.path.isdir(dest)):
         tmp = dest + ".tmp"
@@ -496,7 +515,7 @@ def install_kit(force: bool) -> str:
 def run_install(args) -> int:
     try:
         shim = install_kit(bool(getattr(args, "force", False)))
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         _err("cannot install: %s" % exc)
         return 1
     print("%s (crew %s)" % (shim, __version__))

@@ -39,6 +39,20 @@ final class NowStore {
     /// change guards exist to avoid.
     private(set) var item: NowItem?
 
+    /// The same ranking with rung 1 skipped, for the leading wing while a meeting capture
+    /// holds it: the recording dot is the prefix and this is what rides beside it. Written
+    /// under the same change guard as `item`.
+    private(set) var itemWhileCapturing: NowItem?
+
+    /// The item for the leading wing, given whether a capture holds it.
+    func item(capturing: Bool) -> NowItem? { capturing ? itemWhileCapturing : item }
+
+    /// Events whose Join was clicked, each with its end. An event stays out of the ladder
+    /// until it ends. **Held here and not in view `@State`**: `reposition()` replaces the root
+    /// view on a display change and a wake, and the click would be forgotten. Not observed:
+    /// only `recompute()` reads it, and `item` is what the views watch.
+    @ObservationIgnored private(set) var hiddenJoins: [NowEventKey: Date] = [:]
+
     /// When the events were last read, for the Settings diagnostics line.
     private(set) var lastEventRead: Date?
 
@@ -72,7 +86,7 @@ final class NowStore {
     // MARK: - Lifecycle
 
     /// Begin reading the calendar and ranking the day. Idempotent.
-    func start(now: Date = Date()) {
+    func start(now: Date = AppClock.now) {
         guard tick == nil else { return }
 
         #if canImport(EventKit)
@@ -111,7 +125,9 @@ final class NowStore {
         }
         events = []
         lastEventRead = nil
+        hiddenJoins = [:]
         if item != nil { item = nil }
+        if itemWhileCapturing != nil { itemWhileCapturing = nil }
     }
 
     private func onTick() {
@@ -131,7 +147,7 @@ final class NowStore {
 
     /// Re-read today's events. Cheap enough to call on a notification, too
     /// expensive to call on every tick.
-    func readEvents(now: Date = Date()) {
+    func readEvents(now: Date = AppClock.now) {
         ticksSinceRead = 0
         let read = DaySummaryService.build(store: connectors, now: now).events
         guard read != events else { return }
@@ -140,17 +156,44 @@ final class NowStore {
     }
 
     /// Re-rank what is already in memory. Pure apart from the two reads.
-    func recompute(now: Date = Date()) {
-        let picked = NowRelevance.pick(
-            events: events, reminders: notes.visibleReminders, now: now)
-        guard picked != item else { return }
-        item = picked
+    func recompute(now: Date = AppClock.now) {
+        // An event that has ended is forgotten, so a repeat on another day is not hidden.
+        if hiddenJoins.values.contains(where: { $0 <= now }) {
+            hiddenJoins = hiddenJoins.filter { $0.value > now }
+        }
+        let hidden = Set(hiddenJoins.keys)
+        let reminders = notes.visibleReminders
+        let picked = NowRelevance.pick(events: events, reminders: reminders, now: now, hidden: hidden)
+        let pickedCapturing = NowRelevance.pick(
+            events: events, reminders: reminders, now: now, hidden: hidden, skipRunning: true)
+        if picked != item { item = picked }
+        if pickedCapturing != itemWhileCapturing { itemWhileCapturing = pickedCapturing }
+    }
+
+    /// A click on Join: the notch stops naming that event for the rest of it. Re-ranks at
+    /// once, because waiting up to a minute for the row to leave reads as the tap having
+    /// done nothing.
+    func hideJoined(_ item: NowItem, now: Date = AppClock.now) {
+        guard let key = item.eventKey, let end = item.ends else { return }
+        hide(key, until: end, now: now)
+    }
+
+    /// The same, for a Join clicked on the hover Today column. That row is an event, not the
+    /// ladder's pick, so it may be an event the row is not naming yet. It stays out when its turn
+    /// comes. The column itself keeps the event (`NowTimeline` reads no hidden set).
+    func hideJoined(_ event: DayEvent, now: Date = AppClock.now) {
+        hide(NowEventKey(event), until: event.end, now: now)
+    }
+
+    private func hide(_ key: NowEventKey, until end: Date, now: Date) {
+        hiddenJoins[key] = end
+        recompute(now: now)
     }
 
     /// Force both halves — used by the Settings toggle and after a reminder is
     /// ticked from the bezel, where waiting up to a minute for the row to catch up
     /// would read as the tap having done nothing.
-    func refreshNow(now: Date = Date()) {
+    func refreshNow(now: Date = AppClock.now) {
         readEvents(now: now)
         recompute(now: now)
     }
@@ -164,7 +207,7 @@ final class NowStore {
     /// protocol seam over `DaySummaryService` for the sake of two callers that both
     /// want a fixed answer, and because a renderer that opened an `EKEventStore`
     /// would prompt for calendar access on a machine building screenshots.
-    func seed(events: [DayEvent], now: Date = Date()) {
+    func seed(events: [DayEvent], now: Date = AppClock.now) {
         self.events = events
         recompute(now: now)
     }
@@ -173,7 +216,7 @@ final class NowStore {
     ///
     /// `keeping` is the set of reminders ticked off during the current glance,
     /// which stay on screen struck through so the tick can be undone on the bezel.
-    func timeline(now: Date = Date(), keeping: Set<UUID> = []) -> [NowTimelineRow] {
+    func timeline(now: Date = AppClock.now, keeping: Set<UUID> = []) -> [NowTimelineRow] {
         NowTimeline.rows(
             events: events, reminders: notes.visibleReminders, now: now, keeping: keeping)
     }

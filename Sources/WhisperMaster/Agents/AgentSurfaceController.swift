@@ -224,12 +224,25 @@ final class AgentSurfaceController {
     /// The Crew faces. Dormant until the app delegate starts it (dev builds only).
     let crew = CrewAgents()
 
-    /// The question on the notch: kunai's, else Shed's. kunai wins a tie because its
-    /// card has a caller suspended behind it.
-    var activeAsk: AgentAsk? { ask ?? shed.ask }
+    /// The Crew tasks this app starts, and the question a run stopped on.
+    let crewRuns = CrewRuns()
+
+    /// The Crew console's model. Made with the controller, not when the page first opens,
+    /// because its init pins the saved project and depth that the chord path reads.
+    let crewConsole: CrewConsole
+
+    /// The question on the notch: kunai's, else Shed's, else the Crew's. kunai wins a
+    /// tie because its card has a caller suspended behind it.
+    var activeAsk: AgentAsk? { ask ?? shed.ask ?? crewRuns.ask }
+
+    /// The card on screen is the Crew's: no mode control, no Open in Shed.
+    var askIsFromCrew: Bool { ask == nil && shed.ask == nil && crewRuns.ask != nil }
 
     /// Which project or agent the card on screen is from.
-    var askingRepo: String { ask != nil ? (askingSession?.repo ?? "") : shed.askingLabel }
+    var askingRepo: String {
+        if ask != nil { return askingSession?.repo ?? "" }
+        return askIsFromCrew ? "Crew" : shed.askingLabel
+    }
 
     // MARK: Collaborators
 
@@ -278,6 +291,7 @@ final class AgentSurfaceController {
 
     init(candidates: [KunaiEndpoint] = KunaiEndpoint.candidates) {
         self.rest = KunaiRESTClient(candidates: candidates)
+        self.crewConsole = CrewConsole(agents: crew, runs: crewRuns)
     }
 
     // MARK: Lifecycle
@@ -380,7 +394,7 @@ final class AgentSurfaceController {
         // What the sessions we are *not* watching have been doing.
         if let event = attention.update(sessions: sessions, watching: attendedSessionID) {
             nudge = event
-            nudgeAt = Date()
+            nudgeAt = AppClock.now
         }
 
         reconcileAttachment()
@@ -516,7 +530,7 @@ final class AgentSurfaceController {
     /// the user never got.
     func holdNudge() {
         guard nudge != nil else { return }
-        nudgeAt = Date()
+        nudgeAt = AppClock.now
     }
 
     func dismissNudge() {
@@ -810,6 +824,10 @@ final class AgentSurfaceController {
         // A Shed card answers over Shed's REST route, not a kunai socket.
         if ask == nil, choice.requestID == shed.ask?.requestID {
             Task { await shed.answer(choice, selected: selected) }
+            return
+        }
+        if askIsFromCrew, choice.requestID == crewRuns.ask?.requestID {
+            crewRuns.answer(choice, selected: selected)
             return
         }
         guard !selected.isEmpty else {
@@ -1120,7 +1138,7 @@ final class AgentSurfaceController {
         self.sessions = sessions.rankedForGlance()
         self.isAvailable = true
         self.nudge = event
-        self.nudgeAt = Date()
+        self.nudgeAt = AppClock.now
     }
 
     func seedForSnapshot(ask: AgentAsk, sessions: [AgentSession]) {

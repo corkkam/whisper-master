@@ -113,6 +113,8 @@ enum ModelInstaller {
         var attempt = 1
         while true {
             do {
+                Log.modelPrep.notice(
+                    "Installing \(label, privacy: .public) from R2 mirror (attempt \(attempt)/\(maxAttempts))")
                 try await downloadAndUnpack(
                     archiveURL: archiveURL,
                     archiveName: archiveName,

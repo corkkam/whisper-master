@@ -8,6 +8,7 @@ import fnmatch
 import json
 import os
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
@@ -44,6 +45,8 @@ DEFAULTS: dict = {
         "allow_unknown_window": False,
         "overage_guard_verified": False,
         "account": None,
+        # A folder of Claude sign-in data (~ is expanded). When set, every Claude child of Crew uses it.
+        "config_dir": None,
     },
     # Build-notes: new crews start at L2, not L3.
     "autonomy": {"level": "L2", "expires_at": None, "set_by": "owner"},
@@ -170,7 +173,47 @@ def _agent_ids(cfg: dict) -> set:
             if isinstance(a, dict) and isinstance(a.get("id"), str)}
 
 
-def account(cfg: dict) -> str:
+def _folder_label(path: str) -> str:
+    base = os.path.basename(path.rstrip("/"))
+    if base.startswith("."):
+        base = base[1:]
+    if base.startswith("claude-"):
+        base = base[len("claude-"):]
+    return base
+
+
+def config_dir(cfg: dict):
+    """budget.config_dir with ~ expanded, or None when the key is not set."""
+    raw = (cfg.get("budget") or {}).get("config_dir")
+    return os.path.normpath(os.path.expanduser(raw)) if isinstance(raw, str) and raw else None
+
+
+def config_dir_error(cfg: dict):
+    """None when budget.config_dir is not set or names an existing absolute folder, else the refusal text.
+
+    Closed on purpose: a set but bad value never falls back to another login.
+    """
+    raw = (cfg.get("budget") or {}).get("config_dir")
+    if raw is None:
+        return None
+    path = config_dir(cfg)
+    if path and os.path.isabs(path) and os.path.isdir(path) and _folder_label(path):
+        return None
+    return "budget.config_dir must be an absolute folder that exists: %s" % (raw,)
+
+
+def claude_env(cfg: dict) -> dict:
+    """The variable that points a Claude child at the chosen login, or nothing when no folder is set."""
+    path = config_dir(cfg)
+    return {"CLAUDE_CONFIG_DIR": path} if path else {}
+
+
+def account(cfg: dict, pinned: bool = True) -> str:
+    """The label of the login. A set folder wins over every other name; `pinned=False` is for a caller that
+    runs in the user's own session (the status line), which has its own login."""
+    path = config_dir(cfg) if pinned else None
+    if path:
+        return _folder_label(path)
     name = (cfg.get("budget") or {}).get("account")
     if name:
         return str(name)
@@ -179,11 +222,7 @@ def account(cfg: dict) -> str:
         return name
     conf = os.environ.get("CLAUDE_CONFIG_DIR")
     if conf:
-        base = os.path.basename(conf.rstrip("/"))
-        if base.startswith("."):
-            base = base[1:]
-        if base.startswith("claude-"):
-            base = base[len("claude-"):]
+        base = _folder_label(conf)
         if base:
             return base
     return "default"
@@ -317,6 +356,43 @@ def read_ledger(project: str, tail_bytes=None):
     return rows
 
 
+RUN_LIMIT = timedelta(hours=24)  # a run that lives longer is a reused pid, not a run
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError, ValueError):  # a pid above 2**31 - 1 is no process
+        return False
+    except OSError:  # EPERM: the process exists
+        return True
+    return True
+
+
+def run_in_flight(project: str, now=None) -> bool:
+    """True when a reserve row has no run row with the same run_id and its `crew run` still lives.
+
+    The reserve row holds the pid of that process, so a long run counts as long as it works and a crashed
+    one stops counting at once. shortcut: a row with no pid (an older kit) counts for 30 minutes; the
+    256 KiB tail cannot miss a reserve that young.
+    """
+    now = now or datetime.now(timezone.utc)
+    rows = read_ledger(project, tail_bytes=262144)
+    closed = {r.get("run_id") for r in rows if r.get("t") == "run"}
+    for r in rows:
+        if r.get("t") == "reserve" and r.get("run_id") not in closed:
+            ts = _parse_ts(r.get("ts"))
+            if ts is None:
+                continue
+            pid = r.get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                if now - ts < RUN_LIMIT and _pid_alive(pid):
+                    return True
+            elif now - ts < timedelta(minutes=30):
+                return True
+    return False
+
+
 def _parse_ts(value):
     try:
         s = str(value).strip()
@@ -393,6 +469,28 @@ def read_session(session_id):
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def write_private(path: str, text: str, mode=None) -> None:
+    """Write `text` to `path` through a temp file that only this call can name: a random name, O_EXCL and no
+    symlink follow, so a link planted at a guessed name is never written through. `mode` None keeps the mode
+    of the file that is replaced, else 0600."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except OSError:
+            mode = 0o600
+    tmp = "%s.%s.tmp" % (path, secrets.token_hex(8))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), mode)
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def write_session(session_id: str, data: dict) -> None:

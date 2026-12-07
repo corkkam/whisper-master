@@ -57,6 +57,13 @@ class Base(unittest.TestCase):
         if name:
             overlay(name, self.project, self.home)
         os.chmod(os.path.join(self.home, "bin", "crew"), 0o755)
+        # A project that passes has a login folder. test_d19_config_dir covers the unset warning.
+        self.login = os.path.join(tmp, "claude-login")
+        os.makedirs(self.login)
+        try:
+            self.crew_json(lambda d: d.setdefault("budget", {}).setdefault("config_dir", self.login))
+        except (OSError, ValueError, AttributeError):
+            pass  # a d01 fixture whose crew.json is not an object
         p = mock.patch.dict(os.environ, dict(GIT_ENV, CREW_HOME=self.home))
         p.start()
         self.addCleanup(p.stop)
@@ -354,6 +361,20 @@ class PassingAndCliTests(Base):
         rc, out, _ = self.run_cli(project)
         self.assertEqual(rc, 0)
         self.assertIn("D01 ok", out)
+
+    def test_an_unset_config_dir_warns_and_a_bad_one_is_an_error(self):
+        project = self.build()
+        self.crew_json(lambda d: d["budget"].pop("config_dir"))
+        bad = self.problems(doctor.check(project))
+        self.assertEqual([(e["id"], e["level"]) for e in bad], [("D19", "warn")])
+        self.assertIn("budget.config_dir is not set", bad[0]["text"])
+        self.assertEqual(self.run_cli(project)[0], 0)
+        self.assertEqual(self.run_cli(project, strict=True)[0], 7)
+        self.crew_json(lambda d: d["budget"].update(config_dir="relative"))
+        bad = self.problems(doctor.check(project))
+        self.assertEqual([(e["id"], e["level"], e["text"]) for e in bad],
+                         [("D19", "error", "budget.config_dir must be an absolute folder that exists: relative")])
+        self.assertEqual(self.run_cli(project)[0], 7)
 
     def test_json_shape_on_passing_project(self):
         rc, out, _ = self.run_cli(self.build(), json=True)

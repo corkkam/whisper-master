@@ -25,6 +25,12 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   wires it to `startMeetingNotes()`, which enforces `AccountFeature.assistant` and
   shows "Sign in to take meeting notes". A new button calls `requestNotes()`. It
   never calls the session directly.
+- **`MeetingController.holdsCapture` is what the notch and the tray read, not `isRecording`.**
+  It is `session != nil || captureClosing > 0`. `stopNotes()` raises `captureClosing` in the
+  same step that clears `session` and lowers it right after `session.stop(noteID:)` returns,
+  not at the end of note filing (that runs a model for a minute with nothing recording). A
+  failed `takeNotes` leaves both clear. A new reader of "is a capture open" uses this.
+  `captureStartedAt` keeps the minutes counting through the close.
 - **A sign-out does not end a meeting, but it stops detection.** `stopAccountServices()`
   calls `MeetingController.stopDetection()`: the poll stops and the offer is dropped. A
   running session is left alone, so the person ends it from the tray, Today or the live
@@ -130,6 +136,17 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   (`missedWordsMinimum`), it re-cuts that speaker's segments from the final text. Each
   segment keeps its time and takes its share of the words by word count. A gap of fewer
   than 10 words is not recovered (a marked shortcut).
+- **The glossary fixes each line as it is made.** `MeetingSession` copies
+  `AppState.customVocabulary` ("Words to get right") into `MeetingTranscript.glossary` at
+  start, and `ingest` applies it to each new line. A re-cut at stop applies it once to
+  the whole final text and then slices that. So the live view, the saved transcript and
+  both notes passes read the right names. The patterns are built once, when the glossary
+  is set (`VocabularyPostProcessor.Compiled`): built per line, they held the main actor
+  for seconds at stop on a long call. The seam reads the raw `takenWords`, so a fix
+  cannot move it. A term added during a meeting applies from the next meeting. A
+  two-word alias split across two live lines is missed (a marked shortcut). Reason:
+  every speech model tested on 2026-12-03 misspelled the product name, and the notes
+  model repeats what it reads.
 - **Chrome and Zoom play from helper processes**, so taps and detection match bundle
   ids by prefix (`MeetingAppCatalog.family`). A web call whose tab has not played
   sound yet has no process object; the tap then falls back to a global tap that

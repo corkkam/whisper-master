@@ -206,6 +206,16 @@ struct NotchOnboardingView: View {
         }
     }
 
+    /// Ember only while the mic check holds the microphone open, which is a live capture
+    /// (the mic beat, and nothing else in setup). Signal for the machine grants, bone for the rest.
+    static func orbTint(figure: OrbFigure, micCheckRunning: Bool) -> OrbTint {
+        switch figure {
+        case .working: .signal
+        case .listening where micCheckRunning: .ember
+        default: .bone
+        }
+    }
+
     /// The orb, drawn over its slot so the outro can resize it toward the notch
     /// without moving the rows. Hidden from VoiceOver: the headline carries the
     /// meaning.
@@ -220,7 +230,8 @@ struct NotchOnboardingView: View {
             staticFrame: model.policy.orbIsStatic,
             gain: OnboardingOrbGain.resolve(
                 micCheckRunning: model.micCheckRunning, heardAt: model.heardAt, now: f.now, level: model.level),
-            gather: f.orbGather
+            gather: f.orbGather,
+            tint: Self.orbTint(figure: f.figure, micCheckRunning: model.micCheckRunning)
         )
         .scaleEffect(f.dip.scale)
         .opacity(f.dip.opacity)

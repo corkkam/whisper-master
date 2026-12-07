@@ -21,12 +21,12 @@ actor TextInjector {
     /// events, which web/Electron content silently drops), this is a *real*
     /// system paste that goes through the app's paste handler, so it lands in
     /// browsers, Electron apps, terminals, and native fields alike. The caller
-    /// must put the text on the pasteboard first.
-    func pressCommandV() {
+    /// must put the text on the pasteboard first. `keyCode` is the key that types "v" on the
+    /// current layout (`PasteKeyCode.current()`, resolved on the main actor by the caller).
+    func pressCommandV(keyCode: CGKeyCode) {
         let source = CGEventSource(stateID: .hidSystemState)
-        let vKey: CGKeyCode = 0x09 // kVK_ANSI_V
-        postKey(source: source, virtualKey: vKey, keyDown: true, flags: .maskCommand)
-        postKey(source: source, virtualKey: vKey, keyDown: false, flags: .maskCommand)
+        postKey(source: source, virtualKey: keyCode, keyDown: true, flags: .maskCommand)
+        postKey(source: source, virtualKey: keyCode, keyDown: false, flags: .maskCommand)
     }
 
     /// Synthesize `count` backspace keystrokes (virtual key 0x33) at the current

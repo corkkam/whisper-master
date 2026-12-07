@@ -73,6 +73,26 @@ final class MeetingController {
 
     var isRecording: Bool { session != nil }
 
+    /// Capture sessions whose mic and call tap are still closing. `stopNotes` clears
+    /// `session` at once, but `MeetingSession.stop` takes seconds to flush both
+    /// sides, and the mic is open for all of it. Counted, because one capture can
+    /// still be closing when the next one stops.
+    private(set) var captureClosing = 0
+    /// When the earliest still-closing capture began, so the notch's minutes keep
+    /// counting until the capture is closed. Not observed: it changes with
+    /// `captureClosing`, which is.
+    @ObservationIgnored private var closingStartedAt: Date?
+
+    /// **A capture session exists.** True from the moment the session is made until
+    /// `session.stop` has returned, which is not the same as `isRecording`: that one
+    /// drops when Stop is pressed, and the notch and the tray used to go dark with the
+    /// mic still open. They read this. It ends before the notes are written, because
+    /// the note is not capture.
+    var holdsCapture: Bool { session != nil || captureClosing > 0 }
+
+    /// When the capture the notch shows began. Nil when `holdsCapture` is false.
+    var captureStartedAt: Date? { session?.startedAt ?? closingStartedAt }
+
     struct SummaryProgress: Equatable {
         /// 0-based, as `MeetingNotesGenerator.finalNotes` reports it.
         let index: Int
@@ -369,7 +389,7 @@ final class MeetingController {
             calendarTitle: Self.calendarMeetingTitle(in: state.now.events, at: Date()))
         dismissPrompt()
         lastError = nil
-        let session = MeetingSession(call: call)
+        let session = MeetingSession(call: call, glossary: state.customVocabulary)
         self.session = session
         sessionUserID = state.notesStore.currentUserID
         window.show()
@@ -395,6 +415,9 @@ final class MeetingController {
     func stopNotes() -> Task<Void, Never>? {
         guard let session, let state else { return nil }
         self.session = nil
+        // Same step as `session = nil`: there is no frame where neither holds.
+        captureClosing += 1
+        closingStartedAt = closingStartedAt ?? session.startedAt
         let store = state.notesStore
         let ownerID = sessionUserID
         let noteID = UUID()
@@ -403,6 +426,10 @@ final class MeetingController {
         return Task {
             defer { finishSummary(noteID) }
             let (transcript, audio) = await session.stop(noteID: noteID)
+            // The mic and the call tap are closed. Lowered here and not at the end of
+            // note filing, which runs a model for a minute with nothing recording.
+            captureClosing -= 1
+            if captureClosing == 0 { closingStartedAt = nil }
             let ownNotes = session.ownNotes
             guard !transcript.isEmpty || audio != nil || !ownNotes.isEmpty else {
                 lastError = "Nothing was recorded."
@@ -545,6 +572,12 @@ final class MeetingController {
 
     func seedSessionForSnapshot(_ session: MeetingSession) {
         self.session = session
+    }
+
+    /// Lets a test call `stopNotes()`, which needs the state `start(state:)` would
+    /// give it. That one also starts the poll, which a test must not do.
+    func seedStateForTesting(_ state: AppState) {
+        self.state = state
     }
 
     // MARK: - Copy

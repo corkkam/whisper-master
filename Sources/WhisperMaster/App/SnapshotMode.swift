@@ -27,6 +27,8 @@ enum SnapshotMode {
         let viewModel = DictationViewModel()
         seedMockData(viewModel.state)
         let state = viewModel.state
+        // The Coding panel below is the console's stacked layout, so it has a Crew to show.
+        seedCrewConsole(state, .idle)
 
         // Full window (top-tab masthead + body). The detail ScrollView may
         // collapse in ImageRenderer, so the per-section panels below carry the body.
@@ -120,6 +122,7 @@ enum SnapshotMode {
         renderAgentEndpoint(dir)
         renderConnectedTool(dir)
         renderAgentFaces(dir)
+        renderCrewConsole(dir, viewModel: viewModel)
 
         // Onboarding, in the notch — one render per beat, plus the two states
         // inside the microphone beat that the orb is doing the work in.
@@ -128,7 +131,7 @@ enum SnapshotMode {
             .snapshot(step: .microphone)
         }
         renderOnboarding(dir, name: "onboarding-1b-mic-listening", state: state) {
-            .snapshot(step: .microphone, micGranted: true, level: 0.34)
+            .snapshot(step: .microphone, micGranted: true, micCheckRunning: true, level: 0.34)
         }
         renderOnboarding(dir, name: "onboarding-1c-mic-heard", state: state) {
             .snapshot(step: .microphone, micGranted: true, heardVoice: true, level: 0.5)
@@ -174,13 +177,22 @@ enum SnapshotMode {
 
         // The hover quick-actions band: what the notch holds when the pointer rests
         // on it. Both states, since the empty one is what a fresh account sees.
-        renderQuickActions(dir, name: "quick-actions", state: state)
+        //
+        // It reads a state of its own, seeded with the clock pinned at `snapshotNow`.
+        // `state` above is seeded from the real clock, which is right for the settings
+        // pages (their views read it) and wrong here: it would put the time of the run
+        // on the band.
+        AppClock.pinned = snapshotNow
+        let notchState = AppState()
+        seedMockData(notchState)
+        AppClock.pinned = nil
+        renderQuickActions(dir, name: "quick-actions", state: notchState)
         renderQuickActions(dir, name: "quick-actions-empty", state: AppState())
         // One render per tab: the pinned connections (seeded below) each have one.
-        renderQuickActions(dir, name: "quick-actions-notes", state: state, tab: .notes)
-        renderQuickActions(dir, name: "quick-actions-settings", state: state, tab: .settings)
-        for (index, pinned) in state.connectorStore.pinnedToNotch.enumerated() {
-            renderQuickActions(dir, name: "quick-actions-pin-\(index + 1)", state: state,
+        renderQuickActions(dir, name: "quick-actions-notes", state: notchState, tab: .notes)
+        renderQuickActions(dir, name: "quick-actions-settings", state: notchState, tab: .settings)
+        for (index, pinned) in notchState.connectorStore.pinnedToNotch.enumerated() {
+            renderQuickActions(dir, name: "quick-actions-pin-\(index + 1)", state: notchState,
                                tab: .connector(pinned.id))
         }
 
@@ -218,17 +230,17 @@ enum SnapshotMode {
         }
         renderPill(dir, name: "pill-3-delivered") { s in
             s.phase = .idle
-            s.deliveredAt = Date()
+            s.deliveredAt = snapshotNow
         }
         // The Ready notice: setup closed before the speech files were ready, and
         // now they are. The lowest banner rung, one line, typing on and off.
         renderPill(dir, name: "pill-13-ready-notice") { s in
             s.phase = .idle
-            s.readyNoticeAt = Date()
+            s.readyNoticeAt = snapshotNow
         }
         renderPill(dir, name: "pill-13b-ready-notice-typing-off") { s in
             s.phase = .idle
-            s.readyNoticeAt = Date()
+            s.readyNoticeAt = snapshotNow
             s.readyNoticeTypingOn = false
         }
         // The assistant chord (or the agent key) pressed with no account: the sign-in
@@ -238,24 +250,77 @@ enum SnapshotMode {
             s.commandConfirmation = "Sign in to use the assistant"
             s.commandConfirmationDetail = "Tap to sign in. Dictation works without an account."
             s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
-            s.commandConfirmationAt = Date()
+            s.commandConfirmationAt = snapshotNow
         }
         renderPill(dir, name: "pill-15b-sign-in-prompt-words-held") { s in
             s.phase = .idle
             s.commandConfirmation = "Sign in to use the assistant"
             s.commandConfirmationDetail = "Your words are copied. Tap to sign in."
             s.commandConfirmationIcon = "person.crop.circle.badge.exclamationmark"
-            s.commandConfirmationAt = Date()
+            s.commandConfirmationAt = snapshotNow
+        }
+        // A hold let go before the recording began: the one line that says nothing
+        // was recorded. No second line, no chime.
+        renderPill(dir, name: "pill-16-not-started") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Not started"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationAt = snapshotNow
+        }
+        // The microphone is off for this app: the band names the cause and a tap opens
+        // the Privacy pane. Not the red failure line. No chime.
+        renderPill(dir, name: "pill-17-mic-access-off") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Microphone access is off"
+            s.commandConfirmationDetail = "Tap to open Settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .microphoneSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // The microphone has sent only silence for two seconds: the state word names the
+        // device (cut to 18 characters) in place of "Dictating".
+        renderPill(dir, name: "pill-17b-no-sound-row") { s in
+            s.phase = .recording
+            s.audioLevel = 0
+            s.silentInputName = "MacBook Pro Microphone"
+        }
+        // …and the band after a hold that ended with no words, on a microphone that
+        // never sent sound: it opens the Sound pane.
+        renderPill(dir, name: "pill-17c-no-sound-end") { s in
+            s.phase = .idle
+            s.commandConfirmation = SilenceWatch.headline(forInputNamed: "MacBook Pro Microphone")
+            s.commandConfirmationDetail = "Tap to open Sound settings"
+            s.commandConfirmationIcon = "mic.slash"
+            s.commandConfirmationTarget = .soundSettings
+            s.commandConfirmationAt = snapshotNow
+        }
+        // Sound reached the microphone but no words came out of it: one line, news only,
+        // so it takes no tap.
+        renderPill(dir, name: "pill-17d-heard-nothing") { s in
+            s.phase = .idle
+            s.commandConfirmation = "Heard nothing"
+            s.commandConfirmationDetail = ""
+            s.commandConfirmationIcon = "waveform"
+            s.commandConfirmationTarget = .none
+            s.commandConfirmationAt = snapshotNow
         }
         renderPill(dir, name: "pill-4-failed") { s in
             s.phase = .failed("The network appears to be offline")
-            s.failedAt = Date()
+            s.failedAt = snapshotNow
             s.statusMessage = "Transcription failed: The network appears to be offline"
         }
         renderPill(dir, name: "pill-5-undelivered") { s in
             s.phase = .idle
             s.undeliveredText = "Ship the notch transcript today and see how it reads."
-            s.undeliveredTranscriptAt = Date()
+            s.undeliveredTranscriptAt = snapshotNow
+        }
+        // Accessibility is off, so nothing was typed: Copy, and a way to the pane.
+        renderPill(dir, name: "pill-5b-undelivered-no-accessibility") { s in
+            s.phase = .idle
+            s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredNeedsAccessibility = true
+            s.undeliveredTranscriptAt = snapshotNow
         }
         // A call app took the mic: the one-time offer to take notes.
         renderPill(dir, name: "pill-12-meeting-detected") { s in
@@ -282,10 +347,10 @@ enum SnapshotMode {
             s.phase = .idle
             s.dueReminder = ReminderItem(
                 title: "Call Migner",
-                dueDate: Date(),
+                dueDate: snapshotNow,
                 alertStyle: .notification
             )
-            s.dueReminderAt = Date()
+            s.dueReminderAt = snapshotNow
         }
         // …and the same band after the checkbox has been ticked, which holds for a
         // short undo window rather than vanishing on the click.
@@ -293,10 +358,10 @@ enum SnapshotMode {
             s.phase = .idle
             s.dueReminder = ReminderItem(
                 title: "Call Migner",
-                dueDate: Date(),
+                dueDate: snapshotNow,
                 alertStyle: .notification
             )
-            s.dueReminderAt = Date()
+            s.dueReminderAt = snapshotNow
             s.dueReminderCompleted = true
         }
         // An assistant answer being read aloud: the calendar glyph gives way to the
@@ -307,7 +372,7 @@ enum SnapshotMode {
                 headline: "Three meetings, first at ten.",
                 detail: "From Work calendar",
                 events: [], gaps: [], scopedTo: nil)
-            s.daySummaryAt = Date()
+            s.daySummaryAt = snapshotNow
             s.daySummaryWasSpoken = true
             s.isSpeakingAnswer = true
         }
@@ -322,7 +387,7 @@ enum SnapshotMode {
                 detail: "From Work calendar",
                 events: [], gaps: [], scopedTo: nil,
                 question: "What does my day look like?")
-            s.daySummaryAt = Date()
+            s.daySummaryAt = snapshotNow
         }
         // The assistant working, captioned by the connector it's waiting on rather
         // than by one static "Working on it" for the whole 30-second budget. The
@@ -385,7 +450,7 @@ enum SnapshotMode {
         // Always / No out past the band's clip where they couldn't be clicked.
         renderPill(dir, name: "pill-9-approval-calendar") { s in
             s.phase = .idle
-            let start = Date()
+            let start = snapshotNow
             s.approvals.seedPendingForSnapshot(PendingApproval(
                 tool: "create_calendar_event",
                 instanceID: UUID(),
@@ -413,6 +478,26 @@ enum SnapshotMode {
                     "channel": "#eng-standup",
                     "text": "Running about ten minutes late this morning, please start "
                         + "without me and I'll catch up on the thread afterwards.",
+                    ToolDescriptor.instanceArgument: "Work",
+                ]))
+        }
+        // A message past four lines: the whole text is in the scroll area, so it is
+        // never cut at the tail, and the foot fades while more is below. Once carries
+        // the one filled capsule and Always the quiet one.
+        renderPill(dir, name: "pill-9k-approval-message-scrolls") { s in
+            s.phase = .idle
+            s.approvals.seedPendingForSnapshot(PendingApproval(
+                tool: "send_message",
+                instanceID: UUID(),
+                instanceLabel: "Work",
+                target: "#eng-standup",
+                arguments: [
+                    "channel": "#eng-standup",
+                    "text": "Running about ten minutes late this morning, please start without me "
+                        + "and I'll catch up on the thread afterwards. The release notes are in "
+                        + "the doc, the rollout plan is unchanged, and Priya owns the support "
+                        + "rota until I am back. If the build goes red before eleven, page me "
+                        + "and do not wait for the standup to finish.",
                     ToolDescriptor.instanceArgument: "Work",
                 ]))
         }
@@ -535,7 +620,7 @@ enum SnapshotMode {
                 app: SelectionReader.FrontApp(bundleID: "com.apple.mail", name: "Mail", pid: 1),
                 selection: "The quarterly numbers came in this morning.",
                 copyOnlyReason: nil)
-            s.agentDraftAt = Date()
+            s.agentDraftAt = snapshotNow
         }
         // A 300-character unbroken token (a key, a long link): the band counts every
         // line it wraps to, so the tail is on the band rather than clipped.
@@ -547,7 +632,7 @@ enum SnapshotMode {
                 app: SelectionReader.FrontApp(bundleID: "com.apple.Notes", name: "Notes", pid: 1),
                 selection: nil,
                 copyOnlyReason: nil)
-            s.agentDraftAt = Date()
+            s.agentDraftAt = snapshotNow
         }
         // A multi-line draft for a terminal: copy only, and the band says why.
         renderPill(dir, name: "pill-14b-draft-copy-only") { s in
@@ -558,7 +643,7 @@ enum SnapshotMode {
                 app: SelectionReader.FrontApp(bundleID: "com.apple.Terminal", name: "Terminal", pid: 1),
                 selection: nil,
                 copyOnlyReason: AgentDraft.multiLineInTerminal)
-            s.agentDraftAt = Date()
+            s.agentDraftAt = snapshotNow
         }
         // A coding agent asking to run a command. Same three answers as the connector
         // card above, because it is the same question: the payload is unbounded, so
@@ -570,15 +655,37 @@ enum SnapshotMode {
                     AgentApproval(
                         requestID: "r1", tool: "Bash",
                         headline: "Run  rm -rf build/ && swift build -c release",
-                        detail: "whisper-master")),
+                        detail: "whisper-master",
+                        payload: "rm -rf build/ && swift build -c release",
+                        cardTitle: "Run a shell command")),
                 sessions: [
                     AgentSession(
                         id: "s1", repo: "whisper-master", state: .awaitingPermission),
                     AgentSession(
                         id: "s2", repo: "kunai", state: .running,
                         activity: "Editing loop.go",
-                        turnStartedAt: Int64(Date().addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
+                        turnStartedAt: Int64(AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
                     AgentSession(id: "s3", repo: "landing-page", state: .idle),
+                ])
+        }
+        // The same card for a command too long for three lines: four lines show, the
+        // rest scrolls under the fade, and the command is whole in the scroll area,
+        // never cut at the tail of a headline.
+        renderPill(dir, name: "pill-10n-agent-run-long-command") { s in
+            s.phase = .idle
+            let command = "swift build --disable-keychain 2>&1 | tail -40 && swift test --disable-keychain "
+                + "--filter \"ApprovalCopyTests|NotchAgentPanelTests|AgentAskTests\" 2>&1 | tail -60 "
+                + "&& bash eval/text-cleanup/run-eval.sh --suite polish --model Qwen3-4B-Instruct-2507-4bit "
+                + "&& git -C ../typing-sucks status --short && echo finished"
+            s.agents.seedForSnapshot(
+                ask: .approval(
+                    AgentApproval(
+                        requestID: "r1", tool: "Bash", headline: "Run  \(command)",
+                        detail: "whisper-master", payload: command,
+                        cardTitle: "Run a shell command")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .running),
                 ])
         }
         // The choice card: options are model-authored sentences, so they stack and
@@ -620,7 +727,7 @@ enum SnapshotMode {
                     id: "s2", repo: "kunai", state: .running,
                     activity: "Editing internal/session/loop.go",
                     turnStartedAt: Int64(
-                        Date().addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
+                        AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000)),
                 AgentSession(id: "s3", repo: "landing-page", state: .idle),
             ])
         }
@@ -636,7 +743,7 @@ enum SnapshotMode {
                         id: "s1", repo: "whisper-master", state: .running,
                         activity: "Editing NotchGlow.swift",
                         turnStartedAt: Int64(
-                            Date().addingTimeInterval(-17).timeIntervalSince1970 * 1000))
+                            AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000))
                 ],
                 openSessionID: "s1")
             s.agents.reveal(sessionID: "s1")
@@ -663,6 +770,13 @@ enum SnapshotMode {
             s.audioLevel = 0.4
             s.now.seed(events: mockDay())
         }
+        // The delivered beat with a meeting three minutes out: the day keeps the leading
+        // wing, and the check takes the orb's slot with no word beside it.
+        renderPill(dir, name: "pill-11e-now-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            s.now.seed(events: mockDay())
+        }
         // A coding agent mid-turn with a reminder overdue. Same swap, and the proof
         // that a running agent no longer pushes the day off the bezel.
         renderPill(dir, name: "pill-11d-now-while-agent-works") { s in
@@ -675,10 +789,24 @@ enum SnapshotMode {
                         id: "s1", repo: "whisper-master", state: .running,
                         activity: "Editing NotchGlow.swift",
                         turnStartedAt: Int64(
-                            Date().addingTimeInterval(-72).timeIntervalSince1970 * 1000))
+                            AppClock.now.addingTimeInterval(-72).timeIntervalSince1970 * 1000))
                 ],
                 openSessionID: "s1")
             s.agents.reveal(sessionID: "s1")
+        }
+        // A long title on the day alone: the bar keeps its base width and the title is cut at
+        // its tail, so it does not resize with each title.
+        renderPill(dir, name: "pill-11f-now-long-title") { s in
+            s.phase = .idle
+            s.now.seed(events: [
+                DayEvent(
+                    id: "m5", title: "Quarterly planning review with the whole platform team",
+                    start: AppClock.now.addingTimeInterval(8 * 60),
+                    end: AppClock.now.addingTimeInterval(68 * 60),
+                    isAllDay: false, calendarTitle: "Work", sourceTitle: "Google",
+                    instanceLabel: "Work",
+                    joinURL: URL(string: "https://acme.zoom.us/j/9182736450"))
+            ])
         }
         // The finished turn, as one banner line: the same icon-title-subtitle shape
         // every other band in this app uses. It replaced a dense transcript with role
@@ -746,7 +874,7 @@ enum SnapshotMode {
             var remote = AgentSession(
                 id: "s9", repo: "kunai", state: .running,
                 activity: "Editing internal/session/loop.go",
-                turnStartedAt: Int64(Date().addingTimeInterval(-42).timeIntervalSince1970 * 1000))
+                turnStartedAt: Int64(AppClock.now.addingTimeInterval(-42).timeIntervalSince1970 * 1000))
             remote.machineID = "linux-1"
             remote.machineLabel = "linux"
             s.agents.seedGlanceForSnapshot(sessions: [
@@ -888,20 +1016,141 @@ enum SnapshotMode {
         renderPill(dir, name: "pill-8-polished") { s in
             s.phase = .idle
             s.polishedText = "Let's ship the notch transcript today."
-            s.polishedAt = Date()
+            s.polishedAt = snapshotNow
         }
         // Two wrapped lines — the band has grown a row but nothing has scrolled.
         renderPill(dir, name: "pill-8b-polished-two-lines") { s in
             s.phase = .idle
             s.polishedText = "Let's ship the notch transcript today and see how it reads once the words start wrapping onto a second line."
-            s.polishedAt = Date()
+            s.polishedAt = snapshotNow
         }
         // Past three lines — the oldest text has scrolled off behind the top fade.
         renderPill(dir, name: "pill-8c-polished-scrolled") { s in
             s.phase = .idle
             s.polishedText = "Yesterday I walked down to the harbour to watch the boats come in. The water was calm and the air smelled like salt and diesel. An old fisherman was mending his net on the dock and he nodded at me as I passed. Further along, a group of kids were dropping crab lines off the pier and shouting every time one of them caught something."
-            s.polishedAt = Date()
+            s.polishedAt = snapshotNow
         }
+
+        // ---- A capture is always visible (`NotchCaptureMarks`) ----
+        // A meeting being recorded, nothing else going on: one ember dot in a badge-wide
+        // surface, no orb, because nothing is running that an orb could claim.
+        renderPill(dir, name: "pill-16-capture-rest") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+        }
+        // The next meeting while one is recorded: the dot is the prefix of the day item, and
+        // the "Rec" label gives way to it. Join stays the one control.
+        renderPill(dir, name: "pill-16k-capture-with-next-meeting") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.now.seed(events: mockDay())
+        }
+        // The same with a dictation: dot, the late reminder, the chip and the orb in one row.
+        renderPill(dir, name: "pill-16l-capture-with-overdue-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            seedOverdueReminder(s)
+            s.now.seed(events: [])
+        }
+        // A dictation inside the meeting: the minutes lead, the state word is the chip.
+        renderPill(dir, name: "pill-16b-capture-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+        }
+        // The longest wing: "1h 12m", and the longest state word.
+        renderPill(dir, name: "pill-16c-capture-hours-hands-free") { s in
+            s.phase = .recording
+            s.handsFreeActive = true
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 72)
+        }
+        // A band that hides the dictation row. The leading mark and the chip with the
+        // orb ride the band's top row, beside the housing.
+        renderPill(dir, name: "pill-16d-capture-over-approval-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            seedCaptureApproval(s)
+        }
+        renderPill(dir, name: "pill-16e-capture-over-approval") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            seedCaptureApproval(s)
+        }
+        renderPill(dir, name: "pill-16f-capture-over-agent-ask-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            s.agents.seedForSnapshot(
+                ask: .approval(
+                    AgentApproval(
+                        requestID: "r1", tool: "Bash",
+                        headline: "Run  rm -rf build/ && swift build -c release",
+                        detail: "whisper-master")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .idle),
+                ])
+        }
+        renderPill(dir, name: "pill-16g-capture-over-agent-choice-while-dictating") { s in
+            s.phase = .recording
+            s.audioLevel = 0.3
+            seedCapture(s, minutes: 12)
+            s.agents.seedForSnapshot(
+                ask: .choice(
+                    AgentChoice(
+                        requestID: "r2",
+                        questions: [
+                            .init(
+                                text: "How should the retry back off?",
+                                header: "Retry", multiSelect: false,
+                                options: ["Exponential, capped at 30s", "Fixed 5s between attempts"])
+                        ],
+                        context: "whisper-master")),
+                sessions: [
+                    AgentSession(id: "s1", repo: "whisper-master", state: .awaitingPermission),
+                    AgentSession(id: "s2", repo: "kunai", state: .idle),
+                ])
+        }
+        // A coding agent mid-turn: its caption takes the chip, as it does for the day.
+        renderPill(dir, name: "pill-16h-capture-agent-working") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.agents.seedGlanceForSnapshot(
+                sessions: [
+                    AgentSession(
+                        id: "s1", repo: "whisper-master", state: .running,
+                        activity: "Editing NotchGlow.swift",
+                        turnStartedAt: Int64(
+                            AppClock.now.addingTimeInterval(-17).timeIntervalSince1970 * 1000))
+                ],
+                openSessionID: "s1")
+            s.agents.reveal(sessionID: "s1")
+        }
+        // A banner-width band: the dot only, in its top row.
+        renderPill(dir, name: "pill-16i-capture-over-undelivered") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.undeliveredText = "Ship the notch transcript today and see how it reads."
+            s.undeliveredTranscriptAt = snapshotNow
+        }
+        // The delivered beat during a capture: the dot and its minutes lead, the check trails.
+        renderPill(dir, name: "pill-16j-capture-delivered") { s in
+            s.phase = .idle
+            s.deliveredAt = snapshotNow
+            seedCapture(s, minutes: 12)
+        }
+        // The same meeting on the hover panel: the first line of the Today column.
+        AppClock.pinned = snapshotNow
+        let captureState = AppState()
+        seedMockData(captureState)
+        seedCapture(captureState, minutes: 12)
+        AppClock.pinned = nil
+        renderQuickActions(dir, name: "quick-actions-recording", state: captureState)
+        for session in captureSessions { session.discardForTermination() }
+        captureSessions.removeAll()
 
         print("Snapshots written to \(dir.path)")
         exit(0)
@@ -1026,7 +1275,7 @@ enum SnapshotMode {
             .snapshot(step: .microphone, micDenied: true)
         }
         renderOnboarding(dir, name: "onboarding-1-waiting-still", state: state) {
-            let model = NotchOnboardingModel.snapshot(step: .microphone, micGranted: true)
+            let model = NotchOnboardingModel.snapshot(step: .microphone, micGranted: true, micCheckRunning: true)
             model.pinPolicy(still)
             return model
         }
@@ -1218,12 +1467,31 @@ enum SnapshotMode {
         notchWidth: 208, notchHeight: 37.5, screenWidth: 1710, screenHeight: 1107
     )
 
+    /// The one instant every notch render is drawn at: 10:30 on a Friday morning, so
+    /// the mock day has a finished stand-up behind it, a meeting six minutes ahead and
+    /// a dinner still to come, whatever hour the renderer runs.
+    ///
+    /// It is pinned into `AppClock` for the length of each `pill-*` and
+    /// `quick-actions*` render (`renderPill`, `renderQuickActions`), because the
+    /// notch's banner windows and countdowns read that clock, not `Date()`. Two runs
+    /// then write the same bytes, which is what lets a later change be compared with
+    /// these files. Built from local calendar parts, so the text on screen
+    /// ("10:36 AM") does not depend on the Mac's time zone.
+    ///
+    /// The settings panels are not on it: their views read the system clock, so they
+    /// are still seeded from `AppClock.now` while it is unpinned, which is the real
+    /// time. A fixed past date would age every reminder on them as the weeks pass.
+    private static let snapshotNow = Calendar.current.date(
+        from: DateComponents(year: 2026, month: 12, day: 4, hour: 10, minute: 30))!
+
     /// Render the notch pill in a single state onto a neutral backdrop.
     /// Render the hover quick-actions band on the same stand-in bezel the pill and
     /// onboarding snapshots use, sized exactly as the real panel so a layout change
     /// can't silently clip it.
     private static func renderQuickActions(_ dir: URL, name: String, state: AppState,
                                            tab: NotchQuickActionsTab = .today) {
+        AppClock.pinned = snapshotNow
+        defer { AppClock.pinned = nil }
         let layout = NotchQuickActionsLayout()
         let geometry = snapshotNotch
         let model = NotchQuickActionsModel(state: state, persistsTab: false)
@@ -1247,7 +1515,7 @@ enum SnapshotMode {
     /// What the pinned tabs hold in the renderer, which has no network: an inbox
     /// with unread mail, a Slack read (recent, so no badge), and a calendar day.
     private static func seedNotchFeed(_ feed: NotchConnectorFeed, pinned: [ConnectorInstance]) {
-        let now = Date()
+        let now = snapshotNow
         // Relative to now, so the rows are still ahead whenever the renderer runs.
         func inMinutes(_ minutes: Double) -> Date { now.addingTimeInterval(minutes * 60) }
         for instance in pinned {
@@ -1310,7 +1578,7 @@ enum SnapshotMode {
         let session = MeetingSession(
             call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
                                calendarTitle: "Weekly sync"),
-            now: Date().addingTimeInterval(-14 * 60))
+            now: AppClock.now.addingTimeInterval(-14 * 60))
         recording.meetings.seedSessionForSnapshot(session)
         render(
             detailContainer(section: .meetings, viewModel: viewModel, state: recording),
@@ -1482,7 +1750,7 @@ enum SnapshotMode {
         let session = MeetingSession(
             call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
                                calendarTitle: "Weekly sync"),
-            now: Date().addingTimeInterval(-14 * 60))
+            now: AppClock.now.addingTimeInterval(-14 * 60))
         session.seedForSnapshot(
             lines: [
                 (.others, 14_000, "Morning. Quick agenda: the beta numbers, then the pricing page."),
@@ -1504,7 +1772,7 @@ enum SnapshotMode {
         let quiet = MeetingSession(
             call: DetectedCall(name: "Slack huddle", bundleFamily: "com.tinyspeck.slackmacgap",
                                calendarTitle: nil),
-            now: Date().addingTimeInterval(-20))
+            now: AppClock.now.addingTimeInterval(-20))
         let quietController = MeetingController()
         quietController.seedSessionForSnapshot(quiet)
         render(MeetingLiveView(controller: quietController).frame(width: 720, height: 480),
@@ -1568,6 +1836,264 @@ enum SnapshotMode {
                 .padding(20)
                 .background(Color(white: 0.9)),
             to: dir.appendingPathComponent("sheet-agent-endpoint-consent.png"))
+    }
+
+    /// The Crew console, one render for each state of its Stage, in the same chrome as a
+    /// section's panel but at the 1100 pt measure the real window gives the page. The console
+    /// reads files, runs the kit and polls, so none of that starts here: each state is seeded
+    /// through `seedCrewConsole`, and the view reads only what was seeded.
+    private static func renderCrewConsole(_ dir: URL, viewModel: DictationViewModel) {
+        let draft = "Review the settings page and add a toggle"
+        let shots: [(name: String, shot: CrewShot, width: CGFloat, open: Bool, draft: String)] = [
+            ("setup", .setup, 1100, false, ""),
+            ("setup-old-kit", .setupOldKit, 1100, false, ""),
+            ("idle", .idle, 1100, false, draft),
+            ("idle-no-reading", .idleNoReading, 1100, false, draft),
+            ("idle-old-kit", .idleOldKit, 1100, false, draft),
+            ("running", .running, 1100, false, "Then add a test for the warm start"),
+            ("running-full", .runningFull, 1100, false, "Then add a test for the warm start"),
+            ("running-narrow", .runningFull, 700, false, "Then add a test for the warm start"),
+            ("external", .external, 1100, false, ""),
+            ("deciding", .deciding, 1100, false, ""),
+            ("deciding-open", .deciding, 1100, true, ""),
+            ("deciding-multi", .decidingMulti, 1100, false, ""),
+            ("deciding-held", .decidingHeld, 1100, false, ""),
+            ("finished-changed", .finishedChanged, 1100, false, ""),
+            ("finished-failed", .finishedFailed, 1100, false, ""),
+            ("stopped", .stopped, 1100, false, draft),
+            ("narrow", .idle, 700, false, draft),
+            ("tasks-long", .tasksLong, 1100, false, draft),
+        ]
+        for (name, shot, width, open, text) in shots {
+            let state = AppState()
+            seedCrewConsole(state, shot)
+            state.agents.crewConsole.drafts.draft = text
+            render(
+                VStack(alignment: .leading, spacing: 26) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        KickerLabel(SettingsSection.coding.kicker)
+                        Text(SettingsSection.coding.title).font(Typography.largeTitle)
+                            .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
+                        Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
+                    }
+                    CrewConsoleView(state: state, console: state.agents.crewConsole, planOpenAtStart: open)
+                }
+                .frame(width: width, alignment: .leading)
+                .padding(.horizontal, 44)
+                .padding(.vertical, 40)
+                .frame(width: width + 88, alignment: .topLeading)
+                .background(WarmBackground()),
+                to: dir.appendingPathComponent("panel-crew-\(name).png"))
+        }
+        // A stable or beta build with no Shed: the set-up page, never Shed's dead end.
+        render(
+            VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 7) {
+                    KickerLabel(SettingsSection.coding.kicker)
+                    Text(SettingsSection.coding.title).font(Typography.largeTitle)
+                        .tracking(Typography.largeTitleTracking).foregroundStyle(Theme.textPrimary)
+                    Text(SettingsSection.coding.subtitle).font(Typography.body).foregroundStyle(Theme.textSecondary)
+                }
+                CodingSetupView(state: AppState(), openAgentSettings: {})
+            }
+            .frame(width: 700, alignment: .leading)
+            .padding(.horizontal, 44)
+            .padding(.vertical, 40)
+            .background(WarmBackground()),
+            to: dir.appendingPathComponent("panel-coding-setup.png"))
+    }
+
+    private enum CrewShot {
+        case setup, setupOldKit, idle, idleNoReading, idleOldKit, running, runningFull, external, deciding
+        case decidingMulti, decidingHeld, finishedChanged, finishedFailed, stopped, tasksLong
+    }
+
+    /// One state of the console: the team, the run, the history and the limits it would read.
+    private static func seedCrewConsole(_ state: AppState, _ shot: CrewShot) {
+        let project = "/Users/you/code/typing-sucks"
+        let now = Date()
+        let console = state.agents.crewConsole
+        let runs = state.agents.crewRuns
+        let day: TimeInterval = 86_400
+        func face(_ name: String, _ role: AgentFaceRole, _ face: AgentFaceState,
+                  group: String? = nil, detail: String? = nil) -> AgentRailItem {
+            AgentRailItem(id: project + "/" + name.lowercased(),
+                          identity: AgentFaceIdentity(name: name, role: role), state: face,
+                          detail: detail, discussionGroup: group)
+        }
+        // A trace from marks: an agent, a kind, and the seconds after the start that it began and ended.
+        func trace(from begin: Date, startKnown: Bool = true,
+                   _ marks: [(String, CrewTrace.Kind, TimeInterval, TimeInterval?)]) -> CrewTrace {
+            // In time order, as the events arrive, so a lane is ordered by its first mark.
+            CrewTrace(start: startKnown ? begin : nil, marks: marks.sorted { $0.2 < $1.2 }.map {
+                CrewTrace.Mark(agent: $0.0, kind: $0.1, at: begin.addingTimeInterval($0.2),
+                               to: begin.addingTimeInterval($0.3 ?? $0.2))
+            })
+        }
+        func team(lead: AgentFaceState, _ others: [AgentFaceState] = [.idle, .idle, .idle, .idle],
+                  group: String? = nil) -> [AgentRailItem] {
+            [face("Atlas", .lead, lead), face("Maya", .pm, others[0], group: group),
+             face("Quinn", .qa, others[1], group: group), face("Iris", .design, others[2]),
+             face("Pixel", .component, others[3])]
+        }
+        let planID = "t-20261127-2106-f851"
+        let plan = CrewPlan(
+            title: "Add retry to sync",
+            goal: "Retry a failed sync with exponential back-off, capped at five tries.",
+            files: ["Sources/Sync/SyncClient.swift", "Sources/Sync/Backoff.swift", "Tests/SyncClientTests.swift"],
+            steps: ["Add a Backoff type", "Wrap the request in a retry loop", "Cap the tries at five",
+                    "Cover the cap in a test", "Run the sync tests"],
+            tests: ["swift test --filter SyncClientTests"],
+            question: "Should a 429 retry, or only a 5xx?",
+            gates: ["privacy"], advisers: ["Maya", "Quinn"])
+        func record(_ object: [String: Any]) -> CrewRunRecord? {
+            CrewRunRecord(data: (try? JSONSerialization.data(withJSONObject: ["v": 1].merging(object) { $1 })) ?? Data())
+        }
+        let changed = CrewTask(
+            id: "t-20261203-0912-77aa", project: project, title: "Fix chord latency", state: .changed,
+            at: now.addingTimeInterval(-3_000), costUSD: 1.24, runCount: 1, runID: "r-1", durationMs: 257_000,
+            model: "opus", effort: "high", fiveHourDelta: 4,
+            record: record([
+                "task": "Fix chord latency",
+                "result": "I warmed the model on launch and added a latency test. The first chord after launch now "
+                    + "answers in 1.1 s, down from 4.3 s. All 212 tests pass.",
+                "branch": "feature/chord-warm", "pr": "https://github.com/corkkam/whisper-master/pull/101",
+                "files": [["path": "Sources/WhisperMaster/Input/ChordRouter.swift", "added": 34, "removed": 6],
+                          ["path": "Tests/WhisperMasterTests/ChordTests.swift", "added": 21, "removed": 0],
+                          ["path": "Sources/WhisperMaster/App/AppDelegate.swift", "added": 3, "removed": 1]],
+                "untracked": 1,
+            ]))
+        let failed = CrewTask(
+            id: "t-20261203-1004-0b3c", project: project, title: "Rename the settings tab", state: .error,
+            at: now.addingTimeInterval(-600), costUSD: 2.03, runCount: 1, runID: "r-2", outcome: "error", durationMs: 412_000,
+            model: "opus", effort: "high",
+            record: record(["task": "Rename the settings tab",
+                            "result": "The run ended with an error before it wrote a plan."]))
+        // A plan that a terminal asked, so this app does not hold it: the second plan of the pager.
+        let terminalPlanID = "t-20261127-2117-0226"
+        let terminalPlan = CrewPlan(
+            title: "Fix appcast text", goal: "Correct the release note text in the appcast for 1.4.1.",
+            files: ["Resources/appcast.xml"], steps: ["Edit the text", "Run the release checks"],
+            question: "Should the note name the fix or the feature?", gates: [], advisers: ["Maya"])
+        func terminalTask(plan: CrewPlan?) -> CrewTask {
+            CrewTask(id: terminalPlanID, project: project, title: "Fix appcast text", state: .waiting,
+                     at: now.addingTimeInterval(-6 * day - 600), costUSD: 1.24, runCount: 1, needsYou: true, plan: plan)
+        }
+        let waiting = CrewTask(id: planID, project: project, title: "Add retry to sync", state: .waiting,
+                               at: now.addingTimeInterval(-6 * day), costUSD: 0.45, runCount: 1, needsYou: true, plan: plan)
+        let explained = CrewTask(id: "t-20261130-1500-91de", project: project, title: "Explain the rail", state: .noChange,
+                                 at: now.addingTimeInterval(-3 * day), costUSD: 0.40, runCount: 1)
+        var tasks = [changed, waiting, terminalTask(plan: shot == .decidingHeld ? terminalPlan : nil), explained]
+        // One plan waits: no pager.
+        if shot == .deciding { tasks.removeAll { $0.id == terminalPlanID } }
+        if shot == .tasksLong {
+            // A month of work: the list scrolls past 420 pt, and the 40 rows of `CrewHistory.rowLimit` stay inside the card.
+            let titles = ["Fix chord latency", "Rename the settings tab", "Explain the rail", "Add retry to sync",
+                          "Cut the model load time", "Write the sync tests", "Fix appcast text", "Tidy the meeting list"]
+            var older: [CrewTask] = []
+            for index in 0..<26 {
+                let age: TimeInterval = Double(index + 1) * 0.9 * day
+                let cost: Double = 0.4 + Double(index % 7) * 0.31
+                let state: CrewTask.State = index % 5 == 3 ? .noChange : .changed
+                older.append(CrewTask(
+                    id: "t-202611-\(index)", project: project, title: titles[index % titles.count], state: state,
+                    at: now.addingTimeInterval(-age), costUSD: cost, runCount: 1))
+            }
+            tasks = [changed, waiting, terminalTask(plan: nil)] + older
+        }
+        func budget(known: Bool) -> CrewBudget? {
+            let reading = known
+                ? "\"unknown\":false,\"age_s\":7200"
+                : "\"unknown\":true,\"age_s\":512505"
+            let json = """
+                {"account":"shob","level":"L2","configured_level":"L2",
+                 "windows":{"five_hour":{"used_pct":\(known ? 38 : 98),"limit_pct":90,\(reading)},
+                            "seven_day":{"used_pct":\(known ? 12 : 41),"limit_pct":80,\(reading)}},
+                 "today":{"spent_usd":1.24,"cap_usd":25}}
+                """
+            return try? JSONDecoder().decode(CrewBudget.self, from: Data(json.utf8))
+        }
+
+        let settingUp = shot == .setup || shot == .setupOldKit
+        state.crewHandOffAllowed = !settingUp
+        console.handOffAllowed = state.crewHandOffAllowed
+        var members: [AgentRailItem] = []
+        var picked: String?
+        var tally = CrewRunTally()
+        var drawn = CrewTrace()
+        let task = "Fix the chord latency on cold start"
+        switch shot {
+        case .setup, .setupOldKit: break
+        case .idle, .idleNoReading, .idleOldKit, .tasksLong: members = team(lead: .idle)
+        case .running:
+            members = team(lead: .working, [.discussing, .discussing, .idle, .idle], group: "huddle")
+            members[0].detail = "editing"
+            tally = CrewRunTally(edits: 2, tests: 1, huddles: 1, blocked: 0)
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            // The strip shows a run that began at or after the app's start of it, here the same moment.
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 5, 14), ("atlas", .huddle, 22, 31), ("maya", .huddle, 22, 31),
+                ("quinn", .huddle, 22, 31), ("maya", .read, 35, 50), ("atlas", .edit, 58, nil),
+                ("atlas", .edit, 66, nil), ("quinn", .test, 92, nil), ("atlas", .test, 104, nil),
+            ])
+        case .runningFull:
+            // Eleven agents, seven busy besides the lead: the ring is full, three wait, the strip has six lanes.
+            members = [
+                face("Atlas", .lead, .working, detail: "delegating"),
+                face("Maya", .pm, .discussing, group: "huddle"),
+                face("Theo", .architect, .discussing, group: "huddle"),
+                face("Quinn", .qa, .working, detail: "tests"),
+                face("Iris", .design, .working, detail: "editing"),
+                face("Pixel", .component, .working, detail: "editing"),
+                face("Scribe", .component, .working, detail: "reading"),
+                face("Tapper", .component, .thinking),
+                face("Juno", .user, .idle), face("Nova", .marketing, .idle), face("Herald", .component, .idle),
+            ]
+            tally = CrewRunTally(edits: 11, tests: 5, huddles: 1, blocked: 1)
+            runs.seedForSnapshot(running: CrewRuns.Run(task: task, project: project, taskID: nil))
+            drawn = trace(from: runs.runningSince ?? now, [
+                ("atlas", .read, 4, 18), ("scribe", .read, 8, 30), ("atlas", .huddle, 24, 36),
+                ("maya", .huddle, 24, 36), ("theo", .huddle, 24, 36), ("theo", .read, 38, 60),
+                ("scribe", .edit, 44, nil), ("maya", .read, 40, 52), ("scribe", .edit, 52, nil),
+                ("scribe", .edit, 58, nil), ("iris", .edit, 60, nil), ("pixel", .edit, 66, nil),
+                ("atlas", .edit, 70, nil), ("iris", .edit, 72, nil), ("atlas", .edit, 76, nil),
+                ("quinn", .test, 30, nil), ("pixel", .edit, 80, nil), ("iris", .edit, 88, nil),
+                ("scribe", .read, 90, 110), ("tapper", .read, 95, 120), ("maya", .edit, 100, 101),
+                ("pixel", .test, 102, nil), ("quinn", .test, 118, nil), ("atlas", .test, 120, nil),
+                ("quinn", .blocked, 130, nil), ("iris", .edit, 140, nil), ("quinn", .test, 150, nil),
+            ])
+        case .external:
+            members = team(lead: .working, [.idle, .working, .idle, .idle])
+            members[0].detail = "reading"
+            // A run that a terminal started: no run.start was read, so the axis begins at the first mark.
+            drawn = trace(from: now.addingTimeInterval(-170), startKnown: false, [
+                ("atlas", .read, 0, 14), ("atlas", .edit, 36, nil), ("quinn", .test, 74, nil),
+                ("atlas", .edit, 90, nil), ("quinn", .test, 128, nil), ("atlas", .read, 150, 162),
+            ])
+        case .deciding, .decidingMulti, .decidingHeld:
+            members = team(lead: .waiting)
+            runs.seedForSnapshot(
+                waiting: CrewRuns.Run(task: "Add retry to sync", project: project, taskID: planID),
+                question: "Should a 429 retry, or only a 5xx?", lastResult: "Plan ready.")
+            // The held plan is the first of the pager; the other came from a terminal and is not this app's.
+            if shot == .decidingHeld { picked = terminalPlanID }
+        case .finishedChanged: members = team(lead: .done); picked = changed.id
+        case .finishedFailed: members = team(lead: .error); picked = failed.id
+        case .stopped: members = team(lead: .asleep, Array(repeating: .asleep, count: 4))
+        }
+        if !settingUp {
+            state.agents.crew.seedTeamForSnapshot(
+                project: project, team: members, stopped: shot == .stopped, tally: tally, trace: drawn)
+        }
+        console.seedForSnapshot(
+            // A kit below `CrewRuns.minKit`: the setup page says so and the app starts nothing on it.
+            probe: .init(claude: true, kit: "~/.crew/bin/crew", kitVersion: shot == .setupOldKit ? "0.1.0" : CrewRuns.minKit),
+            tasks: settingUp ? [] : (shot == .finishedFailed ? [failed] : []) + tasks,
+            inFlight: shot == .external,
+            budget: settingUp ? nil : budget(known: shot != .idleNoReading),
+            taskCap: shot == .idleOldKit || settingUp ? nil : CrewBudget.Cap(value: 3.0, min: 1.05, max: 25.0),
+            depthSummary: settingUp ? nil : "Standard \u{B7} Opus high \u{B7} this run stops at $2.00",
+            kitOutdated: shot == .idleOldKit, selectedTaskID: picked)
     }
 
     /// The connected tool card: found and tested but not allowed, on, and not found, and
@@ -1687,23 +2213,71 @@ enum SnapshotMode {
         }
     }
 
+    /// Sessions the capture renders seeded. Each made a temporary folder, removed after the renders.
+    private static var captureSessions: [MeetingSession] = []
+
+    /// A meeting being recorded for `minutes`, measured from the pinned clock.
+    private static func seedCapture(_ state: AppState, minutes: Int) {
+        let session = MeetingSession(
+            call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
+                               calendarTitle: "Weekly sync"),
+            now: snapshotNow.addingTimeInterval(-Double(minutes) * 60))
+        state.meetings.seedSessionForSnapshot(session)
+        captureSessions.append(session)
+    }
+
+    private static func seedCaptureApproval(_ state: AppState) {
+        state.approvals.seedPendingForSnapshot(PendingApproval(
+            tool: "create_calendar_event",
+            instanceID: UUID(),
+            instanceLabel: "Personal",
+            target: "Personal",
+            arguments: [
+                "title": "Work",
+                "when": "tomorrow at nine",
+                "start": ConnectorHTTP.iso8601(from: snapshotNow),
+                "end": ConnectorHTTP.iso8601(from: snapshotNow.addingTimeInterval(30 * 60)),
+                ToolDescriptor.instanceArgument: "Personal",
+            ]))
+    }
+
     private static func renderPill(_ dir: URL, name: String, configure: (AppState) -> Void) {
-        let state = AppState()
-        state.hidePillWhenIdle = false
-        configure(state)
-        // Size the stand-in panel exactly as the real one, so a layout change to
-        // `NotchSurfaceLayout` can't silently clip the snapshot.
-        let geometry = snapshotNotch
-        let panel = NotchSurfaceLayout().panelSize(for: geometry)
-        let view = ZStack(alignment: .top) {
-            // A pale backdrop, so the black surface and the dead-zone above the
-            // band are both legible as shapes.
-            Color(white: 0.28)
-            DictationPillContent(state: state, geometry: geometry)
-                .frame(width: panel.width, height: panel.height, alignment: .top)
+        // The clock is pinned for this render and no other, so the state's timestamps,
+        // the countdowns and the elapsed clocks all measure from `snapshotNow`.
+        AppClock.pinned = snapshotNow
+        defer { AppClock.pinned = nil }
+        // Two passes over each state. The first is the Mac every user has, with the
+        // camera housing drawn over it. The second, `-notchless`, is a display with no
+        // notch (`NotchGeometry.none`: an external monitor, or a Mac before 2021),
+        // which lays the band out another way (`fallbackRowThickness`, no screen clamp)
+        // and was in no snapshot at all.
+        for (geometry, suffix) in [(snapshotNotch, ""), (NotchGeometry.none, "-notchless")] {
+            let state = AppState()
+            state.hidePillWhenIdle = false
+            configure(state)
+            // Size the stand-in panel exactly as the real one, so a layout change to
+            // `NotchSurfaceLayout` can't silently clip the snapshot.
+            let panel = NotchSurfaceLayout().panelSize(for: geometry)
+            let view = ZStack(alignment: .top) {
+                // A pale backdrop, so the black surface and the dead-zone above the
+                // band are both legible as shapes.
+                Color(white: 0.28)
+                DictationPillContent(state: state, geometry: geometry)
+                    .frame(width: panel.width, height: panel.height, alignment: .top)
+                // The camera housing, over the band. The surface is black, so a word
+                // or a button that the layout puts behind the housing used to vanish
+                // into it and the render looked fine; in flat mid-grey it shows as a
+                // hole in the content. Sized from the geometry the band was laid out
+                // for, so there is no second notch constant to drift.
+                if geometry.hasNotch {
+                    Rectangle()
+                        .fill(Color(white: 0.5))
+                        .frame(width: geometry.notchWidth, height: geometry.notchHeight)
+                }
+            }
+            .frame(width: panel.width + 92, height: panel.height + 60)
+            render(view, to: dir.appendingPathComponent("\(name)\(suffix).png"))
         }
-        .frame(width: panel.width + 92, height: panel.height + 60)
-        render(view, to: dir.appendingPathComponent("\(name).png"))
     }
 
     @ViewBuilder
@@ -1719,7 +2293,7 @@ enum SnapshotMode {
         case .notes: NotesSettingsView(state: state, tab: .constant(notesTab))
         case .meetings: MeetingsSettingsView(state: state)
         case .connectors: ConnectorsSettingsView(state: state)
-        case .coding: ShedCodingView(state: state)
+        case .coding: CrewConsoleView(state: state, console: state.agents.crewConsole)
         case .settings: GeneralSettingsView(viewModel: viewModel, state: state)
         case .engine: EngineSettingsView(viewModel: viewModel, state: state)
         case .agents: AgentSettingsView(state: state)
@@ -1806,7 +2380,7 @@ enum SnapshotMode {
     ///
     /// Times are relative to the render, so the row is always inside its horizon
     /// and the snapshot shows the state worth reviewing instead of a dark notch.
-    private static func mockDay(now: Date = Date()) -> [DayEvent] {
+    private static func mockDay(now: Date = AppClock.now) -> [DayEvent] {
         [
             DayEvent(
                 id: "m1", title: "Standup",
@@ -1842,7 +2416,7 @@ enum SnapshotMode {
         state.notesStore.upsertReminder(
             ReminderItem(
                 title: "Rotate the R2 key",
-                dueDate: Date(timeIntervalSinceNow: -20 * 60)))
+                dueDate: AppClock.now.addingTimeInterval(-20 * 60)))
     }
 
     /// One invented bench run: the shipped normalizer against a candidate, with
@@ -1898,8 +2472,8 @@ enum SnapshotMode {
             load: 2_100, peak: 1_200_000_000, disk: 986_000_000)
 
         var run = LabRun(
-            id: 47, suite: .cleanup, startedAt: Date(timeIntervalSinceNow: -900),
-            finishedAt: Date(timeIntervalSinceNow: -120),
+            id: 47, suite: .cleanup, startedAt: AppClock.now.addingTimeInterval(-900),
+            finishedAt: AppClock.now.addingTimeInterval(-120),
             appVersion: AppInfo.version, machine: "Apple M3 Max, 36 GB")
         run.models = [baseline, candidate]
         return run
@@ -1925,9 +2499,9 @@ enum SnapshotMode {
             runs: [mockLabRun()],
             installedIDs: ["s1-mini-4bit", "qwen3-1.7b-4bit", "qwen3-4b-instruct-2507-4bit"])
         state.history = [
-            TranscriptHistoryEntry(text: "Let's ship the redesign and get feedback from the team before the demo on Friday.", createdAt: Date(timeIntervalSinceNow: -300), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
-            TranscriptHistoryEntry(text: "Remember to sync the FluidAudio version across Package.swift and project.yml.", createdAt: Date(timeIntervalSinceNow: -3600), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
-            TranscriptHistoryEntry(text: "The quick brown fox jumps over the lazy dog.", createdAt: Date(timeIntervalSinceNow: -7200), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
+            TranscriptHistoryEntry(text: "Let's ship the redesign and get feedback from the team before the demo on Friday.", createdAt: AppClock.now.addingTimeInterval(-300), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
+            TranscriptHistoryEntry(text: "Remember to sync the FluidAudio version across Package.swift and project.yml.", createdAt: AppClock.now.addingTimeInterval(-3600), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
+            TranscriptHistoryEntry(text: "The quick brown fox jumps over the lazy dog.", createdAt: AppClock.now.addingTimeInterval(-7200), engineRawValue: TranscriberEngine.slidingWindow.rawValue),
         ]
         // Assigned directly rather than through `appendAnswer`, which persists — the
         // renderer must never write into a real user's defaults (same reason `history`
@@ -1937,11 +2511,11 @@ enum SnapshotMode {
                 question: "what's on my calendar today",
                 answer: "You have three meetings. Standup at ten, the design review at one, and a one-to-one with Priya at four. Your afternoon is otherwise clear until then.",
                 provenance: "From Work, Personal",
-                askedAt: Date(timeIntervalSinceNow: -420)),
+                askedAt: AppClock.now.addingTimeInterval(-420)),
             AnsweredQuestion(
                 question: "what needs me today",
                 answer: "Two things need you today: the release notes, and Friday's demo script.",
-                askedAt: Date(timeIntervalSinceNow: -9000)),
+                askedAt: AppClock.now.addingTimeInterval(-9000)),
         ]
         seedTraces(state.traces)
         seedUsage(state.usageStore)
@@ -2006,7 +2580,7 @@ enum SnapshotMode {
     private static func seedTraces(_ store: TraceStore) {
         let engine = TranscriberEngine.slidingWindow.rawValue
         let polished = DictationTrace(
-            startedAt: Date(timeIntervalSinceNow: -300),
+            startedAt: AppClock.now.addingTimeInterval(-300),
             engineRawValue: engine,
             durationSeconds: 9,
             rawTranscript: "um let's ship the redesign and uh get feedback from the team before the demo on friday",
@@ -2025,7 +2599,7 @@ enum SnapshotMode {
                 reason: "The rewrite was faithful, so it was used.", milliseconds: 840),
             delivery: DeliveryTrace(route: "native", appName: "Linear"))
         let rejected = DictationTrace(
-            startedAt: Date(timeIntervalSinceNow: -3600),
+            startedAt: AppClock.now.addingTimeInterval(-3600),
             engineRawValue: engine,
             durationSeconds: 6,
             rawTranscript: "what's the capital of france",
@@ -2044,7 +2618,7 @@ enum SnapshotMode {
             delivery: DeliveryTrace(route: "web", appName: "Safari"))
 
         let answered = AssistantTrace(
-            askedAt: Date(timeIntervalSinceNow: -420),
+            askedAt: AppClock.now.addingTimeInterval(-420),
             heard: "what are my unread emails",
             asked: "What are my unread emails?",
             stages: [
@@ -2071,7 +2645,7 @@ enum SnapshotMode {
             provenance: "From corkkam",
             milliseconds: 6_300)
         let posted = AssistantTrace(
-            askedAt: Date(timeIntervalSinceNow: -1800),
+            askedAt: AppClock.now.addingTimeInterval(-1800),
             heard: "post the release notes to ops",
             asked: "Post the release notes to ops.",
             decisions: [
@@ -2093,7 +2667,7 @@ enum SnapshotMode {
             createdSomething: true,
             milliseconds: 9_100)
         let filed = AssistantTrace(
-            askedAt: Date(timeIntervalSinceNow: -9000),
+            askedAt: AppClock.now.addingTimeInterval(-9000),
             heard: "remind me to send the release notes at five",
             asked: "Remind me to send the release notes at five.",
             decisions: [
@@ -2114,7 +2688,7 @@ enum SnapshotMode {
         // The connected tool timed out and the on-device assistant took the words: the
         // decision leads with the failure, and "What was sent" says it may have left.
         let toolTimedOut = AssistantTrace(
-            askedAt: Date(timeIntervalSinceNow: -12_000),
+            askedAt: AppClock.now.addingTimeInterval(-12_000),
             heard: "what's on my calendar tomorrow",
             asked: "What's on my calendar tomorrow?",
             decisions: [
@@ -2138,6 +2712,8 @@ enum SnapshotMode {
 
     private static func seedNotes(_ store: NotesStore) {
         store.persistenceEnabled = false
+        var notes: [Note] = []
+        var reminders: [ReminderItem] = []
         // A spread that exercises the canvas rather than just filling it: a pinned
         // note (leads the grid, shows the notch band), spoken notes carrying a
         // transcript distinct from the body, and typed notes with neither. The
@@ -2150,64 +2726,77 @@ enum SnapshotMode {
         // file this Mac doesn't have (the synced-note case).
         // Filed first, so it is the oldest and the notch's newest-five rows are unchanged.
         // The `.m4a` name is what `MeetingNoteReader.isMeetingNote` reads.
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "Design review",
             // Short lines on purpose: a wrapped line spends the card's five-line cap and hides the checkbox.
             body: "## Summary\n- Beta at 212 active installs\n- Pricing moves to Friday\n## Action items\n- [ ] Priya sends the copy",
             transcript: "Me 0:31 Sounds good. Beta first.",
             audio: NoteAudio(fileName: "mock-meeting.m4a", durationMs: 1_860_000),
             colorIndex: 1))
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "Wifi password",
             body: "The guest network password is basalt-harbour-19.",
             isPinned: true,
             transcript: "take a note that the guest network password is basalt harbour nineteen",
             audio: NoteAudio(fileName: "mock-wifi.wav", durationMs: 7_400),
             colorIndex: 0))
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "Demo script",
             body: "Open with the notch pill, then dictate into Slack to show live paste.",
             colorIndex: 1))
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "Parakeet window",
             body: "Preview track is 1.5s; accurate track stays at 11s — don't lower it.",
             transcript: "note that the preview track is one point five seconds and the accurate track stays at eleven seconds, don't lower it",
             audio: NoteAudio(fileName: "mock-parakeet.wav", durationMs: 12_900),
             colorIndex: 2))
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "Follow-ups",
             body: "Ping design about the Daylight tokens; sync FluidAudio version.",
             colorIndex: 3))
-        store.upsertNote(Note(
+        notes.append(Note(
             title: "",
             body: "Ask Priya whether the compliance deck needs the on-device diagram.",
             colorIndex: 4))
-        store.upsertReminder(ReminderItem(
+        reminders.append(ReminderItem(
             title: "Stand-up",
             body: "Daily team sync",
-            dueDate: Date(timeIntervalSinceNow: 3_600),
+            dueDate: AppClock.now.addingTimeInterval(3_600),
             alertStyle: .notification,
             soundName: "Ping",
             repeatRule: .daily))
-        store.upsertReminder(ReminderItem(
+        reminders.append(ReminderItem(
             title: "Ship the release build",
-            dueDate: Date(timeIntervalSinceNow: 7_200),
+            dueDate: AppClock.now.addingTimeInterval(7_200),
             alertStyle: .alarm,
             soundName: "Sosumi"))
         // Overdue and completed: the two states the row renders differently from a
         // plain future reminder, so both are in the PNGs rather than only in prose.
-        store.upsertReminder(ReminderItem(
+        reminders.append(ReminderItem(
             title: "Send the compliance deck",
-            dueDate: Date(timeIntervalSinceNow: -5_400),
+            dueDate: AppClock.now.addingTimeInterval(-5_400),
             alertStyle: .notification,
             soundName: "Glass"))
-        store.upsertReminder(ReminderItem(
+        reminders.append(ReminderItem(
             title: "Renew the developer certificate",
-            dueDate: Date(timeIntervalSinceNow: -90_000),
+            dueDate: AppClock.now.addingTimeInterval(-90_000),
             alertStyle: .notification,
             soundName: "Glass",
             isCompleted: true,
-            completedAt: Date(timeIntervalSinceNow: -3_000)))
+            completedAt: AppClock.now.addingTimeInterval(-3_000)))
+
+        // Filed through `mergeRemote`, which keeps the stamps it is given. `upsertNote`
+        // stamps the real clock, so the notes would carry the time of the run, and the
+        // hover band prints that time beside each one. Each note is one millisecond
+        // older than the next, which keeps the order the sequential stamps gave
+        // (the last one filed is the newest).
+        let now = AppClock.now
+        let stamped = notes.enumerated().map { index, note -> Note in
+            var note = note
+            note.updatedAt = now.addingTimeInterval(-Double(notes.count - index) / 1000)
+            return note
+        }
+        store.mergeRemote(notes: stamped, reminders: reminders)
     }
 
     /// Feed the Insights dashboard believable history: several dictations a day
@@ -2243,7 +2832,7 @@ enum SnapshotMode {
                 let secondsBack = Double(dayOffset) * 86_400 + Double(next(20)) * 3_600 + Double(next(60)) * 60
                 let fixes = FixCounts(wordsCorrected: next(4), dictionary: next(3))
                 store.record(DictationRecord(
-                    timestamp: Date(timeIntervalSinceNow: -secondsBack),
+                    timestamp: AppClock.now.addingTimeInterval(-secondsBack),
                     wordCount: words,
                     durationSeconds: duration,
                     appName: app.name,

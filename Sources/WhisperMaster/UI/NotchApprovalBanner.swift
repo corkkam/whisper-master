@@ -23,10 +23,6 @@ struct NotchApprovalBanner: View {
     let approval: PendingApproval
     let onResolve: (ApprovalOutcome) -> Void
 
-    @Environment(\.isSnapshot) private var isSnapshot
-    /// Text is below the scroll area's foot, as measured. Live card only.
-    @State private var moreBelow = false
-
     var body: some View {
         NotchBannerRow(
             icon: "hand.raised",
@@ -41,101 +37,40 @@ struct NotchApprovalBanner: View {
                 // Stacked, so the warning never takes width from the payload.
                 VStack(alignment: .leading, spacing: 1) {
                     if let warning = approval.readWarning {
-                        Text(warning).foregroundStyle(Theme.Notch.warning)
+                        Text(warning).font(Typography.notchCaption).foregroundStyle(Theme.Notch.warning)
                     }
                     if approval.scrollsDetail {
-                        scrollingDetail
+                        // Every write but the short closed list scrolls, so what is
+                        // approved is never cut.
+                        NotchPayloadText(text: approval.detail, lines: approval.detailLines,
+                                         identity: approval.id.uuidString)
                     } else {
                         // A link wraps onto the lines `thickness` reserved for it, and
                         // shrinks a little rather than lose its tail if a break falls
                         // badly. A one-line payload keeps its old rendering exactly.
                         Text(approval.detail)
+                            .font(Typography.notchCaption)
+                            .foregroundStyle(Theme.Notch.text)
                             .lineLimit(approval.detailLines)
                             .minimumScaleFactor(approval.detailLines > 1 ? 0.75 : 1)
                     }
                 }
             },
             trailing: {
-                HStack(spacing: 6) {
-                    choice("Once", .allowedOnce)
-                    if approval.offersAlways { choice("Always", .allowedAlways) }
-                    choice("No", .denied, isDestructive: true)
+                HStack(spacing: NotchButton.spacing) {
+                    choice("Once", .once, .allowedOnce)
+                    if approval.offersAlways { choice("Always", .always, .allowedAlways) }
+                    choice("No", .no, .denied)
                 }
             })
     }
 
-    /// A note's or a reminder's text is the whole of what is approved, so it is never
-    /// cut. A one-line payload that fits shows as plain text, like any other card, so
-    /// a short note stays centred. Anything longer, or with a line break, goes in
-    /// `scrollArea`.
-    @ViewBuilder
-    private var scrollingDetail: some View {
-        if approval.detail.contains(where: \.isNewline) {
-            scrollArea
-        } else {
-            ViewThatFits(in: .horizontal) {
-                Text(approval.detail).fixedSize()
-                scrollArea
-            }
-        }
-    }
-
-    /// The text in a scroll area the height of `detailLines`. The estimate sets only
-    /// that height. The foot fade is measured: it shows while text is below the area
-    /// and goes away at the end, so a wrong estimate scrolls rather than clips, and
-    /// a text that fits does not fade. `ImageRenderer` draws one pass and cannot
-    /// scroll or measure, so a snapshot shows the visible lines, clipped, and fades
-    /// by the estimate (`detailOverflows`).
-    @ViewBuilder
-    private var scrollArea: some View {
-        let height = CGFloat(approval.detailLines) * Self.warningLineHeight
-        let text = Text(approval.detail)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if isSnapshot {
-            text.frame(height: height, alignment: .top).clipped()
-                .mask(Self.foot(fades: approval.detailOverflows))
-        } else {
-            ScrollView(.vertical, showsIndicators: true) {
-                text.background(GeometryReader { proxy in
-                    Color.clear.preference(key: DetailBottomKey.self,
-                                           value: proxy.frame(in: .named(Self.scrollSpace)).maxY)
-                })
-            }
-            .coordinateSpace(.named(Self.scrollSpace))
-            .frame(height: height)
-            .onPreferenceChange(DetailBottomKey.self) { bottom in
-                let more = Self.hasMoreBelow(contentBottom: bottom, visibleHeight: height)
-                if more != moreBelow { moreBelow = more }
-            }
-            .mask(Self.foot(fades: moreBelow))
-            .id(approval.id)
-        }
-    }
-
-    /// The scroll area's own coordinate space, where the text's bottom edge is read.
-    private static let scrollSpace = "NotchApprovalBanner.detail"
-
-    /// Whether text is still below the visible area. Half a point of slack, so a
-    /// rounding error at the end of the text does not keep the fade on.
-    static func hasMoreBelow(contentBottom: CGFloat, visibleHeight: CGFloat) -> Bool {
-        contentBottom > visibleHeight + 0.5
-    }
-
-    /// The mask on the scroll area: the last part of it fades only while more is below.
-    static func foot(fades: Bool) -> LinearGradient {
-        LinearGradient(
-            stops: [.init(color: .black, location: 0),
-                    .init(color: .black, location: fades ? 0.7 : 1),
-                    .init(color: .black.opacity(fades ? 0.25 : 1), location: 1)],
-            startPoint: .top, endPoint: .bottom)
-    }
-
     /// Height the warning line adds: one `notchCaption` line (10.5pt, ~12.5pt tall)
     /// plus the 1pt stack gap, rounded up. The band's height is decided before the
-    /// card lays out, so this is pinned rather than measured.
-    static let warningLineHeight: CGFloat = 14
+    /// card lays out, so this is pinned rather than measured. The warning and the
+    /// payload keep the caption face when the banner's sub-line moved to 12pt regular,
+    /// because `ApprovalCopy.linkCharactersPerLine` was measured on it.
+    static let warningLineHeight: CGFloat = NotchPayloadText.lineHeight
 
     /// How tall the band must be for this card. `DictationPillContent.bandThickness`
     /// reads it, and `NotchSurfaceLayout.maxBandThickness` adds `warningLineHeight`
@@ -162,18 +97,12 @@ struct NotchApprovalBanner: View {
     }
 
     private func choice(_ title: String,
-                        _ outcome: ApprovalOutcome,
-                        isDestructive: Bool = false) -> some View {
-        Button(title) { onResolve(outcome) }
-            .buttonStyle(.plain)
-            .font(Typography.notchCaption)
-            .foregroundStyle(isDestructive ? Theme.Notch.danger : Theme.Notch.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(Theme.Notch.text.opacity(outcome == .allowedAlways ? 0.22 : 0.12)))
-            .accessibilityLabel(accessibilityLabel(for: outcome))
-            .pointerCursor()
+                        _ answer: NotchConsentChoice.Answer,
+                        _ outcome: ApprovalOutcome) -> some View {
+        NotchConsentChoice(title: title, answer: answer, warned: approval.readWarning != nil,
+                           accessibilityLabel: accessibilityLabel(for: outcome)) {
+            onResolve(outcome)
+        }
     }
 
     /// `.timedOut` is not on the card — it is what happens when nobody touches it —
@@ -185,13 +114,5 @@ struct NotchApprovalBanner: View {
             return "Always allow \(approval.tool) to \(approval.target) on \(approval.instanceLabel)"
         case .denied, .timedOut: return "Don't allow"
         }
-    }
-}
-
-/// The bottom edge of a scrolling payload, in the scroll area's coordinate space.
-private struct DetailBottomKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }
