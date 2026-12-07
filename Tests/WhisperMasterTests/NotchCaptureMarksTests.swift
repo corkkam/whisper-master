@@ -71,9 +71,12 @@ final class NotchCaptureMarksTests: XCTestCase {
             NotchCaptureMarks.marks(for: state).trailing?.label, "Dictating (hands-free)")
     }
 
-    func testAChoiceCardOnADisplayWithoutANotchShipsWithoutMarks() {
+    /// The choice card shows both marks, on a display with no notch too: the band keeps a
+    /// strip for them above the question (`NotchSurfaceLayout.markStrip`).
+    func testAChoiceCardShowsTheMarks() {
         let state = AppState()
         capture(state)
+        state.phase = .recording
         state.agents.seedForSnapshot(
             ask: .choice(
                 AgentChoice(
@@ -81,9 +84,8 @@ final class NotchCaptureMarksTests: XCTestCase {
                         .init(text: "Which?", header: "Pick", multiSelect: false, options: ["A", "B"])
                     ], context: "repo")),
             sessions: [])
-        XCTAssertNotNil(NotchCaptureMarks.marks(for: state).leading)
-        XCTAssertEqual(
-            NotchCaptureMarks.marks(for: state, hasNotch: false), NotchCaptureMarks.Marks())
+        XCTAssertEqual(NotchCaptureMarks.marks(for: state).leading?.since, started)
+        XCTAssertEqual(NotchCaptureMarks.marks(for: state).trailing?.label, "Dictating")
     }
 
     private func meeting(_ title: String, startsIn offset: TimeInterval, now: Date) -> DayEvent {
@@ -192,5 +194,41 @@ final class NotchCaptureMarksTests: XCTestCase {
                 XCTAssertTrue(overlaps(mark.offsetBy(dx: housing.minX - mark.minX, dy: 0), housing))
             }
         }
+    }
+
+    /// With no notch there is no dead-zone, so a band that shows a mark starts its content
+    /// below the marks, with 6pt of air between them.
+    func testWithoutANotchTheMarksClearTheBandContent() {
+        let geometry = NotchGeometry.none
+        let row = layout.rowThickness(for: geometry)
+        let width = layout.surfaceWidth(for: geometry, .wide)
+        let strip = layout.markStrip(for: geometry, showsMark: true)
+        let content = CGRect(
+            x: 0, y: geometry.notchHeight + strip, width: width, height: layout.bannerThickness)
+        // Each mark is centred in the row the overlay is framed to: the dot, the "Rec 12m"
+        // line, the orb, and the row itself as the outer bound.
+        let heights = [
+            NotchCaptureMarks.dot, NotchTextMetrics.lineHeight, layout.rowOrbDiameter(for: geometry), row,
+        ]
+        for height in heights {
+            let mark = CGRect(x: 0, y: (row - height) / 2, width: width, height: height)
+            XCTAssertFalse(overlaps(mark, content), "\(mark) is over the band content \(content)")
+            XCTAssertGreaterThanOrEqual(content.minY - mark.maxY, 6, "the \(height)pt mark")
+            // The check can fail: with no strip the content starts at the top edge, under the mark.
+            XCTAssertTrue(overlaps(mark, content.offsetBy(dx: 0, dy: -strip)))
+        }
+        // The panel is sized with the strip, so the tallest band and its strip still fit.
+        XCTAssertGreaterThanOrEqual(
+            layout.panelSize(for: geometry).height,
+            geometry.notchHeight + strip + NotchAgentPanel.maxThickness(banner: layout.bannerThickness))
+    }
+
+    /// A notched display draws the marks in its dead-zone, and a band with no mark needs no
+    /// room, so neither keeps the strip.
+    func testOnlyABandWithAMarkOnADisplayWithoutANotchKeepsTheStrip() {
+        let notched = NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512)
+        XCTAssertEqual(layout.markStrip(for: notched, showsMark: true), 0)
+        XCTAssertEqual(layout.markStrip(for: .none, showsMark: false), 0)
+        XCTAssertEqual(layout.markStrip(for: .none, showsMark: true), layout.captureMarkStrip)
     }
 }
