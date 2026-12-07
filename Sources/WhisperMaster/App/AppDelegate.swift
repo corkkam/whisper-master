@@ -1033,6 +1033,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The notch panel is click-through except while the band takes a click, or the day
         // item's control is up (`NotchBand`, which holds the old list's exceptions). That can
         // last minutes, so the view marks the black fill and every passive part non-hittable.
+        // The window follows the band by itself (`DictationPillWindow.followClicks`). This call
+        // is the backstop for a band that ends on a clock.
         pillWindow?.setInteractive(state.notchWindowTakesClicks)
 
         // Keep the optional coding-agent key in step with the preference, and give
@@ -1067,21 +1069,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // persistent menu-bar process, so this is the reliable path).
         fireDueReminders()
 
-        // Retract a due reminder once its window elapses — but only count the time
-        // it was actually on screen. A dictation (or an approval card) started
-        // mid-window hides the band, and an alert the user never saw must not
-        // expire silently behind whatever took the notch: while it's suppressed
-        // the clock is pushed forward, so it restarts when the band comes back.
-        if state.dueReminder != nil {
-            if !state.canShowDueReminderBanner {
-                state.dueReminderAt = Date()
-            } else if let at = state.dueReminderAt,
-                      Date().timeIntervalSince(at) >= state.dueReminderWindow {
-                state.dueReminder = nil
-                state.dueReminderAt = nil
-                state.dueReminderCompleted = false
-            }
+        // Retract the due reminder, the command confirmation and the "what's my day" answer
+        // once their windows elapse, but only count the time each was on screen. A banner
+        // that a dictation or a higher band hides keeps its clock, so it shows its full time
+        // when it comes back, or is dropped once it has waited too long
+        // (`AppState.holdTimedBanners`). A spoken answer's clock also holds while the voice
+        // reads it: the band holds for exactly as long as the voice takes, and
+        // `daySummaryWindow` then leaves a short tail to finish reading it.
+        if state.activeDaySummary != nil, state.isSpeakingAnswer {
+            state.daySummaryAt = Date()
         }
+        state.holdTimedBanners()
 
         // Same for the meeting offer and "notes saved": an offer that ran out
         // behind a dictation or a higher band was never made.
@@ -1124,14 +1122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.cleanupModelReadyAt = nil
         }
 
-        // Retract the "note saved / reminder set" confirmation once its window
-        // elapses (nil-ing both fields drives the pill re-render + retract).
-        if let at = state.commandConfirmationAt,
-           Date().timeIntervalSince(at) >= state.commandConfirmationWindow {
-            state.commandConfirmation = nil
-            state.commandConfirmationAt = nil
-        }
-
         // Retract the success "delivered" checkmark once its brief window elapses
         // (nil-ing it drives the pill re-render + retract, like the hints above).
         if let at = state.deliveredAt,
@@ -1139,25 +1129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.deliveredAt = nil
         }
 
-        // Retract the "what's my day" answer once its window elapses — but the clock
-        // only runs while nobody is reading it aloud. Pinning `daySummaryAt` to now for
-        // the length of the speech means the band holds for exactly as long as the voice
-        // takes, and `daySummaryWindow` then leaves a short tail to finish reading it.
-        // Same paused-clock trick as the due reminder above, for the same reason: a
-        // window the user couldn't have finished must not expire behind them.
-        if state.activeDaySummary != nil {
-            if state.isSpeakingAnswer {
-                state.daySummaryAt = Date()
-            } else if let at = state.daySummaryAt,
-                      Date().timeIntervalSince(at) >= state.daySummaryWindow {
-                state.activeDaySummary = nil
-                state.daySummaryAt = nil
-                state.daySummaryWasSpoken = false
-            }
-        }
-
-        // Backstop for the clock above: a speaking flag that never cleared would pin the
-        // band open forever. Also enforces the utterance ceiling and applies a
+        // Backstop for the spoken answer's clock above: a speaking flag that never cleared would
+        // pin the band open forever. Also enforces the utterance ceiling and applies a
         // voice/toggle change to whatever is playing right now. No-op most ticks, and it
         // deliberately doesn't construct a speaker for a user who never speaks answers.
         viewModel.reconcileSpeech()

@@ -95,6 +95,7 @@ final class DictationPillWindow {
         observeEnvironment()
         startFollowing()
         reposition()
+        followClicks()
     }
 
     func show() {
@@ -117,6 +118,23 @@ final class DictationPillWindow {
         // answer is the same on nearly every tick.
         guard panel.ignoresMouseEvents == interactive else { return }
         panel.ignoresMouseEvents = !interactive
+    }
+
+    /// Whether the panel takes a click now. Tests read it.
+    var takesClicks: Bool { !panel.ignoresMouseEvents }
+
+    /// Clicks follow the band in the step that changes it, so a click on a card that just dropped
+    /// lands, and a menu-bar click just after a band retracts reaches the menu. Observation fires
+    /// before the write, so the read waits for the next main-actor turn, the one SwiftUI draws the
+    /// band in. The 0.5 s tick in `AppDelegate` stays the backstop for a band that ends on a clock,
+    /// which no write announces.
+    private func followClicks() {
+        let takesClicks = withObservationTracking {
+            state.notchWindowTakesClicks
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followClicks() }
+        }
+        setInteractive(takesClicks)
     }
 
     /// The display the pointer is on, so a multi-monitor setup shows the band
