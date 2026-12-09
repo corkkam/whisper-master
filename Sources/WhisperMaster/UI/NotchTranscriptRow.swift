@@ -89,6 +89,10 @@ struct NotchTranscriptRow: View {
     /// than machine work. Passed rather than derived from `mode`, so the chip and
     /// `NotchGlow` are told the same thing by the same caller.
     var stateIsLive: Bool = false
+    /// The x before the orb, while `AppState.showsCaptureControls`. Nil draws no x, and the row
+    /// is what it was. Only the x takes a click: the label, the chip and the orb are inert, so a
+    /// click beside the x reaches the menu bar.
+    var onCancel: (() -> Void)?
 
     private var resolvedOrbSize: CGFloat { orbSize ?? Self.orbDiameter }
     private var resolvedVerticalInset: CGFloat { verticalInset ?? Self.verticalPadding }
@@ -113,18 +117,29 @@ struct NotchTranscriptRow: View {
 
     var body: some View {
         HStack(spacing: Self.gutter) {
+            // The day item keeps its own controls (the checkbox, Join).
             leading
+                .allowsHitTesting(ambient != nil && model.isEmpty)
             Spacer(minLength: Self.gutter)
             if ambient != nil || leadingTaken, !label.isEmpty {
                 NotchStateChip(label: label, isListening: stateIsLive)
+                    .allowsHitTesting(false)
+            }
+            if let onCancel {
+                NotchButton(symbol: "xmark", label: "Cancel dictation", fill: .ring, action: onCancel)
             }
             glyph
+                .allowsHitTesting(false)
         }
         .padding(.horizontal, Self.horizontalPadding)
         .padding(.vertical, resolvedVerticalInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
+        // The row is one element, so the x is its named action.
+        .accessibilityActions {
+            if let onCancel { Button("Cancel dictation", action: onCancel) }
+        }
     }
 
     /// The day if there is one, then the words if there are any, otherwise the

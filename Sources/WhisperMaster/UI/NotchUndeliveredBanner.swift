@@ -24,6 +24,11 @@ struct NotchUndeliveredBanner: View {
     /// Settings" when Accessibility is off. Nil draws Copy alone, as before.
     var actionTitle: String?
     var action: () -> Void = {}
+    /// The leading symbol. The Cancelled band uses `xmark.circle`.
+    var icon: String = "text.insert"
+    /// Set, the bone button reads this ("Keep text") and calls `onCopy` with no "Copied" flip:
+    /// the owner takes the band down and raises the undelivered one.
+    var keepTitle: String?
 
     /// Flips the button to a confirmation once tapped. Local to the banner —
     /// it retracts on its own, so there's nothing to persist.
@@ -37,7 +42,7 @@ struct NotchUndeliveredBanner: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.md) {
-            Image(systemName: "text.insert")
+            Image(systemName: icon)
                 .font(Typography.notchTitle)
                 .foregroundStyle(Theme.Notch.text.opacity(0.9))
 
@@ -82,10 +87,15 @@ struct NotchUndeliveredBanner: View {
         }
     }
 
+    @ViewBuilder
     private var copyButton: some View {
-        NotchButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc",
-                    fill: .bone, action: copy)
-            .disabled(copied)
+        if let keepTitle {
+            NotchButton(keepTitle, fill: .bone, action: onCopy)
+        } else {
+            NotchButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc",
+                        fill: .bone, action: copy)
+                .disabled(copied)
+        }
     }
 
     /// A second control beside Copy, on the soft fill, so Copy stays the one loud element.

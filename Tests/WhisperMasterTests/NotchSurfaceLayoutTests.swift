@@ -188,6 +188,48 @@ final class NotchSurfaceLayoutTests: XCTestCase {
         XCTAssertEqual(NotchActivity.readyNotice.lightAnchor, .center)
     }
 
+    /// **The x on the live bar has a 28pt target that clears the orb, the label and the housing.**
+    /// The frames mirror `NotchTranscriptRow`: the x is a `.ring` `NotchButton`, one `gutter` before
+    /// the orb, centred on the row, and its target is `NotchButton.hitTarget` square. The label is
+    /// taken at its ceiling for the longest fixed caption, "Dictating (hands-free)", the caption the
+    /// x is drawn beside. Three notched Macs and the notchless form.
+    func testTheCancelControlClearsTheOrbTheLabelAndTheHousing() {
+        let target = NotchButton.hitTarget
+        XCTAssertGreaterThanOrEqual(target, 28)
+        XCTAssertGreaterThanOrEqual(target, NotchButton.height, "the ring draws inside its target")
+        let label = "Dictating (hands-free)"
+        for (name, geometry) in [
+            ("200 x 37.5", NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512)),
+            ("208 x 37.5", NotchGeometry(notchWidth: 208, notchHeight: 37.5, screenWidth: 1710)),
+            ("180 x 32", NotchGeometry(notchWidth: 180, notchHeight: 32, screenWidth: 1440)),
+            ("no notch", NotchGeometry.none),
+        ] {
+            let width = layout.surfaceWidth(for: geometry, .wide, stateLabel: label)
+            let wing = layout.wideWing(forStateLabel: label)
+            let rowHeight = layout.rowThickness(for: geometry)
+            let inset = NotchTranscriptRow.horizontalPadding
+            let orbSide = layout.rowOrbDiameter(for: geometry)
+            let orb = CGRect(x: width - inset - orbSide, y: (rowHeight - orbSide) / 2,
+                             width: orbSide, height: orbSide)
+            let x = CGRect(x: orb.minX - NotchTranscriptRow.gutter - target, y: (rowHeight - target) / 2,
+                           width: target, height: target)
+            let text = CGRect(
+                x: inset, y: layout.rowVerticalPadding,
+                width: layout.rowLabelMaxWidth(for: geometry, wing: wing),
+                height: rowHeight - layout.rowVerticalPadding * 2)
+            XCTAssertFalse(overlaps(x, orb), "x \(x) covers the orb \(orb) (\(name))")
+            XCTAssertFalse(overlaps(x, text), "x \(x) covers the label \(text) (\(name))")
+            XCTAssertGreaterThanOrEqual(x.minX, 0, name)
+            if geometry.notchWidth > 0 {
+                let housing = CGRect(x: (width - geometry.notchWidth) / 2, y: 0,
+                                     width: geometry.notchWidth, height: geometry.notchHeight)
+                XCTAssertFalse(overlaps(x, housing), "x \(x) is behind the housing \(housing) (\(name))")
+                // The check can fail: the same target, one gutter and one target further left, hits it.
+                XCTAssertTrue(overlaps(x.offsetBy(dx: -(target + NotchTranscriptRow.gutter) * 3, dy: 0), housing), name)
+            }
+        }
+    }
+
     /// Whether two frames share area. Frames that only touch do not, which is how the
     /// label's right edge meets the housing's left edge when the wing is just enough.
     private func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {

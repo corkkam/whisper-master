@@ -29,6 +29,8 @@ struct DictationStatusView: View {
     /// The day, for the leading edge. Present only in the row form, and only when
     /// something is actually inside its horizon — see `NotchNowRow`.
     var ambient: NotchAmbientSlot?
+    /// The x on the live bar. Drawn only while listening and `AppState.showsCaptureControls`.
+    var onCancel: () -> Void = {}
 
     var body: some View {
         Group {
@@ -90,9 +92,10 @@ struct DictationStatusView: View {
 
     /// Whether the *key* is what's keeping the band open. False in toggle mode and
     /// while a double-tap has latched the session hands-free — both cases where
-    /// the user has let go and the line needs to say why it's still listening.
+    /// the user has let go and the line needs to say why it's still listening. The x reads the
+    /// same test (`AppState.keyHoldsCaptureOpen`).
     private var keyIsHoldingItOpen: Bool {
-        state.holdToTalkEnabled && !state.handsFreeActive
+        state.keyHoldsCaptureOpen
     }
 
     // MARK: - Subviews
@@ -117,7 +120,8 @@ struct DictationStatusView: View {
             verticalInset: rowVerticalInset,
             labelMaxWidth: rowLabelMaxWidth,
             ambient: ambient,
-            stateIsLive: activity == .listening
+            stateIsLive: activity == .listening,
+            onCancel: activity == .listening && state.showsCaptureControls ? onCancel : nil
         )
     }
 

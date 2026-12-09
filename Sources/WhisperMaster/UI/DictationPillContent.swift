@@ -40,6 +40,10 @@ struct DictationPillContent: View {
     var onCompleteNowReminder: (UUID) -> Void = { _ in }
     /// Opens a meeting's conference link. Injected so the view stays AppKit-free.
     var onJoin: (URL) -> Void = { _ in }
+    /// The x on the live bar (`DictationViewModel.cancelCapture`).
+    var onCancelCapture: () -> Void = {}
+    /// Keep text on the Cancelled band (`DictationViewModel.keepCancelledText`).
+    var onKeepCancelled: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -226,6 +230,7 @@ struct DictationPillContent: View {
     private var now: Date { AppClock.now }
 
     private var showUndelivered: Bool { notchBand == .undelivered }
+    private var showCancelled: Bool { notchBand == .cancelled }
 
     /// Another session needs a permission, or finished while you were looking
     /// elsewhere. Below every band that carries consent, a schedule, or text that
@@ -299,7 +304,7 @@ struct DictationPillContent: View {
                 surfaceWidth: expandedAnswerWidth, geometry: geometry)
         }
         if showDaySummary { return layout.daySummaryThickness }
-        if showUndelivered { return layout.undeliveredThickness }
+        if showUndelivered || showCancelled { return layout.undeliveredThickness }
         if showAgentNudge { return layout.commandConfirmationThickness }
         if showLearned { return layout.learnedThickness }
         if showCleanupReady { return layout.cleanupReadyThickness }
@@ -601,6 +606,7 @@ struct DictationPillContent: View {
         // the surface's biggest move, so it gets the settle curve.
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: isNotchRow)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showUndelivered)
+        .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showCancelled)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showLearned)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showCleanupReady)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showMeeting)
@@ -728,10 +734,15 @@ struct DictationPillContent: View {
             NotchAgentNudgeBanner(event: event)
                 .contentShape(Rectangle())
                 .onTapGesture { state.agents.focus(sessionID: event.sessionID) }
+        } else if showCancelled {
+            NotchUndeliveredBanner(
+                text: state.cancelledText ?? "", onCopy: onKeepCancelled, title: "Cancelled",
+                icon: "xmark.circle", keepTitle: "Keep text")
         } else if showUndelivered {
             NotchUndeliveredBanner(
                 text: state.undeliveredText ?? "", onCopy: onCopyUndelivered,
-                title: state.undeliveredNeedsAccessibility ? "Typing is off" : "Nowhere to type that",
+                title: state.undeliveredTitle
+                    ?? (state.undeliveredNeedsAccessibility ? "Typing is off" : "Nowhere to type that"),
                 actionTitle: state.undeliveredNeedsAccessibility ? "Open Settings" : nil,
                 action: onOpenAccessibility)
         } else if showLearned, let term = state.learnedTerm {
@@ -792,7 +803,8 @@ struct DictationPillContent: View {
                 rowOrbSize: isNotchRow ? layout.rowOrbDiameter(for: geometry) : nil,
                 rowVerticalInset: isNotchRow ? layout.rowVerticalPadding : nil,
                 rowLabelMaxWidth: isNotchRow ? rowLabelMaxWidth : nil,
-                ambient: ambientSlot
+                ambient: ambientSlot,
+                onCancel: onCancelCapture
             )
         }
     }
