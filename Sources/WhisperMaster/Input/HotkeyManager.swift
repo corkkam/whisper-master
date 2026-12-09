@@ -95,7 +95,7 @@ final class HotkeyManager {
 
         /// The device-dependent modifier bit that is set while this key is held.
         /// `fn` uses `NX_SECONDARYFNMASK`, which `NSEvent.ModifierFlags.function`
-        /// also carries for arrow / F-keys — harmless, since `handle` matches on
+        /// also carries for arrow / F-keys — harmless, since `handleFlags` matches on
         /// the key code first and those arrive as key-downs, not flag changes.
         var modifierBit: UInt {
             switch self {
@@ -114,6 +114,11 @@ final class HotkeyManager {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var isDown = false
+    /// The raw timestamp of the last event taken in. Two feeds (`FnKeyTap` and the
+    /// NSEvent monitors) can deliver one key event, or deliver late, and an event
+    /// whose stamp is older than this one is a repeat of what was handled. An equal
+    /// stamp passes: one HID report can carry two changes, and the edge guard drops a true repeat.
+    private var lastStamp: UInt64 = 0
     private var hotkey: HotkeyOption
     private let onEvent: (Event) -> Void
     /// Reads the live hold-to-talk preference. Toggle mode bypasses the gesture
@@ -130,13 +135,15 @@ final class HotkeyManager {
         hotkey: HotkeyOption,
         latchesOnDoubleTap: Bool = true,
         holdToTalk: @escaping () -> Bool = { true },
+        installMonitors: Bool = true,
         onEvent: @escaping (Event) -> Void
     ) {
         self.hotkey = hotkey
         self.latchesOnDoubleTap = latchesOnDoubleTap
         self.holdToTalk = holdToTalk
         self.onEvent = onEvent
-        install()
+        // Tests feed `handleFlags` directly and must not watch the real keyboard.
+        if installMonitors { install() }
     }
 
     deinit {
@@ -164,6 +171,8 @@ final class HotkeyManager {
         gesture.reset()
     }
 
+    /// The NSEvent monitors are the fallback feed: they carry every key while there
+    /// is no `FnKeyTap`, and the other modifier keys always.
     private func install() {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             self?.handle(event)
@@ -175,8 +184,25 @@ final class HotkeyManager {
     }
 
     private func handle(_ event: NSEvent) {
-        guard event.keyCode == hotkey.keyCode else { return }
-        let nowDown = (event.modifierFlags.rawValue & hotkey.modifierBit) != 0
+        // `NSEvent.timestamp` is seconds since boot — the same monotonic base as
+        // `ProcessInfo.systemUptime`, which drives the deferred-stop timer.
+        handleFlags(
+            keyCode: event.keyCode, flags: event.modifierFlags.rawValue,
+            now: event.timestamp, stamp: event.cgEvent?.timestamp)
+    }
+
+    /// The one entry for a modifier-key change, from the monitors or from `FnKeyTap`.
+    /// - Parameters:
+    ///   - now: seconds since boot, the clock `HotkeyGesture` runs on.
+    ///   - stamp: the raw `CGEvent` timestamp, used only to drop a repeat. Nil (a
+    ///     synthesized release) skips that check; the edge guard below still holds.
+    func handleFlags(keyCode: UInt16, flags: UInt, now: TimeInterval, stamp: UInt64?) {
+        guard keyCode == hotkey.keyCode else { return }
+        if let stamp {
+            guard stamp >= lastStamp else { return }
+            lastStamp = stamp
+        }
+        let nowDown = (flags & hotkey.modifierBit) != 0
         guard nowDown != isDown else { return }
         isDown = nowDown
 
@@ -187,9 +213,6 @@ final class HotkeyManager {
             return
         }
 
-        // `NSEvent.timestamp` is seconds since boot — the same monotonic base as
-        // `ProcessInfo.systemUptime`, which drives the deferred-stop timer.
-        let now = event.timestamp
         guard latchesOnDoubleTap else {
             onEvent(nowDown ? .start : .stop)
             return

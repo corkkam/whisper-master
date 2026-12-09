@@ -42,8 +42,9 @@ struct ModifierChord: Equatable, Sendable {
     }
 }
 
-/// Watches for a `ModifierChord` being held and released, on the same
-/// local + global `.flagsChanged` monitors `HotkeyManager` uses.
+/// Watches for a `ModifierChord` being held and released. It takes the same two
+/// feeds `HotkeyManager` does: the local + global `.flagsChanged` monitors, and the
+/// fn events that `FnKeyTap` swallows (`handleFlags`).
 ///
 /// It reports only the two *edges* — the chord becoming complete and the chord
 /// breaking — and takes no view on what they mean; the view model decides whether
@@ -60,13 +61,19 @@ final class ModifierChordMonitor {
     private let chord: ModifierChord
     private let onEvent: (Event) -> Void
     private var isHeld = false
+    /// Raw timestamp of the last event taken in; see `HotkeyManager.lastStamp`.
+    private var lastStamp: UInt64 = 0
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    /// Called with the timestamp of every fn event a monitor delivers. While
+    /// `FnKeyTap` is live and swallowing fn, a monitor should never see one, so
+    /// `AppDelegate` reads a hit as "the tap is not in front".
+    var onMonitorSawFn: ((TimeInterval) -> Void)?
 
-    init(chord: ModifierChord, onEvent: @escaping (Event) -> Void) {
+    init(chord: ModifierChord, installMonitors: Bool = true, onEvent: @escaping (Event) -> Void) {
         self.chord = chord
         self.onEvent = onEvent
-        install()
+        if installMonitors { install() }
     }
 
     deinit {
@@ -89,7 +96,21 @@ final class ModifierChordMonitor {
     }
 
     private func handle(_ event: NSEvent) {
-        let held = chord.isHeld(event.modifierFlags)
+        if event.keyCode == HotkeyManager.HotkeyOption.fn.keyCode { onMonitorSawFn?(event.timestamp) }
+        handleFlags(
+            keyCode: event.keyCode, flags: event.modifierFlags.rawValue,
+            now: event.timestamp, stamp: event.cgEvent?.timestamp)
+    }
+
+    /// The one entry for a modifier-key change. The chord reads the whole mask, so the
+    /// key code and `now` only matter to `HotkeyManager`; the signature is shared so
+    /// `FnKeyTap` feeds both the same way.
+    func handleFlags(keyCode: UInt16, flags: UInt, now: TimeInterval, stamp: UInt64?) {
+        if let stamp {
+            guard stamp >= lastStamp else { return }
+            lastStamp = stamp
+        }
+        let held = chord.isHeld(NSEvent.ModifierFlags(rawValue: flags))
         guard held != isHeld else { return }
         isHeld = held
         onEvent(held ? .engaged : .released)

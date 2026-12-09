@@ -40,6 +40,9 @@ enum SnapshotMode {
             )
         }
 
+        // The Dictation card with the Globe-key tap holding the key, and not.
+        renderRecordingTap(dir, viewModel: viewModel)
+
         // Notes gets its own full-window render, wider than the rest: it's the only
         // section with an expandable sidebar group, and the only way to check that the
         // group's sub-rows read as subordinate to their parent is to see them beside
@@ -1592,6 +1595,29 @@ enum SnapshotMode {
         ]
         return json.compactMap {
             try? JSONDecoder().decode(KunaiWire.Event.self, from: Data($0.utf8))
+        }
+    }
+
+    /// The Dictation card (`RecordingSettingsView`) in each state of the Globe-key tap:
+    /// holding the key (one quiet line), and not (Accessibility off, or macOS refused
+    /// the tap), where the warning box shows. Only the status differs between renders,
+    /// and nothing here creates a tap.
+    private static func renderRecordingTap(_ dir: URL, viewModel: DictationViewModel) {
+        let states: [(String, FnKeyTapStatus)] = [
+            ("tap-live", .live), ("tap-not-live", .needsAccessibility), ("tap-failed", .failed),
+        ]
+        for (name, status) in states {
+            let tapState = AppState()
+            seedMockData(tapState)
+            tapState.fnKeyTapStatus = status
+            render(
+                RecordingSettingsView(viewModel: viewModel, state: tapState)
+                    .frame(width: 680, alignment: .leading)
+                    .padding(.horizontal, 44)
+                    .padding(.vertical, 40)
+                    .frame(width: 768, alignment: .topLeading)
+                    .background(WarmBackground()),
+                to: dir.appendingPathComponent("panel-recording-\(name).png"))
         }
     }
 

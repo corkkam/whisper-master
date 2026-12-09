@@ -229,6 +229,11 @@ final class AppState {
         guard let agentHotkey, agentHotkey != hotkey else { return nil }
         return agentHotkey
     }
+
+    /// Whether `FnKeyTap` is holding the Globe key, for Recording settings.
+    /// Transient (never persisted); written only through the view model, by
+    /// `AppDelegate.reconcileFnKeyTap`.
+    var fnKeyTapStatus: FnKeyTapStatus = .notNeeded
     /// True while a double-tap has latched the running dictation open, so it keeps
     /// listening with the key released. Transient (never persisted); set by the
     /// view model, cleared whenever a recording starts or stops.

@@ -22,6 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// is chosen, or the chosen one collides with push-to-talk — a monitor for a key
     /// we would refuse to act on is a monitor that should not exist.
     private var agentHotkeyManager: HotkeyManager?
+    /// Swallows the Globe key while it is a hotkey (`reconcileFnKeyTap`). Nil when fn
+    /// is not a hotkey, Accessibility is off, or macOS refused it.
+    private var fnKeyTap: FnKeyTap?
+    /// `(wantsFn, trusted)` the tap was last reconciled for, packed into two bits.
+    private var appliedFnTapKey: Int?
+    /// System uptime before which a refused tap is not tried again.
+    private var fnTapRetryAt: TimeInterval = 0
     /// The key `agentHotkeyManager` is currently installed for, so the reconcile on
     /// the refresh tick is a no-op unless the preference actually changed.
     private var installedAgentHotkey: HotkeyManager.HotkeyOption?
@@ -33,7 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var viewModel = DictationViewModel(
         hotkeyUpdater: { [weak self] hotkey in
             self?.hotkeyManager?.setHotkey(hotkey)
-            self?.claimFnKeyIfChosen(hotkey)
+            // Now, not on the next tick: a tap left up after the key moved would
+            // keep swallowing a Globe key that is no longer ours.
+            self?.reconcileFnKeyTap()
         }
     )
     private let transcriptionServer = RemoteTranscriptionServer()
@@ -414,11 +423,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func settleLaunchIfNeeded() {
         guard !didSettleLaunch else { return }
         didSettleLaunch = true
-        // Take the Globe key off macOS if that's the push-to-talk key. Here rather
-        // than in `setupHotkey` deliberately: this writes a system-wide preference,
-        // so it waits until the launch has settled and just before setup is shown,
-        // the same point it has always had relative to setup.
-        claimFnKeyIfChosen(viewModel.state.hotkey)
         if showOnboardingIfPending() != .show {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
             if !viewModel.state.selectedEngine.isInstalled {
@@ -655,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         statusRefreshTimer?.invalidate()
         statusRefreshTimer = nil
+        fnKeyTap?.stop()
         bluetoothInputMonitor?.stop()
         viewModel.shutdown()
         viewModel.stopSpeaking()
@@ -1040,6 +1045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep the optional coding-agent key in step with the preference, and give
         // the menu bar back once a revealed session has been read.
         reconcileAgentHotkey()
+        reconcileFnKeyTap()
         if state.agents.revealHasExpired() { state.agents.closeGlance() }
         reconcileAgentNudge()
         reconcileReadyNotice()
@@ -1522,28 +1528,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bluetoothInputMonitor?.start()
     }
 
-    /// Take the Globe key off macOS when it's the push-to-talk key.
+    /// Hold the Globe key with `FnKeyTap` while fn is the push-to-talk key or the
+    /// coding-agent key, and not otherwise.
     ///
-    /// The collision this removes is worst on the **hands-free double-tap**: with the
-    /// stock "Press 🌐 key to: Show Emoji", latching hands-free popped the emoji
-    /// picker open and shut, which steals focus from the very app the dictation is
-    /// aimed at. Our monitors observe `flagsChanged` without consuming it — swallowing
-    /// the key would take a HID-level tap that also breaks fn+F-key and fn+arrow — so
-    /// the system preference is the only lever there is.
+    /// Without it the monitors only observe `flagsChanged`, so macOS acts on the
+    /// Globe key too (emoji picker, input-source switch, Apple's dictation), and the
+    /// hands-free double-tap opens and shuts the picker, stealing focus from the app
+    /// the dictation is aimed at. This writes no system setting.
     ///
-    /// Once, and only for fn: `FnKeyBehavior.claimFnKeyForPushToTalk` records the
-    /// claim and the prior value, so a user who puts the emoji picker back keeps it,
-    /// and Recording settings offers a one-click hand-back.
-    private func claimFnKeyIfChosen(_ hotkey: HotkeyManager.HotkeyOption) {
-        guard hotkey == .fn else { return }
-        if FnKeyBehavior.claimFnKeyForPushToTalk() {
-            Log.app.info("claimed the Globe key for push-to-talk (was: system behavior)")
-            // Counted against the `restored: true` side, which is emitted from the
-            // Settings hand-back button. A claim rate that is healthy and a restore
-            // rate that is high together mean the claim is unwelcome — which is the
-            // one thing that would say this feature should ask first.
-            Analytics.shared.send(.fnKeyClaim(restored: false))
+    /// Change-guarded on `(wantsFn, AXIsProcessTrusted())` like the rest of the 0.5 s
+    /// path. Only this function creates the tap, so `swift test` and the snapshot
+    /// renderer, which never run the tick, never create one.
+    private func reconcileFnKeyTap() {
+        let state = viewModel.state
+        let wantsFn = state.hotkey == .fn || state.effectiveAgentHotkey == .fn
+        let trusted = permissionsManager.accessibilityGranted()
+        let key = (wantsFn ? 1 : 0) | (trusted ? 2 : 0)
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let retry = key == appliedFnTapKey && fnKeyTap == nil && wantsFn && trusted && uptime >= fnTapRetryAt
+        if key != appliedFnTapKey || retry {
+            appliedFnTapKey = key
+            fnKeyTap?.stop()
+            fnKeyTap = nil
+            if !wantsFn {
+                viewModel.setFnKeyTapStatus(.notNeeded)
+            } else if !trusted {
+                viewModel.setFnKeyTapStatus(.needsAccessibility)
+            } else if let tap = FnKeyTap.start(
+                onFlags: { [weak self] keyCode, flags, now, stamp in
+                    self?.feedFlags(keyCode: keyCode, flags: flags, now: now, stamp: stamp)
+                },
+                onResumed: { [weak self] in self?.resyncFnState() }
+            ) {
+                fnKeyTap = tap
+                viewModel.setFnKeyTapStatus(.live)
+                Log.app.info("the Globe key tap is live")
+            } else {
+                viewModel.setFnKeyTapStatus(.failed)
+                fnTapRetryAt = uptime + 5
+                Log.app.error("macOS refused the Globe key tap although Accessibility is on")
+            }
         }
+        // A release the tap never delivered (it was off, or the callback was cut)
+        // would leave a hold-to-talk recording open, so while one runs, check the
+        // keyboard itself. A no-op when fn is down, or when the handlers already
+        // saw the release.
+        if wantsFn, fnKeyTap != nil, state.phase == .recording { resyncFnState() }
+    }
+
+    /// The tap's events and the resync both end here: every consumer of modifier keys.
+    private func feedFlags(keyCode: UInt16, flags: UInt, now: TimeInterval, stamp: UInt64?) {
+        hotkeyManager?.handleFlags(keyCode: keyCode, flags: flags, now: now, stamp: stamp)
+        agentHotkeyManager?.handleFlags(keyCode: keyCode, flags: flags, now: now, stamp: stamp)
+        commandChordMonitor?.handleFlags(keyCode: keyCode, flags: flags, now: now, stamp: stamp)
+    }
+
+    /// Reads the keyboard's own modifier state and, if fn is up, feeds a release (no
+    /// stamp) to the three consumers. Their edge guards make it a no-op when they
+    /// already saw one.
+    private func resyncFnState() {
+        guard !CGEventSource.flagsState(.hidSystemState).contains(.maskSecondaryFn) else { return }
+        feedFlags(
+            keyCode: HotkeyManager.HotkeyOption.fn.keyCode, flags: 0,
+            now: ProcessInfo.processInfo.systemUptime, stamp: nil)
+    }
+
+    /// A monitor delivered an fn event after the tap went live. With the tap in front
+    /// that cannot happen, so the tap is not holding the key (another app's tap is in
+    /// front of ours, or a stale Accessibility grant gives a tap that hears nothing).
+    private func fnMonitorSawFn(at timestamp: TimeInterval) {
+        guard let fnKeyTap, viewModel.state.fnKeyTapStatus == .live, timestamp > fnKeyTap.startedAt else { return }
+        viewModel.setFnKeyTapStatus(.failed)
+        Log.app.error("an NSEvent monitor saw the fn key while the Globe key tap was live; the tap is not in front")
     }
 
     private func setupHotkey() {
@@ -1617,6 +1673,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.viewModel.handleCommandChordReleased()
             }
         }
+        commandChordMonitor?.onMonitorSawFn = { [weak self] timestamp in
+            self?.fnMonitorSawFn(at: timestamp)
+        }
 
         // The agent key is optional and user-chosen, so it is installed by the same
         // reconcile the refresh loop runs rather than once here.
@@ -1625,7 +1684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Esc dismisses whatever agent band is up — the reply, the glance, the
         // working row. Observation, not consumption: a global monitor cannot
         // swallow the key, and does not need to; the band closing is the whole
-        // effect. The turn itself keeps running server-side (the stop button on
+        // effect. (Only the fn key is consumed, by `FnKeyTap`; nothing swallows Esc.) The turn itself keeps running server-side (the stop button on
         // the working row is what interrupts).
         //
         // The assistant is asked first (`handleAssistantEscape`): it denies a waiting
@@ -1676,11 +1735,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             agentHotkeyManager.setHotkey(wanted)
             return
         }
-        // Same claim as push-to-talk: with the stock "Press 🌐 to show Emoji", every
-        // press of the agent key would also open the emoji picker and steal focus
-        // from the app the user is watching.
-        claimFnKeyIfChosen(wanted)
-
         agentHotkeyManager = HotkeyManager(
             hotkey: wanted,
             // No hands-free latch: a held key that keeps listening after release is

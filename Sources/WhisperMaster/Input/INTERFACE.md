@@ -3,7 +3,7 @@ component: Input
 owner: c-input
 interface_version: 2
 last_verified: 2026-12-04
-verified_by: cd whisper-master && swift test --disable-keychain --filter 'HotkeyGestureTests|SelectionContextTests|RefinementDiffTests|CorrectionDetectorTests|TerminalAppsTests|PasteboardSnapshotTests|PasteKeyCodeTests'
+verified_by: cd whisper-master && swift test --disable-keychain --filter 'HotkeyGestureTests|SelectionContextTests|RefinementDiffTests|CorrectionDetectorTests|TerminalAppsTests|PasteboardSnapshotTests|PasteKeyCodeTests|FnKeyTapTests'
 ---
 # Input interface
 
@@ -15,23 +15,25 @@ Turns key presses into recording events. Puts finished text into the front app. 
 
 ## Entry points
 
-- `HotkeyManager` (`@MainActor`) watches `.flagsChanged` and emits `Event` (`start`, `stop`, `handsFree`, `toggle`). `HotkeyOption` lists the keys: `fn`, `rightOption`, `leftOption`, `rightCommand`. Methods: `init(hotkey:latchesOnDoubleTap:holdToTalk:onEvent:)`, `setHotkey(_:)`, `resetGesture()`.
+- `HotkeyManager` (`@MainActor`) takes `.flagsChanged` (monitors and `FnKeyTap`) and emits `Event` (`start`, `stop`, `handsFree`, `toggle`). `HotkeyOption` lists the keys: `fn`, `rightOption`, `leftOption`, `rightCommand`. Methods: `handleFlags`, `setHotkey(_:)`, `resetGesture()`.
 - `HotkeyGesture` is the pure recogniser: `press(now:)`, `release(now:)`, `flush(now:)`, `reset()`.
 - `ModifierChord.command` is the fn + control chord. `ModifierChordMonitor` emits `.engaged` and `.released`.
-- `FnKeyBehavior` reads and writes `AppleFnUsageType`, the one system value this folder writes, through `CFPreferences`: `current`, `claimFnKeyForPushToTalk()`, `restoreSystemFnBehavior()`, `conflictsWithPushToTalk`.
+- `FnKeyTap` swallows the Globe key while fn is ours (`start`, `stop`, pure `shouldSwallow`). Only `AppDelegate.reconcileFnKeyTap()` creates it.
+- `FnKeyBehavior` undoes an older build's recorded `AppleFnUsageType` write (pure `restoreStep`).
 - `TextInjector` (actor): `inject`, `pressCommandV(keyCode:)`, `deleteBackward`, `moveLeft`.
 - `PasteboardSnapshot` (main actor): `capture(from:maxBytes:budget:)` and `restore(to:ifChangeCountIs:)`. A capture is `.empty`, `.items` or `.unrestorable(string:)`.
 - `PasteKeyCode`: `resolve(translate:)` (pure) and `current()` (main actor).
-- `FocusedElementInspector`: `editableTarget()`, `focusHasNoTextTarget()`, `focusedElement()`, `selectedRange(of:)`, `stringValue(of:)`.
+- `FocusedElementInspector`: `editableTarget()`, `focusHasNoTextTarget()`, `focusedElement()`.
 - `InPlaceRefiner.apply(pasted:refined:element:injector:)` and `RefinementDiff.plan` and `caretEdit`.
 - `TerminalApps`: `bundleIDs`, `isTerminal(bundleID:)`, `frontmostIsTerminal()`, `secureKeyboardEntryEnabled()`.
-- `SelectionReader` (`state(_:)`, `read(_:)`, `.live`), `SelectionContext`, and `SelectionCapture` (`begin`, `take`, `state(in:)`, `settle`).
-- `CorrectionDetector.detectSingleWordReplacement(injected:current:)` and `CorrectionLearner.watch(injected:onLearn:)`.
+- `SelectionReader`, `SelectionContext` and `SelectionCapture` (`begin`, `take`, `settle`).
+- `CorrectionDetector.detectSingleWordReplacement` and `CorrectionLearner.watch`.
 
 ## Inputs and outputs
 
 - In: modifier-key events, the front app's AX tree, the pasteboard, the finished transcript.
 - Out: recording events, synthesized key events, text in the front app, `SelectionContext`, learned word fixes.
+- No system setting is written, except that undo.
 - The model sees at most 8,000 selection characters. A run of 40 or more repeated characters becomes a placeholder.
 
 ## Errors and invariants
@@ -40,8 +42,7 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - `stopRecording` must reset the gesture. Toggle mode skips the recogniser.
 - Start the recording first, then begin the selection read.
 - Set the AX timeout per element, never on the system-wide element.
-- Re-read `AppleFnUsageType` after a write. Never report unverified success.
-- Claim the Globe key once, only when the user chose fn, and record the old value.
+- `FnKeyTap` swallows only key code 63, and never without Accessibility. `resyncFnState()` ends a hold whose fn release was lost.
 - Terminals always take the clipboard plus Command-V path.
 - Snapshot before the transcript write. Restore only if `changeCount` is unchanged.
 - Past 100 MB or 250 ms the snapshot is `.unrestorable`. Never leave the transcript on the clipboard.
@@ -56,17 +57,18 @@ Turns key presses into recording events. Puts finished text into the front app. 
 - `AppDelegate.setupHotkey()` installs the chord monitor with no dependence on the agent key.
 - After dictation, `TextInjector` pastes, `InPlaceRefiner` may rewrite through AX, and `CorrectionLearner` reports one fixed word.
 - Chrome and Electron hide the AX tree: selection reads there return unknown.
-- No test covers `FnKeyBehavior`, `TextInjector`, `InPlaceRefiner`, `ModifierChordMonitor` or `CorrectionLearner`. Check them by hand.
+- `FnKeyTapTests` covers the tap logic. No test covers `TextInjector`, `InPlaceRefiner`, `CorrectionLearner` or a real tap.
 
 ## Do not
 
 - Do not read `NSPasteboard` off the main actor. It raises an `NSException`.
 - Do not infer intent from the words. Holding the push-to-talk key dictates and nothing else. Call `DayQueryDetector.matches` only in `routeCommandCapture`.
 - Do not read a selection in a private app or under secure input. Never persist selection text.
+- Do not write `AppleFnUsageType` or `com.apple.HIToolbox` without an owner decision.
 - Do not rename a `HotkeyOption` case. The raw value is stored, and a rename resets users to `.fn`.
 
 ## Used by
 
-- `App/`: `AppDelegate` builds the managers and the chord monitor. `AppState` stores `HotkeyOption`. `DictationViewModel` pastes, refines and learns.
+- `App/`: `AppDelegate` builds the managers, the chord monitor and the fn tap. `AppState` stores `HotkeyOption`. `DictationViewModel` pastes, refines and learns.
 - `UI/Settings/` and `UI/Onboarding/` use `FnKeyBehavior`, `ModifierChord` and `HotkeyOption`.
 - `Connectors/` uses `TerminalApps`, the selection types and `privateApps`.

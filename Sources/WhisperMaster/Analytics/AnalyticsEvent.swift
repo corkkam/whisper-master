@@ -74,10 +74,11 @@ enum AnalyticsEvent {
     /// what separates "an annoyance" from "lost words".
     case dictationUndelivered(copied: Bool)
     /// The push-to-talk key was changed in Settings. The *value* matters more than
-    /// the count: fn is the key the Globe-claim below exists for.
+    /// the count: fn is the key `FnKeyTap` holds.
     case hotkeyChanged(to: String)
-    /// The Globe key was taken off macOS for push-to-talk, or handed back.
-    /// Handing it back is the signal that the claim was unwelcome.
+    /// An older build's change to the Globe key was undone from Settings
+    /// (`restored: true`). Builds with `FnKeyTap` no longer make that change, so
+    /// `restored: false` is never sent; the case stays for the undo.
     case fnKeyClaim(restored: Bool)
     /// A hands-free (double-tap latch) session, rather than a held key. Emitted
     /// once per session so the two interaction modes are comparable.

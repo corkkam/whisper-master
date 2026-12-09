@@ -2766,6 +2766,11 @@ final class DictationViewModel {
         hotkeyUpdater(hotkey)
     }
 
+    /// The Globe-key tap's state, written only on change (the caller runs on a 0.5 s tick).
+    func setFnKeyTapStatus(_ status: FnKeyTapStatus) {
+        if state.fnKeyTapStatus != status { state.fnKeyTapStatus = status }
+    }
+
     func selectEngine(_ engine: TranscriberEngine) {
         guard state.selectedEngine != engine else { return }
         state.selectedEngine = engine
