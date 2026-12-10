@@ -289,8 +289,8 @@ final class DictationViewModel {
         state.silentInputName = nil
         state.undeliveredNeedsAccessibility = false
         state.undeliveredTitle = nil
-        // Words held after a cancel go when the next dictation starts (`cancelCapture`).
-        state.cancelledText = nil
+        // The Cancelled band goes when the next dictation starts. The words stay in the slot for
+        // 10 minutes (`cancelCapture`).
         state.cancelledAt = nil
         // "Cancelled" and "Heard nothing" are news about the last press. Hidden by this one, the
         // hold rule would show them after this paste.
@@ -2362,14 +2362,20 @@ final class DictationViewModel {
         }
     }
 
-    /// Where a cancel came from. The x on the bar is the only source today.
-    enum CancelSource { case bar }
+    /// Where a cancel came from. Both sources behave the same: the slot, the band and the teardown.
+    enum CancelSource {
+        /// The x on the live bar (hands-free and toggle mode).
+        case bar
+        /// Esc while the push-to-talk key is held (`EscapeCancel`, taken by `FnKeyTap`).
+        case escape
+    }
 
-    /// The x on the bar: throw a live recording away at once. Only `.recording`; a start in
+    /// The x on the bar, or Esc on a held key: throw a live recording away at once. Only `.recording`; a start in
     /// flight is the start Task's to drop (`cancelSession`). The phase is idle before this
     /// returns, so the next press starts at once, and its start waits for the engine's cancel.
     /// It writes no trace row, no history row and no note, and plays no sound. Words the stream
-    /// already gave wait 6 s on the band behind Keep text, and nowhere else.
+    /// already gave go to one in-memory slot for 10 minutes (`CancelledSlot`), shown 6 s on the band
+    /// behind Keep text and always on the tray row, and nowhere else.
     func cancelCapture(source: CancelSource) {
         guard state.phase == .recording else { return }
         let salvaged = salvagedStreamingTranscript()
@@ -2388,7 +2394,7 @@ final class DictationViewModel {
                 "Cancelled", icon: "xmark", detail: "", window: AppState.cancelledBeatDuration,
                 chime: false, target: .none)
         } else {
-            state.cancelledText = salvaged
+            state.cancelledSlot = CancelledSlot(text: salvaged, at: AppClock.now)
             state.cancelledAt = AppClock.now
         }
     }
@@ -2416,12 +2422,18 @@ final class DictationViewModel {
     /// and the undelivered band, with their own headline.
     func keepCancelledText() {
         guard let text = state.cancelledText else { return }
-        state.cancelledText = nil
         state.cancelledAt = nil
         copyToClipboard(text)
         state.undeliveredText = text
         state.undeliveredTitle = "Kept on the clipboard"
         state.undeliveredTranscriptAt = Date()
+    }
+
+    /// Copy on the tray row "Cancelled dictation, Copy": the slot's words go to the clipboard, the one
+    /// place they leave memory. The slot stays until its 10 minutes end.
+    func copyCancelledWords() {
+        guard let text = state.cancelledText else { return }
+        copyToClipboard(text)
     }
 
     /// Throw the session away: files nothing, plays no sound. Does nothing when no

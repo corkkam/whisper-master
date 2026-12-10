@@ -22,11 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// is chosen, or the chosen one collides with push-to-talk — a monitor for a key
     /// we would refuse to act on is a monitor that should not exist.
     private var agentHotkeyManager: HotkeyManager?
-    /// Swallows the Globe key while it is a hotkey (`reconcileFnKeyTap`). Nil when fn
-    /// is not a hotkey, Accessibility is off, or macOS refused it.
+    /// The one key tap (`reconcileFnKeyTap`): it swallows the Globe key while it is a hotkey and
+    /// consumes Esc for a cancel (`EscapeCancel`). Nil when Accessibility is off or macOS refused it.
     private var fnKeyTap: FnKeyTap?
     /// `(wantsFn, trusted)` the tap was last reconciled for, packed into two bits.
     private var appliedFnTapKey: Int?
+    /// Whether the tray's "Cancelled dictation, Copy" row is in the Recent Transcripts submenu.
+    private var renderedCancelledRow = false
     /// System uptime before which a refused tap is not tried again.
     private var fnTapRetryAt: TimeInterval = 0
     /// The key `agentHotkeyManager` is currently installed for, so the reconcile on
@@ -1232,16 +1234,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pasteLastItem?.title = "Paste Last Transcript"
         }
 
-        historyMenuItem.isEnabled = !entries.isEmpty
-        guard currentIDs != renderedHistoryIDs else { return }
+        // The row for the cancelled words (`AppState.cancelledSlot`) shows no words and goes at 10 minutes.
+        let cancelledRow = viewModel.state.cancelledTrayRowTitle
+        historyMenuItem.isEnabled = !entries.isEmpty || cancelledRow != nil
+        guard currentIDs != renderedHistoryIDs || (cancelledRow != nil) != renderedCancelledRow else { return }
         renderedHistoryIDs = currentIDs
+        renderedCancelledRow = cancelledRow != nil
 
         historyMenu.removeAllItems()
 
+        if let cancelledRow {
+            let item = NSMenuItem(title: cancelledRow, action: #selector(copyCancelledDictation), keyEquivalent: "")
+            item.target = self
+            historyMenu.addItem(item)
+            if !entries.isEmpty { historyMenu.addItem(.separator()) }
+        }
+
         if entries.isEmpty {
-            let empty = NSMenuItem(title: "No transcripts yet", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            historyMenu.addItem(empty)
+            if cancelledRow == nil {
+                let empty = NSMenuItem(title: "No transcripts yet", action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                historyMenu.addItem(empty)
+            }
             return
         }
 
@@ -1528,8 +1542,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bluetoothInputMonitor?.start()
     }
 
-    /// Hold the Globe key with `FnKeyTap` while fn is the push-to-talk key or the
-    /// coding-agent key, and not otherwise.
+    /// Keep the one `FnKeyTap` alive while Accessibility is granted, for any push-to-talk key: it
+    /// consumes Esc for a cancel (`EscapeCancel`). It holds the Globe key only while fn is the
+    /// push-to-talk key or the coding-agent key, and not otherwise.
     ///
     /// Without it the monitors only observe `flagsChanged`, so macOS acts on the
     /// Globe key too (emoji picker, input-source switch, Apple's dictation), and the
@@ -1545,35 +1560,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trusted = permissionsManager.accessibilityGranted()
         let key = (wantsFn ? 1 : 0) | (trusted ? 2 : 0)
         let uptime = ProcessInfo.processInfo.systemUptime
-        let retry = key == appliedFnTapKey && fnKeyTap == nil && wantsFn && trusted && uptime >= fnTapRetryAt
+        let retry = key == appliedFnTapKey && fnKeyTap == nil && trusted && uptime >= fnTapRetryAt
         if key != appliedFnTapKey || retry {
             appliedFnTapKey = key
             fnKeyTap?.stop()
             fnKeyTap = nil
-            if !wantsFn {
-                viewModel.setFnKeyTapStatus(.notNeeded)
-            } else if !trusted {
-                viewModel.setFnKeyTapStatus(.needsAccessibility)
+            // The status is about the Globe key, so a tap that runs for Esc alone reads notNeeded.
+            if !trusted {
+                viewModel.setFnKeyTapStatus(wantsFn ? .needsAccessibility : .notNeeded)
             } else if let tap = FnKeyTap.start(
+                ownsFn: wantsFn,
                 onFlags: { [weak self] keyCode, flags, now, stamp in
                     self?.feedFlags(keyCode: keyCode, flags: flags, now: now, stamp: stamp)
                 },
-                onResumed: { [weak self] in self?.resyncFnState() }
+                onResumed: { [weak self] in self?.resyncFnState() },
+                onEscape: { [weak self] in self?.viewModel.cancelCapture(source: .escape) }
             ) {
                 fnKeyTap = tap
-                viewModel.setFnKeyTapStatus(.live)
-                Log.app.info("the Globe key tap is live")
+                viewModel.setFnKeyTapStatus(wantsFn ? .live : .notNeeded)
+                Log.app.info("the key tap is live (Globe key owned: \(wantsFn, privacy: .public))")
             } else {
-                viewModel.setFnKeyTapStatus(.failed)
+                viewModel.setFnKeyTapStatus(wantsFn ? .failed : .notNeeded)
                 fnTapRetryAt = uptime + 5
-                Log.app.error("macOS refused the Globe key tap although Accessibility is on")
+                Log.app.error("macOS refused the key tap although Accessibility is on")
             }
         }
+        syncEscapeCancel()
         // A release the tap never delivered (it was off, or the callback was cut)
         // would leave a hold-to-talk recording open, so while one runs, check the
         // keyboard itself. A no-op when fn is down, or when the handlers already
         // saw the release.
         if wantsFn, fnKeyTap != nil, state.phase == .recording { resyncFnState() }
+    }
+
+    /// Hand the tap the Esc rule's inputs (`EscapeCancel.armed`). It runs on each `phase` or latch change
+    /// (`AppState.captureInputsChanged`), on each push-to-talk event and on the 0.5 s tick. The tap also
+    /// needs the key's bit in the Esc event itself, so a flag that lags a release consumes nothing.
+    private func syncEscapeCancel() {
+        guard let fnKeyTap else { return }
+        let state = viewModel.state
+        fnKeyTap.setEscapeCancel(
+            armed: EscapeCancel.armed(
+                phase: state.phase, keyDown: hotkeyManager?.isKeyDown ?? false,
+                handsFree: state.handsFreeActive, holdToTalk: state.holdToTalkEnabled),
+            modifierBit: state.hotkey.modifierBit)
     }
 
     /// The tap's events and the resync both end here: every consumer of modifier keys.
@@ -1610,6 +1640,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             holdToTalk: { [weak self] in self?.viewModel.state.holdToTalkEnabled ?? true }
         ) { [weak self] event in
             guard let self else { return }
+            // The key's state moved, so the Esc rule's flag does too (`syncEscapeCancel`).
+            defer { self.syncEscapeCancel() }
             switch event {
             case .start:
                 // Dictation needs no account (owner decision D2, 2026-11-27), so a
@@ -1628,6 +1660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.viewModel.handleHotkeyToggle()
             }
         }
+        viewModel.state.captureInputsChanged = { [weak self] in self?.syncEscapeCancel() }
         viewModel.hotkeyGestureReset = { [weak self] in
             self?.hotkeyManager?.resetGesture()
         }
@@ -1684,7 +1717,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Esc dismisses whatever agent band is up — the reply, the glance, the
         // working row. Observation, not consumption: a global monitor cannot
         // swallow the key, and does not need to; the band closing is the whole
-        // effect. (Only the fn key is consumed, by `FnKeyTap`; nothing swallows Esc.) The turn itself keeps running server-side (the stop button on
+        // effect. (The one tap, `FnKeyTap`, consumes fn, and Esc only while the push-to-talk key is
+        // held in a recording; a consumed Esc never reaches these monitors.) The turn itself keeps running server-side (the stop button on
         // the working row is what interrupts).
         //
         // The assistant is asked first (`handleAssistantEscape`): it denies a waiting
@@ -1945,6 +1979,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func copyLastToClipboard() {
         guard let first = viewModel.state.history.first else { return }
         viewModel.copyToClipboard(first.text)
+    }
+
+    @objc
+    private func copyCancelledDictation() {
+        viewModel.copyCancelledWords()
     }
 
     @objc

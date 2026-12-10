@@ -237,7 +237,12 @@ final class AppState {
     /// True while a double-tap has latched the running dictation open, so it keeps
     /// listening with the key released. Transient (never persisted); set by the
     /// view model, cleared whenever a recording starts or stops.
-    var handsFreeActive: Bool = false
+    var handsFreeActive: Bool = false {
+        didSet { if handsFreeActive != oldValue { captureInputsChanged?() } }
+    }
+    /// Runs on the main actor when `phase` or `handsFreeActive` changes. `AppDelegate` hands it to the
+    /// Esc rule, whose flag must follow the phase at once, not on the next 0.5 s tick.
+    @ObservationIgnored var captureInputsChanged: (() -> Void)?
     var autoPasteEnabled: Bool = true {
         didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Self.autoPasteDefaultsKey) }
     }
@@ -246,7 +251,9 @@ final class AppState {
     }
     /// Not persisted yet: no Settings control reaches it, and the snapshot renderer sets it.
     var hidePillWhenIdle: Bool = true
-    var phase: RecordingPhase = .idle
+    var phase: RecordingPhase = .idle {
+        didSet { if phase != oldValue { captureInputsChanged?() } }
+    }
     var download: ModelDownloadSnapshot?
     /// True while the system default audio input is a Bluetooth device (set by
     /// `BluetoothInputMonitor`). Such a mic forces the headset into low-quality
@@ -361,10 +368,17 @@ final class AppState {
     /// The headline of the undelivered band when it is not "Nowhere to type that" ("Dictation
     /// failed", "Kept on the clipboard"). Set with the text, cleared at the start of every session.
     var undeliveredTitle: String?
-    /// The words of a dictation the x cancelled, on the Cancelled band with Keep text for
-    /// `cancelledWindow`. Transient and never persisted. Cleared at 6 s and at the next dictation.
-    var cancelledText: String?
+    /// The words of the last cancelled dictation (the x or Esc): one in-memory slot for
+    /// `CancelledSlot.lifetime` (10 minutes). Transient and never persisted. The next cancel replaces
+    /// it, and `holdTimedBanners` empties it when it expires.
+    var cancelledSlot: CancelledSlot?
+    /// The slot's words while it lives. The Cancelled band and the tray row read this.
+    var cancelledText: String? { cancelledSlot?.words(at: AppClock.now) }
+    /// The Cancelled band's own clock (`cancelledWindow`, 6 s). Cleared at 6 s and at the next
+    /// dictation, and the words stay in the slot.
     var cancelledAt: Date?
+    /// The tray row that copies the slot, while the slot lives. It names no words.
+    var cancelledTrayRowTitle: String? { cancelledText == nil ? nil : "Cancelled dictation, Copy" }
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another
