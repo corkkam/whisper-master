@@ -71,7 +71,16 @@ echo ">> Building $SCHEME ($CONFIG) with xcodebuild"
 # they reach the on-disk log or the console — the analytics credentials must not
 # land in build/xcodebuild-$CONFIG.log. `sed` sits after xcodebuild in the pipe,
 # so PIPESTATUS[0] is still xcodebuild's real exit code.
+#
+# xcodebuild also prints the whole environment of a failed build command, and
+# release.sh (CI) and .env (local) export the release secrets. On 2026-12-09 that
+# put the R2 keys and the Sparkle private key in plain text in the runner's log.
+# So xcodebuild runs without the secrets it does not use (`env -u`), and the sed
+# masks any NAME=value whose name holds KEY, SECRET, TOKEN, ISSUER or PASSWORD.
 set +e
+env -u R2_ACCESS_KEY_ID -u R2_SECRET_ACCESS_KEY -u SPARKLE_ED_PRIVATE_KEY \
+    -u NOTARY_KEY_ID -u NOTARY_ISSUER -u NOTARY_KEY_P8 \
+    -u POSTHOG_CLI_API_KEY -u EVAL_INGEST_TOKEN \
 xcodebuild \
     -project WhisperMaster.xcodeproj \
     -scheme "$SCHEME" \
@@ -87,7 +96,7 @@ xcodebuild \
     GA_API_SECRET="${GA_API_SECRET:-}" \
     ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} \
     ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} \
-    clean build 2>&1 | sed -E 's/(GA_API_SECRET|POSTHOG_API_KEY)=[^ ]*/\1=***/g' | tee "$BUILD_LOG" | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)|Build Timing Summary|\| [0-9.]+ seconds"
+    clean build 2>&1 | sed -E "s/([A-Z0-9_]*(KEY|SECRET|TOKEN|ISSUER|PASSWORD)[A-Z0-9_]*)=[^ ']*/\1=***/g" | tee "$BUILD_LOG" | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)|Build Timing Summary|\| [0-9.]+ seconds"
 # PIPESTATUS[0] is xcodebuild's real exit code. (Do NOT append `|| true` to the
 # pipeline — that runs a new command and resets PIPESTATUS, masking failures.)
 xc_status=${PIPESTATUS[0]}
