@@ -1081,6 +1081,18 @@ enum SnapshotMode {
             seedOverdueReminder(s)
             s.now.seed(events: [])
         }
+        // The dot was clicked: the stop band, under the dot's own row. The dot stays in the top row.
+        renderPill(dir, name: "pill-16m-capture-stop-band") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 12)
+            s.meetingStopAt = snapshotNow
+        }
+        // The longest title: "1h 12m".
+        renderPill(dir, name: "pill-16n-capture-stop-band-hours") { s in
+            s.phase = .idle
+            seedCapture(s, minutes: 72)
+            s.meetingStopAt = snapshotNow
+        }
         // A dictation inside the meeting: the minutes lead, the state word is the chip.
         renderPill(dir, name: "pill-16b-capture-while-dictating") { s in
             s.phase = .recording

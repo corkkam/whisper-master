@@ -25,6 +25,7 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   wires it to `startMeetingNotes()`, which enforces `AccountFeature.assistant` and
   shows "Sign in to take meeting notes". A new button calls `requestNotes()`. It
   never calls the session directly.
+- **The notch stops a meeting in two steps.** A click on the leading dot opens the stop band, and "Stop and save notes" calls `stopNotes()` (`AppState.stopMeetingFromNotch`). "Show live notes" calls `showLiveWindow()`. The dot is there until `session.stop` returns, because it reads `holdsCapture`. Rules, and the click test that is still open on hardware: `UI/CLAUDE.md`.
 - **`MeetingController.holdsCapture` is what the notch and the tray read, not `isRecording`.**
   It is `session != nil || captureClosing > 0`. `stopNotes()` raises `captureClosing` in the
   same step that clears `session` and lowers it right after `session.stop(noteID:)` returns,

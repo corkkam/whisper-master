@@ -2,8 +2,8 @@
 component: UI
 owner: c-ui
 interface_version: 1
-last_verified: 2026-12-04
-verified_by: cd whisper-master && swift test --filter NotchHoverGestureTests --filter "NotchSurfaceLayout|NotchQuickActions|ApprovalCopy|NotchAgentPanel|OnboardingCopy|ReleaseChannel|NotchCaptureMarks|NotchBand|MeetingNoteView|MeetingListModel|NoteAudioPlayer"
+last_verified: 2026-12-10
+verified_by: cd whisper-master && swift test --filter NotchHoverGestureTests --filter "Notch(SurfaceLayout|QuickActions|AgentPanel|CaptureMarks|Band|MeetingStop)|ApprovalCopy|OnboardingCopy|ReleaseChannel|MeetingNoteView|MeetingListModel|NoteAudioPlayer"
 ---
 # UI interface
 
@@ -16,7 +16,7 @@ All SwiftUI and AppKit views: the design tokens, the main window, and the notch 
 ## Entry points
 
 - Tokens: `Theme` (colors, `Space`, `Shadow`, `Motion`, `Notch`, `Sticky`), `Typography`, `BrandFont.registerAll()`, `BrandAsset`, `BrandLogo`. Surface modifiers: `.glassCard()`, `.glassTile()`, `.glassPanel()`, `.card()`.
-- Dictation notch: `DictationPillWindow` (`show()`, `hide()`, `setInteractive(_:)`), `DictationPillContent`, `DictationStatusView`, `NotchActivity.resolve(from:)`, `NotchBand`, `NotchGeometry`, `NotchSurfaceWidth`, `NotchSurfaceLayout`, `NotchBannerRow`, `NotchCaptureMarks`, `NotchApprovalBanner.thickness(for:banner:)`, `PointerScreen.current()`.
+- Dictation notch: `DictationPillWindow` (`show()`, `hide()`, `setInteractive(_:)`), `DictationPillContent`, `DictationStatusView`, `NotchActivity.resolve(from:)`, `NotchBand`, `NotchGeometry`, `NotchSurfaceWidth`, `NotchSurfaceLayout`, `NotchBannerRow`, `NotchCaptureMarks`, `NotchMeetingStopBanner`, `NotchApprovalBanner.thickness(for:banner:)`, `PointerScreen.current()`.
 - `Components/`: the button ladder `.primaryButton()` to `.destructiveButton()`, `.iconButton()`, `.onDarkSurface()`. Cursor bridges `.pointerCursor()`, `.iBeamCursor()`, `.nativeTooltip()`. Also `SecretField`.
 - `Settings/`: `SettingsView` and `SettingsSection` host each `*SettingsView` page. Shared pieces: `SettingsCard`, `SettingsRow`, `StatTile`, `Chip`, `RowTag`, `ThemeToggle`.
 - `QuickActions/`: `NotchQuickActionsWindow` (`start()`, `stop()`, `suspend()`, `resume()`, `dismiss()`), `NotchQuickActionsModel`, `NotchConnectorLinks.isOpenable(_:)`.
@@ -28,7 +28,7 @@ All SwiftUI and AppKit views: the design tokens, the main window, and the notch 
 
 ## Inputs and outputs
 
-- In: `AppState` and its stores (notes, connectors, usage, agents), plus injected closures.
+- In: `AppState`, its stores and injected closures.
 - Out: window and panel state, and user actions through closures.
 - Snapshot mode (`WM_SNAPSHOT=<dir>`, Debug only) renders every surface with no live service.
 
@@ -38,7 +38,7 @@ All SwiftUI and AppKit views: the design tokens, the main window, and the notch 
 - The panel is sized once. A new banner height feeds `maxBandThickness`.
 - A band is one `NotchBand` case and one row. Passive parts and a `NotchTapTarget.none` band take no click.
 - `extraWing` must not read `ambientSlot` (stack overflow).
-- A capture session always shows on the notch. Marks take no clicks.
+- A capture session always shows on the notch. Only the 28pt meeting dot takes a click.
 - The hover band shows only while open. Hover is polled at 0.06 s. Tabs switch on click only.
 - Pinned-tab links need `isOpenable` and a re-check before `NSWorkspace.open`.
 - Onboarding strings live in `OnboardingCopy`.
@@ -53,13 +53,13 @@ All SwiftUI and AppKit views: the design tokens, the main window, and the notch 
 - Ember is the user. Signal is the machine. Never swap them.
 - `DictationPillContent` resolves one `NotchActivity` and one transcript wrap, and hands them down.
 - A wider banner than `panelSize` clips inside its own window.
-- The Crew rail is `AgentRailPanel`. `AppDelegate.reconcileCrewRail()` feeds it from `CrewAgents`, dev builds only.
+- The Crew rail (`AgentRailPanel`) is fed by `AppDelegate.reconcileCrewRail()`, dev builds only.
 
 ## Do not
 
 - Do not use raw hex or a bare `.buttonStyle(.plain)`. Use `Theme` tokens and the button ladder.
 - Do not put two `.primaryButton()` in one view. Add a `ButtonRung`, not a new `ButtonStyle`.
-- Do not add a mode-aware color token. Do not add a dark mode.
+- Do not add a mode-aware color token or a dark mode.
 - Do not show the live transcript in the dictation band.
 - Do not cut or refuse approval text for length.
 - Do not add or remove the onboarding band `TimelineView`.

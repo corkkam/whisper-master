@@ -77,6 +77,11 @@ final class NotchBandTests: XCTestCase {
                     question: "Ship it?", lastResult: "")
                 $0.agents.crewRuns.showLast()
             },
+            // The dot was clicked, so the band is open. A capture has to exist for the band to show.
+            Rung(name: "meeting stop", band: .meetingStop) {
+                $0.meetings.seedSessionForSnapshot(self.capture)
+                $0.meetingStopAt = AppClock.now
+            },
             Rung(name: "draft", band: .draft) {
                 $0.agentDraft = AgentDraft(
                     kind: .insertText, text: "Hi",
@@ -262,6 +267,7 @@ final class NotchBandTests: XCTestCase {
         "agent ask": "band wide clicks occupied expanded",
         "agent ask from Shed": "band wide clicks occupied expanded",
         "agent ask from Crew": "band wide clicks occupied expanded",
+        "meeting stop": "band wide clicks occupied expanded",
         "draft": "band wide clicks occupied expanded",
         "agent glance": "band wide clicks occupied expanded",
         "agent working": "row wide clicks occupied expanded",
@@ -293,7 +299,8 @@ final class NotchBandTests: XCTestCase {
         "Shed working": "row wide expanded",
         "day item with a control": "row wide clicks expanded",
         "day item without a control": "row wide expanded",
-        "capture at rest": "row glyph expanded",
+        // The dot is the one click target of the row (the window takes the click, the black fill does not).
+        "capture at rest": "row glyph clicks expanded",
         "idle": "row wide",
     ]
 
@@ -383,6 +390,123 @@ final class NotchBandTests: XCTestCase {
         XCTAssertEqual(s.notchBand, .agentAsk)
         XCTAssertTrue(s.notchBand.isInteractive(in: s))
         XCTAssertTrue(s.notchIsOccupied)
+    }
+
+    // MARK: - The meeting stop band
+
+    func testTheMeetingStopBandSitsDirectlyBelowTheTwoConsentCards() {
+        let ladder = NotchBand.allCases
+        XCTAssertEqual(ladder.firstIndex(of: .meetingStop), ladder.firstIndex(of: .agentAsk)! + 1)
+        XCTAssertEqual(ladder.firstIndex(of: .agentAsk), ladder.firstIndex(of: .approval)! + 1)
+        for card in ["approval", "agent ask", "agent ask from Shed", "agent ask from Crew"] {
+            XCTAssertNotEqual(state(["meeting stop", card]).notchBand, .meetingStop, card)
+            XCTAssertNotEqual(state([card, "meeting stop"]).notchBand, .meetingStop, card)
+        }
+        for below in ["draft", "agent glance", "agent reply", "due reminder", "confirmation", "learned word"] {
+            XCTAssertEqual(state(["meeting stop", below]).notchBand, .meetingStop, below)
+        }
+    }
+
+    /// A dictation keeps the bar: the band yields to it and shows again when it ends.
+    func testTheMeetingStopBandYieldsToADictation() {
+        let s = state(["meeting stop"])
+        s.phase = .recording
+        XCTAssertNotEqual(s.notchBand, .meetingStop)
+        XCTAssertEqual(s.notchBand, .listening)
+        s.phase = .idle
+        XCTAssertEqual(s.notchBand, .meetingStop)
+    }
+
+    func testTheMeetingStopBandNeedsACapture() {
+        let s = AppState()
+        s.meetingStopAt = AppClock.now
+        XCTAssertNotEqual(s.notchBand, .meetingStop)
+    }
+
+    /// The dot is a click target of the row while it can open the band: the window takes clicks,
+    /// and the band's own content (the black fill, the inert row parts) still does not.
+    func testTheDotTakesTheClickAndTheRestOfTheSurfaceDoesNot() {
+        let s = state(["capture at rest"])
+        XCTAssertEqual(s.notchBand, .captureOnly)
+        XCTAssertTrue(s.canShowMeetingStop)
+        XCTAssertTrue(s.notchBand.isInteractive(in: s))
+        XCTAssertTrue(s.notchWindowTakesClicks)
+        XCTAssertFalse(s.notchBand.contentTakesClicks(in: s), "the view hit-tests the band's content without the dot")
+        XCTAssertFalse(AppState().notchWindowTakesClicks, "no capture, no dot, a click-through window")
+    }
+
+    /// The window follows the dot on any band that lets it open the band.
+    func testAnyBandBesideTheDotLeavesTheWindowTakingItsClick() {
+        var seen = 0
+        for rung in rungs {
+            let s = AppState()
+            rung.apply(s)
+            s.meetings.seedSessionForSnapshot(capture)
+            guard s.canShowMeetingStop else { continue }
+            seen += 1
+            XCTAssertTrue(s.notchWindowTakesClicks, rung.name)
+            XCTAssertTrue(s.notchBand.isInteractive(in: s), rung.name)
+        }
+        XCTAssertGreaterThan(seen, 10)
+    }
+
+    /// Where the click cannot open the band, the dot is not a target: the menu bar keeps its click.
+    func testTheDotIsNotATargetWhereItCannotOpenTheBand() {
+        for (names, why) in [(["capture at rest", "approval"], "a consent card"),
+                             (["capture at rest", "agent ask"], "an agent ask"),
+                             (["capture at rest", "listening"], "a dictation")] {
+            let s = state(names)
+            XCTAssertFalse(s.canShowMeetingStop, why)
+            s.toggleMeetingStop()
+            XCTAssertNil(s.meetingStopAt, "\(why): the click is not queued")
+        }
+        XCTAssertFalse(state(["capture at rest", "listening"]).notchWindowTakesClicks)
+    }
+
+    func testAClickOnTheDotOpensTheBandAndASecondClickClosesIt() {
+        let s = state(["capture at rest"])
+        s.toggleMeetingStop()
+        XCTAssertEqual(s.notchBand, .meetingStop)
+        s.toggleMeetingStop()
+        XCTAssertEqual(s.notchBand, .captureOnly)
+        XCTAssertNil(s.meetingStopAt)
+    }
+
+    /// Closed at 8 s on the 0.5 s tick, by the one hold rule, with no timer of its own.
+    func testTheMeetingStopBandClosesAtEightSeconds() {
+        XCTAssertEqual(AppState.meetingStopWindow, 8)
+        XCTAssertTrue(AppState.timedBanners.contains { $0.band == .meetingStop })
+        let s = state(["meeting stop"])
+        tick(s, from: 0.5, to: 7.5)
+        XCTAssertEqual(s.notchBand, .meetingStop)
+        tick(s, from: 8, to: 8)
+        XCTAssertNotEqual(s.notchBand, .meetingStop)
+        XCTAssertNil(s.meetingStopAt)
+    }
+
+    /// A short dictation does not eat the 8 s: the band comes back with its full time.
+    func testAMeetingStopBandThatADictationHidesKeepsItsClock() {
+        let s = state(["meeting stop"])
+        s.phase = .recording
+        tick(s, from: 0, to: 2)
+        s.phase = .idle
+        XCTAssertEqual(s.notchBand, .meetingStop)
+        tick(s, from: 2.5, to: 9.5)
+        XCTAssertEqual(s.notchBand, .meetingStop)
+        tick(s, from: 10, to: 10)
+        XCTAssertNil(s.meetingStopAt)
+    }
+
+    /// The band was asked for with one click. Hidden for more than 3 s it is not a question any more.
+    func testAMeetingStopBandHiddenForMoreThanThreeSecondsIsDropped() {
+        let s = state(["meeting stop"])
+        s.phase = .recording
+        tick(s, from: 0, to: 3)
+        XCTAssertNotNil(s.meetingStopAt)
+        tick(s, from: 3.5, to: 3.5)
+        XCTAssertNil(s.meetingStopAt)
+        s.phase = .idle
+        XCTAssertNotEqual(s.notchBand, .meetingStop)
     }
 
     // MARK: - Timing

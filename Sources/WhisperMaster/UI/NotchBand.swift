@@ -14,9 +14,12 @@ import Foundation
 ///
 /// A Crew ask is part of `agentAsk`: `AppState.shouldShowAgentAsk` reads `activeAsk`, which holds
 /// a coding-agent, a Shed or a Crew card.
+///
+/// `meetingStop` is the one banner that a click raises, on the meeting dot (`NotchCaptureMarks`). It
+/// sits directly below the two consent cards, because those have a caller suspended behind them.
 enum NotchBand: CaseIterable {
     // Banners.
-    case approval, agentAsk, draft, agentGlance, agentWorking, agentReply
+    case approval, agentAsk, meetingStop, draft, agentGlance, agentWorking, agentReply
     case dueReminder, commandConfirmation, daySummary, cancelled, undelivered
     case agentNudge, learned, cleanupReady, meeting, bluetooth, reminder
     // The dictation line, in the order of `NotchActivity.resolve`.
@@ -89,6 +92,9 @@ extension NotchBand {
         // whatever menu-bar item sits behind the band.
         case .agentWorking:
             Self.banner(form: .row, width: .wide, clicks: .always)
+        // A title and two buttons on one line. The banner width cannot hold them.
+        case .meetingStop:
+            Self.banner(width: .wide, clicks: .always)
         // The nudge is a pointer to another session, so it has to be tappable.
         case .dueReminder, .cancelled, .undelivered, .agentNudge, .meeting, .bluetooth:
             Self.banner(clicks: .always)
@@ -146,6 +152,7 @@ extension NotchBand {
         switch self {
         case .approval: state.approvals.pending != nil
         case .agentAsk: state.shouldShowAgentAsk
+        case .meetingStop: state.shouldShowMeetingStop
         case .draft: state.shouldShowAgentDraft
         case .agentGlance: state.shouldShowAgentGlance
         case .agentWorking: state.shouldShowAgentWorking
@@ -201,9 +208,18 @@ extension NotchBand {
             ? .row : row.form
     }
 
-    /// Whether the band itself takes a click, or the day item's control sits in the row it draws.
+    /// Whether the window takes a click: the band's own content does, or the day item's control sits
+    /// in the row it draws, or the meeting dot can open the stop band.
     @MainActor
     func isInteractive(in state: AppState) -> Bool {
+        contentTakesClicks(in: state) || state.canShowMeetingStop
+    }
+
+    /// The same answer without the dot. The view hit-tests its content with this, so a dot that takes a
+    /// click does not make the black fill, or a banner that has no control, take one. The dot has its own
+    /// target over the surface (`NotchMeetingDotTarget`).
+    @MainActor
+    func contentTakesClicks(in state: AppState) -> Bool {
         let own: Bool = switch row.clicks {
         case .always: true
         case .never: false
@@ -277,6 +293,43 @@ extension AppState {
             || NotchBand.Exception.windowOnly.contains { $0.applies(in: self) }
     }
 
+    /// Whether a click on the meeting dot can open the stop band: a capture exists, no dictation holds
+    /// the bar, and neither consent card is up. The window takes the dot's click only while this holds,
+    /// so a click the band could not answer falls through to the menu bar.
+    var canShowMeetingStop: Bool {
+        meetings.holdsCapture && phase == .idle && approvals.pending == nil && !shouldShowAgentAsk
+    }
+
+    /// The stop band is open and within its 8 s.
+    var shouldShowMeetingStop: Bool {
+        guard let at = meetingStopAt else { return false }
+        return canShowMeetingStop && AppClock.now.timeIntervalSince(at) < Self.meetingStopWindow
+    }
+
+    /// A click on the dot: the band opens, and a second click closes it. A click the band cannot answer
+    /// is dropped, not queued, so it cannot open the band later.
+    func toggleMeetingStop() {
+        if notchBand == .meetingStop {
+            closeMeetingStop()
+        } else if canShowMeetingStop {
+            meetingStopAt = AppClock.now
+        }
+    }
+
+    func closeMeetingStop() { meetingStopAt = nil }
+
+    /// "Stop and save notes": closes the band, then the one stop (`MeetingController.stopNotes`).
+    func stopMeetingFromNotch() {
+        closeMeetingStop()
+        meetings.stopNotes()
+    }
+
+    /// "Show live notes": closes the band, then the existing live window path.
+    func showLiveNotesFromNotch() {
+        closeMeetingStop()
+        meetings.showLiveWindow()
+    }
+
     /// A banner on a clock: its `at` stamp, its window, how long it may wait hidden, and what
     /// ends it.
     struct TimedBanner {
@@ -314,6 +367,11 @@ extension AppState {
                     dropAfter: nil) {
             $0.cancelledText = nil
             $0.cancelledAt = nil
+        },
+        // One click asked for it. A dictation that hides it for more than 3 s has answered the question.
+        TimedBanner(band: .meetingStop, at: \.meetingStopAt, window: { _ in AppState.meetingStopWindow },
+                    dropAfter: 3) {
+            $0.meetingStopAt = nil
         },
     ]
 

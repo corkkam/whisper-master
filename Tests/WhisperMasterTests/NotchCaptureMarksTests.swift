@@ -159,6 +159,33 @@ final class NotchCaptureMarksTests: XCTestCase {
         }
     }
 
+    // MARK: - The dot's click target
+
+    /// The dot is the one mark that takes a click, and its target is 28pt square, centred on the dot.
+    func testTheDotTargetIs28ptAndCentredOnTheDot() {
+        XCTAssertEqual(NotchCaptureMarks.hitTarget, 28)
+        XCTAssertEqual(NotchCaptureMarks.hitTarget, NotchButton.hitTarget, "the same target as the x on the bar")
+        for surface in [NotchSurfaceWidth.glyph, .banner, .wide] {
+            let inset = NotchCaptureMarks.leadingInset(surface: surface, layout: layout)
+            let leading = NotchCaptureMarks.dotTargetLeading(surface: surface, layout: layout)
+            XCTAssertEqual(leading + NotchCaptureMarks.hitTarget / 2, inset + NotchCaptureMarks.dot / 2,
+                           accuracy: 0.01, "\(surface)")
+            XCTAssertGreaterThanOrEqual(leading, 0, "\(surface): the target starts inside the surface")
+        }
+    }
+
+    /// Beyond the badge, the target stays in its wing, out of the housing.
+    func testTheDotTargetStaysOutOfTheHousingBeyondTheBadge() {
+        for geometry in [NotchGeometry(notchWidth: 200, notchHeight: 37.5, screenWidth: 1512),
+                         NotchGeometry(notchWidth: 180, notchHeight: 32, screenWidth: 1440)] {
+            for surface in [NotchSurfaceWidth.banner, .wide] {
+                let wing = (layout.surfaceWidth(for: geometry, surface) - geometry.notchWidth) / 2
+                let leading = NotchCaptureMarks.dotTargetLeading(surface: surface, layout: layout)
+                XCTAssertLessThanOrEqual(leading + NotchCaptureMarks.hitTarget, wing, "\(surface)")
+            }
+        }
+    }
+
     // MARK: - Where it sits
 
     private func overlaps(_ a: CGRect, _ b: CGRect) -> Bool { a.intersects(b) }

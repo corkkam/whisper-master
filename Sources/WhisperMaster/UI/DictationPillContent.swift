@@ -87,6 +87,11 @@ struct DictationPillContent: View {
     /// one denies itself on a timeout, so it is the one that must not wait.
     private var showAgentAsk: Bool { notchBand == .agentAsk }
 
+    /// The stop band that a click on the meeting dot opened (`NotchMeetingStopBanner`). Directly below the
+    /// two cards that have a caller suspended behind them: the person asked for it, so it outranks the
+    /// bands that only inform.
+    private var showMeetingStop: Bool { notchBand == .meetingStop }
+
     /// The surface the user opened with a tap of the agent key: the session list, or
     /// one session's tail once they went in.
     private var showAgentGlance: Bool { notchBand == .agentGlance }
@@ -308,7 +313,7 @@ struct DictationPillContent: View {
         if showAgentNudge { return layout.commandConfirmationThickness }
         if showLearned { return layout.learnedThickness }
         if showCleanupReady { return layout.cleanupReadyThickness }
-        if showMeeting || showBanner { return layout.bannerThickness }
+        if showMeeting || showBanner || showMeetingStop { return layout.bannerThickness }
         if showReminder { return layout.reminderThickness }
         if showsReadyNotice { return layout.reminderThickness }
         if isFailed { return layout.failedThickness }
@@ -590,8 +595,17 @@ struct DictationPillContent: View {
         .opacity(isExpanded ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Only the bands that take a click are hittable (`NotchBand.row.clicks`), plus the day
-        // item's control while its row is drawn. The dictation line stays click-through.
-        .allowsHitTesting(notchBand.isInteractive(in: state))
+        // item's control while its row is drawn. The dictation line stays click-through. The meeting
+        // dot is not in this answer: the window takes its click (`NotchBand.isInteractive`), and its
+        // own target is the overlay below, outside this modifier, so the fill stays click-through.
+        .allowsHitTesting(notchBand.contentTakesClicks(in: state))
+        .overlay(alignment: .top) {
+            if isExpanded, state.canShowMeetingStop {
+                NotchMeetingDotTarget(
+                    surfaceWidth: surfaceWidth, surface: surfaceKind, geometry: geometry, layout: layout
+                ) { state.toggleMeetingStop() }
+            }
+        }
         // Appear *instantly* (no animation when expanding), animate only the
         // retract. A spring on the way in read as "the notch appears late" even
         // though the state flips synchronously on key-press. Banners (below) keep
@@ -617,6 +631,7 @@ struct DictationPillContent: View {
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.quick), value: state.isSpeakingAnswer)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showApproval)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showAgentAsk)
+        .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showMeetingStop)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showDraft)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showAgentGlance)
         .animation(Theme.Motion.respecting(reduceMotion, Theme.Motion.appear), value: showAgentWorking)
@@ -659,6 +674,11 @@ struct DictationPillContent: View {
                 onSelectMode: { state.agents.setMode($0) },
                 onOpenShed: ask.isShedChoice && !state.agents.askIsFromCrew
                     ? { state.agents.shed.openFullSession(ask.requestID) } : nil)
+        } else if showMeetingStop, let since = state.meetings.captureStartedAt {
+            NotchMeetingStopBanner(
+                since: since,
+                onStop: { state.stopMeetingFromNotch() },
+                onShowLive: { state.showLiveNotesFromNotch() })
         } else if showDraft, let draft = state.agentDraft {
             NotchDraftBanner(draft: draft, bodyWidth: draftBodyWidth, onAction: onDraft)
         } else if showAgentWorking, let session = state.agents.openSession {

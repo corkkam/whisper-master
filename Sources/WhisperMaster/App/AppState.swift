@@ -137,6 +137,8 @@ final class AppState {
     static let cancelledWindow: TimeInterval = 6
     /// How long the bare "Cancelled" beat holds when the cancelled dictation had no words.
     static let cancelledBeatDuration: TimeInterval = 1.1
+    /// How long the meeting stop band stays open after a click on the dot. Counted only while it shows.
+    static let meetingStopWindow: TimeInterval = 8
     /// How long "Heard nothing" holds: it is news, not a question, and takes no tap.
     static let heardNothingDuration: TimeInterval = 2
     /// How long the "note saved / reminder set" confirmation stays in the notch
@@ -365,6 +367,9 @@ final class AppState {
     /// `cancelledWindow`. Transient and never persisted. Cleared at 6 s and at the next dictation.
     var cancelledText: String?
     var cancelledAt: Date?
+    /// When the dot was clicked to open the meeting stop band (`NotchBand.meetingStop`). Transient and
+    /// never persisted. Cleared at 8 s, on Escape, by a second click, and by either button.
+    var meetingStopAt: Date?
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another

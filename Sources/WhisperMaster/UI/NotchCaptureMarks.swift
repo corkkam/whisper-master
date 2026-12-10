@@ -18,8 +18,10 @@ import SwiftUI
 ///   coding-agent ask (a permission, a choice, a Crew ask). Only while `phase ==
 ///   .recording`, never for preparing, stopping or a failure.
 ///
-/// Neither mark ever takes a click, and neither is a reason for the window to become
-/// interactive. Both ignore `hidePillWhenIdle` and `nowSurfaceEnabled`.
+/// The trailing mark never takes a click. The leading dot does, in a 28pt target
+/// (`NotchMeetingDotTarget`) that opens the stop band (`NotchMeetingStopBanner`). The marks
+/// stay non-hittable themselves, and the target is a separate view over the surface. Both ignore
+/// `hidePillWhenIdle` and `nowSurfaceEnabled`.
 struct NotchCaptureMarks: View {
     struct Leading: Equatable { let since: Date }
     struct Trailing: Equatable { let label: String }
@@ -100,6 +102,14 @@ struct NotchCaptureMarks: View {
 
     static let dot: CGFloat = 8
     static let dotGap: CGFloat = 6
+    /// The click target of the dot, the same square as the x on the bar. The notchless row is 26pt
+    /// tall, so there the square runs 1pt past it, above and below.
+    static let hitTarget: CGFloat = NotchButton.hitTarget
+
+    /// Where the target starts in the leading wing: centred on the dot, and never left of the surface.
+    static func dotTargetLeading(surface: NotchSurfaceWidth, layout: NotchSurfaceLayout) -> CGFloat {
+        max(0, leadingInset(surface: surface, layout: layout) + dot / 2 - hitTarget / 2)
+    }
 
     /// Where the leading mark starts in its wing. The resting surface is the `.glyph`
     /// width, a wing of 34pt of which the shape's flare takes 12pt, so the dot is centred
@@ -177,6 +187,33 @@ private struct NotchCaptureMark: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(NotchCaptureMarks.spoken(minutes: minutes))
         }
+    }
+}
+
+/// The dot's click target: a clear 28pt square over the dot. `DictationPillContent` lays it over the
+/// surface outside the content's hit test, so it takes its click while the black fill and the rest of
+/// the band stay click-through. A click is `AppState.toggleMeetingStop`.
+struct NotchMeetingDotTarget: View {
+    let surfaceWidth: CGFloat
+    let surface: NotchSurfaceWidth
+    let geometry: NotchGeometry
+    let layout: NotchSurfaceLayout
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            // A clear fill is not hit-tested, so the shape says what the target is.
+            Color.clear
+                .frame(width: NotchCaptureMarks.hitTarget, height: NotchCaptureMarks.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .accessibilityLabel("Meeting notes options")
+        .accessibilityHint("Shows Stop and save notes, and Show live notes")
+        .padding(.leading, NotchCaptureMarks.dotTargetLeading(surface: surface, layout: layout))
+        // The row the marks are drawn in. Only the button is hittable, not this frame.
+        .frame(width: surfaceWidth, height: layout.rowThickness(for: geometry), alignment: .leading)
     }
 }
 
