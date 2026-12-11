@@ -18,7 +18,9 @@ on:
 
 concurrency:
   group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel only on a pull request. On dev and main a newer push arrives inside the
+  # ~55 min swift job, so cancelling left every dev run red with no finding.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
