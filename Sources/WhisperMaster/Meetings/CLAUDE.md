@@ -10,8 +10,8 @@ all start it.
 ## Flow
 
 `MeetingController` (on `AppState.meetings`, started once a user is signed in: meeting notes are the account's, `AccountFeature.assistant`) polls every 2 s:
-`AudioOutputActivity.runningInputBundleIDs()` -> `BrowserMeetingProbe` for browsers
--> `CallDetector` (pure, debounced) -> `prompt` -> `NotchMeetingPromptBanner`.
+`AudioOutputActivity.runningInputBundleIDs()` -> `BrowserMeetingProbe` for browsers,
+`CallWindowProbe` for native call apps -> `CallDetector` (pure, debounced) -> `prompt` -> `NotchMeetingPromptBanner`.
 "Take notes" -> `MeetingSession`: own `MicrophoneCaptureService` ("You") +
 `SystemAudioTap` ("Others") -> one `MeetingAudioStream` each (resample to 16 kHz,
 write to disk, own Parakeet transcriber) -> `MeetingTranscript`. Stop (button, tray,
@@ -53,6 +53,43 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   Safari plays from `com.apple.WebKit.GPU`, so its family is `com.apple.WebKit`, which has
   no windows. `BrowserMeetingProbe.windowOwner(ofFamily:)` maps it to `com.apple.Safari`
   for window titles.
+- **A Chromium browser says which tab holds the mic, and that tab decides** (2026-12-07,
+  the signal Wispr Flow uses). Chrome, Edge and Brave name a recording tab
+  "<title> - Microphone recording" (also "Camera and microphone recording"), on the tab
+  strip and on the window title. `BrowserMeetingProbe.micTabs` reads those names and
+  `MeetingAppCatalog.tabState` splits them; the result is `CallEvidence.micTabTitles`.
+  When a browser has a marked tab, `CallDetector.assess` reads only that tab: a meeting
+  title is a call even behind another tab; a calendar meeting
+  that is running makes any marked tab a call; a voice page (`voicePageTitles`: ChatGPT,
+  Google Docs voice typing, a mic test, matched as a whole first or last title segment) is
+  otherwise never a call, whatever plays; any other page still needs `playsAlone`. With no marked
+  tab (Safari, Firefox, Arc, a browser not in English, no Accessibility grant) the window
+  titles decide as before. **The probe reads the browser's own tab strip and stops at a
+  web area. It never sets `AXManualAccessibility`**: that write changes another app and is
+  the owner's call (`Input/SelectionReader.swift`). Wispr Flow reads the Meet page (a
+  "Leave" click, lobby or joined); how is not documented, and Anarlog reads call UIs
+  without setting the flag. So a Meet lobby is still offered as a call. *Not run on a real browser yet: the tab strip shape
+  (`AXTabGroup` holding `AXRadioButton`) is from Chrome's known layout and is unverified
+  here. The `call watch` line now ends with `tabs=N micTabs=M`, which shows it on the
+  first real call.* Browsers are not read at all while a call is being followed.
+- **A detected call ending does not stop the meeting at once.** After `endHold` (15 s off
+  the mic) the notch shows "Call ended · Saving the notes shortly" with Keep recording and
+  a stop button (`NotchMeetingStoppingBanner`, `stoppingCall`), and the poll stops the
+  meeting `stopCountdown` (20 s) later. The same app back on the mic in that time cancels
+  the stop (`.started` with the session's family), so a dropped connection or a quick
+  rejoin stays one note. Keep recording cancels it too, and the meeting then runs until
+  stopped by hand. The clock is held while the band cannot show (`holdBannerClocks`), and
+  no seconds are drawn. A sign-out clears a pending stop. A rejoin after the note is
+  filed is still a second note.
+- **The calendar title is taken from an event that is running or starts within 5 min**
+  (`calendarLead`), so a call joined early gets its title. An event that has not
+  started is a title only (`CallEvidence.calendarStartsLater`): it is not evidence that a
+  browser on the mic is a call.
+- **`showsPrompt`, `showsStopping` and `showsReady` read the observed property before the
+  clock.** `promptAt`, `stoppingAt` and `readyAt` are `@ObservationIgnored`. A guard that
+  met a nil clock first returned before reading `prompt`, so the idle notch tracked nothing
+  and never redrew: the offer was raised and logged, and nothing appeared (found on a real
+  Slack huddle, 2026-12-11).
 - **Detection logs, so a call that left no trace can be explained.** `start` writes the
   setting, the Accessibility grant and the Calendar permission. `apply()` logs every
   detector event at notice level before its guards, so a dropped call leaves a line. The
@@ -72,8 +109,28 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   recording 15 s into either and split one meeting into two notes. `CallDetector`
   keeps an active call going while any process of its family is on the mic
   (`holdsMic`).
+- **A native call app's own window says whether a call is joined** (2026-12-11, the
+  signal Wispr Flow and Anarlog use). `CallWindowProbe.inCall` walks the windows of Zoom,
+  Teams, Slack and Webex (`MeetingAppCatalog.callUIFamilies`) for a control only a joined
+  call shows (`isCallControl`): Zoom's `zm.meeting.window.main` or Leave / End meeting,
+  Teams' "Meeting controls" toolbar or Hang up, Slack's Leave / End huddle, Webex's
+  `callControl_end`. Rules from Anarlog (MIT), English labels, read-only, nothing set on the
+  other app. One `AXUIElementCopyMultipleAttributeValues` per element, breadth first, 3000
+  elements and 1.5 s per read, then "unknown". The answer is three-way
+  (`CallEvidence.inCall`: true, false, absent) and **only `true` is evidence on its own**:
+  it makes a Slack huddle a call with no sound, and keeps a followed call going while its
+  app is off the mic (muted). `false` counts only after `true` was seen for that call
+  (`CallDetector.callShown`): then the call ends `leftHold` (3 s) after its controls go,
+  not `endHold` (15 s). In another language nothing matches, so `false` there proves
+  nothing and the old rules decide. The read happens only where it changes the answer
+  (`MeetingController.readCallWindows`): each listed app on the mic before a call is
+  followed, and the followed app while it is off the mic; never an ignored app. So a call
+  offered in the lobby and joined later is not `callShown`, and an app that keeps the mic
+  after Leave is still followed (not read while on the mic). The `call watch` line ends
+  with `window=[Zoom=in call]`. *Run on a real Slack huddle on 2026-12-11 (offer in 4 s with nobody talking, ended 4 s
+  after Leave). Zoom, Teams and Webex are not run: their labels are Anarlog's.*
 - **Slack, WhatsApp and Telegram must also be playing audio to count**
-  (`MeetingAppCatalog.voiceMessageApps`). A voice message holds the mic for as long
+  (`MeetingAppCatalog.voiceMessageApps`), unless the call window shows a huddle (above). A voice message holds the mic for as long
   as the user talks, so no start hold separates it from a call; what does is that a
   call plays the other side. Output is read only when one of these is on the mic, or a
   browser is (below).
@@ -218,7 +275,7 @@ rewrites the note body (only past a word minimum, see "The notes pass" below).
   the "You" track, so the mix drifts after a route change.
 - No diarization inside "Others" (FluidAudio's diarizer is vendored, not wired).
 
-Tests: `CallDetectorTests`, `MeetingTranscriptTests`, `MeetingNotesGeneratorTests` (in
+Tests: `CallDetectorTests` (with `MicTabTests`, `CallWindowTests` and `MeetingStopCountdownTests` in the same file), `MeetingTranscriptTests`, `MeetingNotesGeneratorTests` (in
 `MeetingTranscriptTests.swift`), `MeetingNotesPolicyTests`, `MeetingCallSideTests`,
 `MeetingAudioMixTests`, `MeetingAudioRecorderTests`. Snapshots: `pill-12-meeting-detected`,
-`pill-12b-meeting-notes-saved`, `meeting-live`.
+`pill-12b-meeting-notes-saved`, `pill-12c-meeting-call-ended`, `meeting-live`.

@@ -264,6 +264,18 @@ enum SnapshotMode {
                 name: "Slack huddle", bundleFamily: "com.tinyspeck.slackmacgap",
                 calendarTitle: "Design review"))
         }
+        // The call app left the mic during a meeting: the stop is announced first.
+        var endedSession: MeetingSession?
+        renderPill(dir, name: "pill-12c-meeting-call-ended") { s in
+            s.phase = .idle
+            let session = MeetingSession(
+                call: DetectedCall(name: "Google Meet", bundleFamily: "com.google.Chrome",
+                                   calendarTitle: "Weekly sync"))
+            endedSession = session
+            s.meetings.seedSessionForSnapshot(session)
+            s.meetings.seedStoppingForSnapshot(call: "Google Meet")
+        }
+        endedSession?.discardForTermination()  // removes the temp folder its recorder made
         renderPill(dir, name: "pill-12b-meeting-notes-saved") { s in
             s.phase = .idle
             s.meetings.seedReadyForSnapshot(title: "Design review")

@@ -747,7 +747,9 @@ struct DictationPillContent: View {
         } else if showCleanupReady {
             NotchCleanupReadyBanner()
         } else if showMeeting {
-            if state.meetings.showsPrompt, let call = state.meetings.prompt {
+            if state.meetings.showsStopping {
+                NotchMeetingStoppingBanner(controller: state.meetings)
+            } else if state.meetings.showsPrompt, let call = state.meetings.prompt {
                 NotchMeetingPromptBanner(call: call, controller: state.meetings)
             } else {
                 NotchMeetingReadyBanner(title: state.meetings.readyNoteTitle ?? "")

@@ -1152,10 +1152,10 @@ final class AppState {
             && !shouldShowDueReminderBanner
     }
 
-    /// The meeting offer or the "notes saved" line. Idle only, so it never lands
+    /// The meeting offer, "call ended" or the "notes saved" line. Idle only, so it never lands
     /// on top of a dictation the user is in the middle of.
     var shouldShowMeetingBanner: Bool {
-        (meetings.showsPrompt || meetings.showsReady) && canShowMeetingBanner
+        (meetings.showsPrompt || meetings.showsStopping || meetings.showsReady) && canShowMeetingBanner
     }
 
     /// Whether the meeting band would be on screen if it had something to say:

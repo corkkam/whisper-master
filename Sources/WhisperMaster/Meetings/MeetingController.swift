@@ -30,10 +30,22 @@ final class MeetingController {
     @ObservationIgnored private(set) var readyAt: Date?
     /// Why the last start failed, shown in the live window and Settings.
     private(set) var lastError: String?
+    /// The call whose end is about to stop the meeting, shown on the notch with
+    /// "Keep recording". Nil when no stop is pending.
+    private(set) var stoppingCall: String?
+    /// When the pending stop was announced. Held while the band cannot show, like
+    /// the other banner clocks, so a stop nobody could see does not fire.
+    @ObservationIgnored private(set) var stoppingAt: Date?
 
     /// How long the "meeting detected" banner stays down if it is not answered.
     static let promptDuration: TimeInterval = 20
     static let readyDuration: TimeInterval = 8
+    /// How long "Call ended" stays on the notch before the meeting stops by
+    /// itself. It follows `CallDetector.endHold`, so a meeting stops about 35 s
+    /// after its app leaves the mic, and the app coming back in that time keeps it.
+    nonisolated static let stopCountdown: TimeInterval = 20
+    /// A call joined a few minutes early still belongs to the event about to start.
+    nonisolated static let calendarLead: TimeInterval = 5 * 60
     static let pollInterval: TimeInterval = 2
 
     @ObservationIgnored private weak var state: AppState?
@@ -61,13 +73,18 @@ final class MeetingController {
 
     var isRecording: Bool { session != nil }
 
+    // The observed properties are read first in these three. The clocks are not
+    // observed, so a view that met a nil clock first stopped there, tracked
+    // nothing, and never redrew when the offer was raised: the notch stayed dark.
     var showsPrompt: Bool {
-        guard let promptAt, prompt != nil, session == nil else { return false }
+        guard prompt != nil, session == nil, let promptAt else { return false }
         return Date().timeIntervalSince(promptAt) < Self.promptDuration
     }
 
+    var showsStopping: Bool { stoppingCall != nil && session != nil && stoppingAt != nil }
+
     var showsReady: Bool {
-        guard let readyAt, readyNoteTitle != nil else { return false }
+        guard readyNoteTitle != nil, let readyAt else { return false }
         return Date().timeIntervalSince(readyAt) < Self.readyDuration
     }
 
@@ -156,12 +173,16 @@ final class MeetingController {
         timer = nil
         forgetCall()
         dismissPrompt()
+        // With the poll stopped nothing would end the countdown, so the meeting
+        // keeps running until it is stopped by hand.
+        clearPendingStop()
         Log.meetings.notice("detection stopped")
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        clearPendingStop()
         if let session {
             self.session = nil
             Task { await session.cancel() }
@@ -185,6 +206,7 @@ final class MeetingController {
     func holdBannerClocks(now: Date = Date()) {
         if showsPrompt { promptAt = now }
         if showsReady { readyAt = now }
+        if showsStopping { stoppingAt = now }
     }
 
     // MARK: - Detection
@@ -193,6 +215,14 @@ final class MeetingController {
         // An offer nobody answered is over: a later start by hand must not inherit
         // its app family and calendar title.
         if prompt != nil, !showsPrompt, session == nil { dismissPrompt() }
+        // A stop belongs to the meeting it was announced for. A start that failed
+        // leaves no session, and the stop must not wait for the next meeting.
+        if session == nil {
+            clearPendingStop()
+        } else if let stoppingAt, Self.stopIsDue(announcedAt: stoppingAt, now: Date()) {
+            Log.meetings.notice("call ended, countdown over: stopping the meeting")
+            stopNotes()
+        }
         guard let state, !polling else { return }
         // Off: still watch an active recording so it can stop by itself, but
         // offer nothing new. A call followed from before is forgotten, so turning
@@ -203,18 +233,51 @@ final class MeetingController {
         }
         polling = true
         let calendarTitle = Self.calendarMeetingTitle(in: state.now.events, at: Date())
+        // An event that has not started names the call but is not a reason to
+        // offer one: any browser mic use in the minutes before it would count.
+        let calendarStartsLater = calendarTitle != nil
+            && Self.calendarMeetingTitle(in: state.now.events, at: Date(), lead: 0) == nil
+        // A call that is being followed lasts as long as its app holds the mic, so
+        // the browser is not asked for its tabs again until the call is over.
+        let readsBrowsers = detector.active == nil
+        let followed = detector.active?.bundleFamily
+        let ignored = Set(state.meetingIgnoredApps)
         Task.detached(priority: .utility) { [weak self] in
-            let evidence = Self.gatherEvidence(calendarTitle: calendarTitle)
+            var evidence = Self.gatherEvidence(calendarTitle: calendarTitle, readsBrowsers: readsBrowsers)
+            evidence.inCall = Self.readCallWindows(micBundleIDs: evidence.micBundleIDs,
+                                                   followed: followed, ignored: ignored)
+            evidence.calendarStartsLater = calendarStartsLater
             await self?.apply(evidence)
         }
     }
 
-    nonisolated private static func gatherEvidence(calendarTitle: String?) -> CallEvidence {
+    /// Reads call windows (`CallWindowProbe`) only where the answer can change
+    /// something, because a read walks another app's interface: each call app on
+    /// the mic before a call is followed (joined, or a lobby or a voice message?),
+    /// and the followed call's app once it lets go of the mic (muted, or left?). An
+    /// app the user said never to offer is not read.
+    nonisolated private static func readCallWindows(micBundleIDs: [String], followed: String?,
+                                                    ignored: Set<String>) -> [String: Bool] {
+        let onMic = Set(micBundleIDs.compactMap(MeetingAppCatalog.family(of:)))
+        let families: Set<String> = followed.map { onMic.contains($0) ? [] : [$0] } ?? onMic
+        var inCall: [String: Bool] = [:]
+        for family in families.intersection(MeetingAppCatalog.callUIFamilies).subtracting(ignored) {
+            inCall[family] = CallWindowProbe.inCall(family: family)
+        }
+        return inCall
+    }
+
+    nonisolated private static func gatherEvidence(calendarTitle: String?, readsBrowsers: Bool) -> CallEvidence {
         let ids = AudioOutputActivity.runningInputBundleIDs()
         var titles: [String: [String]] = [:]
-        for id in ids where MeetingAppCatalog.isBrowser(id) {
+        var micTabs: [String: [String]] = [:]
+        var tabsRead = 0
+        for id in ids where readsBrowsers && MeetingAppCatalog.isBrowser(id) {
             guard let family = MeetingAppCatalog.family(of: id), titles[family] == nil else { continue }
             titles[family] = BrowserMeetingProbe.windowTitles(family: family)
+            let scan = BrowserMeetingProbe.micTabs(family: family)
+            tabsRead += scan.tabsRead
+            if !scan.micTabTitles.isEmpty { micTabs[family] = scan.micTabTitles }
         }
         // A second process-list read, paid only when it can change the answer: an
         // app that records voice messages is on the mic (a call plays the other
@@ -226,7 +289,8 @@ final class MeetingController {
         }
         return CallEvidence(
             micBundleIDs: ids, browserTitles: titles, calendarTitle: calendarTitle,
-            outputBundleIDs: needsOutput ? AudioOutputActivity.runningOutputBundleIDs() : [])
+            outputBundleIDs: needsOutput ? AudioOutputActivity.runningOutputBundleIDs() : [],
+            micTabTitles: micTabs, tabsRead: tabsRead)
     }
 
     private func apply(_ evidence: CallEvidence) {
@@ -251,6 +315,13 @@ final class MeetingController {
             // No call is merged into a meeting that was started by hand.
             let enabled = state.meetingDetectionEnabled
             Log.meetings.notice("call event started name=\(call.name, privacy: .public) family=\(call.bundleFamily, privacy: .public) session=\(busy) enabled=\(enabled)")
+            // The call whose end began the countdown is back on the mic: a
+            // dropped connection or a rejoin, not a second meeting.
+            if stoppingAt != nil, call.bundleFamily == session?.call.bundleFamily {
+                Log.meetings.notice("call returned during the countdown: the meeting continues")
+                clearPendingStop()
+                return
+            }
             guard !busy, enabled else {
                 droppedStart = true
                 return
@@ -265,9 +336,12 @@ final class MeetingController {
             prompt = nil
             promptAt = nil
             // Only a meeting that started from detection ends from detection. One
-            // started by hand runs until the user stops it.
-            if let session, !session.call.bundleFamily.isEmpty {
-                stopNotes()
+            // started by hand runs until the user stops it. The stop is announced
+            // first: the notch says so and offers "Keep recording", and the call
+            // coming back on the mic cancels it (`.started` above).
+            if let session, !session.call.bundleFamily.isEmpty, stoppingAt == nil {
+                stoppingCall = wasActive?.name ?? session.call.name
+                stoppingAt = Date()
             }
         case nil:
             break
@@ -287,7 +361,13 @@ final class MeetingController {
         let active = detector.active?.name ?? "none"
         let candidate = detector.candidate?.name ?? "none"
         let skipped = detector.notes.joined(separator: "; ")
-        let watch = "active=\(active) candidate=\(candidate) skipped=[\(skipped)]"
+        // Counts only. A tab title can hold private text and is never written.
+        let micTabs = evidence.micTabTitles.values.reduce(0) { $0 + $1.count }
+        // What the call windows showed, by app name. Labels are never written.
+        let windows = evidence.inCall.keys.sorted().map {
+            "\(MeetingAppCatalog.nativeName(for: $0) ?? $0)=\(evidence.inCall[$0] == true ? "in call" : "no call")"
+        }.joined(separator: ", ")
+        let watch = "active=\(active) candidate=\(candidate) skipped=[\(skipped)] tabs=\(evidence.tabsRead) micTabs=\(micTabs) window=[\(windows)]"
         if watch != loggedWatch {
             loggedWatch = watch
             Log.meetings.notice("call watch \(watch, privacy: .public)")
@@ -303,16 +383,35 @@ final class MeetingController {
         loggedWatch = nil
     }
 
-    /// The calendar event happening now, latest-started first — a standup inside
-    /// a long focus block is the one you are in.
-    nonisolated static func calendarMeetingTitle(in events: [DayEvent], at now: Date) -> String? {
+    /// The calendar event happening now or starting within `calendarLead`,
+    /// latest-started first: a standup inside a long focus block is the one you
+    /// are in, and a call joined three minutes early is the meeting about to start.
+    nonisolated static func calendarMeetingTitle(in events: [DayEvent], at now: Date,
+                                                 lead: TimeInterval = calendarLead) -> String? {
         events
-            .filter { !$0.isAllDay && $0.start <= now && $0.end > now }
+            .filter { !$0.isAllDay && $0.start <= now.addingTimeInterval(lead) && $0.end > now }
             .max { $0.start < $1.start }?
             .title
     }
 
+    /// Whether a stop announced at `announcedAt` should happen now.
+    nonisolated static func stopIsDue(announcedAt: Date, now: Date) -> Bool {
+        now.timeIntervalSince(announcedAt) >= stopCountdown
+    }
+
+    private func clearPendingStop() {
+        stoppingCall = nil
+        stoppingAt = nil
+    }
+
     // MARK: - Actions (notch banner, tray, live window)
+
+    /// "Keep recording" on the "Call ended" band. The meeting then runs until it
+    /// is stopped by hand, or until the same call returns and ends again.
+    func keepRecording() {
+        Log.meetings.notice("keep recording chosen: the pending stop is cancelled")
+        clearPendingStop()
+    }
 
     func dismissPrompt() {
         prompt = nil
@@ -363,6 +462,7 @@ final class MeetingController {
     func stopNotes() -> Task<Void, Never>? {
         guard let session, let state else { return nil }
         self.session = nil
+        clearPendingStop()
         notesInFlight += 1
         let store = state.notesStore
         let ownerID = sessionUserID
@@ -439,6 +539,11 @@ final class MeetingController {
     func seedPromptForSnapshot(_ call: DetectedCall) {
         prompt = call
         promptAt = Date()
+    }
+
+    func seedStoppingForSnapshot(call: String) {
+        stoppingCall = call
+        stoppingAt = Date()
     }
 
     func seedReadyForSnapshot(title: String) {

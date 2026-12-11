@@ -78,9 +78,8 @@ final class CallDetectorTests: XCTestCase {
         let safari = CallDetector.call(in: mic("com.apple.WebKit.GPU", playing: ["com.apple.WebKit.GPU"]))
         XCTAssertEqual(safari?.name, "Safari call")
         XCTAssertEqual(safari?.bundleFamily, "com.apple.WebKit")
-        // A browser with no short name is still a call.
         let other = CallDetector.call(in: mic("com.vivaldi.Vivaldi", playing: ["com.vivaldi.Vivaldi"]))
-        XCTAssertEqual(other?.name, "Browser call")
+        XCTAssertEqual(other?.name, "Vivaldi call")
     }
 
     func testABrowserCallWithNoTitleIsOfferedAfterTheHold() {
@@ -329,6 +328,120 @@ final class CallDetectorTests: XCTestCase {
     }
 }
 
+/// The browser marks the tab that records the mic, so that tab decides.
+final class MicTabTests: XCTestCase {
+    private let chrome = "com.google.Chrome"
+
+    private func evidence(micTabs: [String], titles: [String] = [], playing: [String] = [],
+                          calendar: String? = nil) -> CallEvidence {
+        CallEvidence(micBundleIDs: ["com.google.Chrome.helper"], browserTitles: [chrome: titles],
+                     calendarTitle: calendar, outputBundleIDs: playing,
+                     micTabTitles: micTabs.isEmpty ? [:] : [chrome: micTabs])
+    }
+
+    func testATabNameIsSplitIntoItsTitleAndItsMicMark() {
+        let meet = MeetingAppCatalog.tabState(ofTitle: "Meet - abc-defg-hij - Camera and microphone recording")
+        XCTAssertEqual(meet.title, "Meet - abc-defg-hij")
+        XCTAssertTrue(meet.holdsMic)
+        XCTAssertTrue(MeetingAppCatalog.tabState(ofTitle: "Standup - Microphone recording").holdsMic)
+        XCTAssertTrue(MeetingAppCatalog.tabState(ofTitle: "Standup - Camera or microphone recording").holdsMic)
+        // A window title carries the browser name after the mark.
+        let window = MeetingAppCatalog.tabState(ofTitle: "Standup - Microphone recording - Google Chrome")
+        XCTAssertEqual(window.title, "Standup")
+        XCTAssertTrue(window.holdsMic)
+    }
+
+    func testOtherTabStatesAreNotTheMic() {
+        let playing = MeetingAppCatalog.tabState(ofTitle: "Lo-fi beats - YouTube - Audio playing")
+        XCTAssertEqual(playing.title, "Lo-fi beats - YouTube")
+        XCTAssertFalse(playing.holdsMic)
+        XCTAssertFalse(MeetingAppCatalog.tabState(ofTitle: "Booth - Camera recording").holdsMic)
+        // The first segment is the page title, whatever it says.
+        XCTAssertFalse(MeetingAppCatalog.tabState(ofTitle: "Microphone recording").holdsMic)
+        XCTAssertFalse(MeetingAppCatalog.tabState(ofTitle: "How to fix microphone recording - Blog").holdsMic)
+    }
+
+    func testAMeetingTabBehindAnotherTabIsFound() {
+        // The front tab is mail, so the window title names no meeting.
+        let call = CallDetector.call(in: evidence(micTabs: ["Meet - abc-defg-hij"], titles: ["Inbox - Gmail"]))
+        XCTAssertEqual(call?.name, "Google Meet")
+        XCTAssertEqual(call?.bundleFamily, chrome)
+    }
+
+    func testAnOpenMeetingTabDoesNotMakeVoiceTypingAMeeting() {
+        // Meet is in front, but the tab on the mic is a document. Sound from the
+        // browser does not change that.
+        let seen = evidence(micTabs: ["Plan - Google Docs"], titles: ["Meet - abc-defg-hij"],
+                            playing: ["com.google.Chrome.helper"])
+        let assessment = CallDetector.assess(seen)
+        XCTAssertNil(assessment.call)
+        XCTAssertEqual(assessment.notes, ["Chrome mic tab is a voice page"])
+    }
+
+    func testARunningCalendarMeetingOutranksTheVoicePageList() {
+        // A call embedded in a document tab, during its event.
+        let running = evidence(micTabs: ["Plan - Google Docs"], calendar: "Standup")
+        XCTAssertEqual(CallDetector.call(in: running)?.name, "Chrome call")
+        // An event that has not started names the call and proves nothing.
+        var early = running
+        early.calendarStartsLater = true
+        XCTAssertNil(CallDetector.call(in: early))
+        var meet = evidence(micTabs: ["Meet - abc-defg-hij"], calendar: "Standup")
+        meet.calendarStartsLater = true
+        XCTAssertEqual(CallDetector.call(in: meet)?.calendarTitle, "Standup")
+    }
+
+    func testAVoicePageIsNamedByAWholeSegment() {
+        XCTAssertTrue(MeetingAppCatalog.isVoicePage(title: "Claude"))
+        XCTAssertTrue(MeetingAppCatalog.isVoicePage(title: "Trip plan - Claude"))
+        XCTAssertFalse(MeetingAppCatalog.isVoicePage(title: "Sync with Claude and Priya"))
+        XCTAssertFalse(MeetingAppCatalog.isVoicePage(title: "Copilot rollout - Room 4"))
+    }
+
+    func testAVoiceAssistantTabIsNotACall() {
+        XCTAssertNil(CallDetector.call(in: evidence(
+            micTabs: ["ChatGPT"], playing: ["com.google.Chrome.helper"])))
+    }
+
+    func testAnUnlistedMicTabStillNeedsTheCalendarOrSound() {
+        XCTAssertEqual(CallDetector.assess(evidence(micTabs: ["Room 4"])).notes,
+                       ["Chrome mic tab is not a meeting"])
+        XCTAssertEqual(CallDetector.call(in: evidence(micTabs: ["Room 4"], calendar: "Standup"))?.name,
+                       "Chrome call")
+        XCTAssertEqual(CallDetector.call(in: evidence(
+            micTabs: ["Room 4"], playing: ["com.google.Chrome.helper"]))?.name, "Chrome call")
+    }
+
+    func testWithNoMarkedTabTheWindowTitlesDecideAsBefore() {
+        XCTAssertEqual(CallDetector.call(in: evidence(micTabs: [], titles: ["Meet - abc-defg-hij"]))?.name,
+                       "Google Meet")
+        XCTAssertNil(CallDetector.call(in: evidence(micTabs: [], titles: ["Inbox - Gmail"])))
+    }
+}
+
+final class MeetingStopCountdownTests: XCTestCase {
+    func testTheStopWaitsForTheCountdown() {
+        let t0 = Date(timeIntervalSince1970: 1_770_000_000)
+        XCTAssertFalse(MeetingController.stopIsDue(announcedAt: t0, now: t0.addingTimeInterval(19)))
+        XCTAssertTrue(MeetingController.stopIsDue(announcedAt: t0, now: t0.addingTimeInterval(20)))
+    }
+
+    func testACallJoinedEarlyTakesTheEventAboutToStart() {
+        let t0 = Date(timeIntervalSince1970: 1_770_000_000)
+        func event(_ title: String, start: TimeInterval, end: TimeInterval) -> DayEvent {
+            DayEvent(id: title, title: title, start: t0.addingTimeInterval(start),
+                     end: t0.addingTimeInterval(end), isAllDay: false,
+                     calendarTitle: "Work", sourceTitle: "Google", instanceLabel: "Work", joinURL: nil)
+        }
+        let soon = event("Standup", start: 180, end: 1080)
+        XCTAssertEqual(MeetingController.calendarMeetingTitle(in: [soon], at: t0), "Standup")
+        // Back to back: the one about to start, not the one running out.
+        let ending = event("Review", start: -1800, end: 60)
+        XCTAssertEqual(MeetingController.calendarMeetingTitle(in: [ending, soon], at: t0), "Standup")
+        XCTAssertNil(MeetingController.calendarMeetingTitle(in: [event("Later", start: 301, end: 900)], at: t0))
+    }
+}
+
 final class MeetingStartHelpersTests: XCTestCase {
     func testMicHolderPrefersANativeAppOverABrowser() {
         XCTAssertEqual(
@@ -350,4 +463,101 @@ final class MeetingStartHelpersTests: XCTestCase {
         XCTAssertTrue(gate.firstSound(in: buffer))
         XCTAssertFalse(gate.firstSound(in: buffer))
     }
+}
+
+/// The call window (`CallWindowProbe`, `CallEvidence.inCall`): what only a joined
+/// call shows, and how the detector weighs it.
+final class CallWindowTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_770_000_000)
+    private let zoom = "us.zoom.xos"
+    private let slack = "com.tinyspeck.slackmacgap"
+
+    private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+    private func evidence(_ ids: String..., inCall: [String: Bool] = [:]) -> CallEvidence {
+        CallEvidence(micBundleIDs: ids, inCall: inCall)
+    }
+
+    private func started(seeingTheCall: Bool) -> CallDetector {
+        var detector = CallDetector()
+        let window = seeingTheCall ? [zoom: true] : [:]
+        XCTAssertNil(detector.update(evidence(zoom, inCall: window), now: at(0)))
+        XCTAssertEqual(detector.update(evidence(zoom, inCall: window), now: at(4))?.isStarted, true)
+        return detector
+    }
+
+    // MARK: Labels
+
+    func testOnlyAJoinedCallsControlsCount() {
+        func control(_ family: String, _ role: String?, _ labels: [String], id: String? = nil) -> Bool {
+            MeetingAppCatalog.isCallControl(family: family, role: role, labels: labels, identifier: id)
+        }
+        XCTAssertTrue(control(zoom, "AXWindow", [], id: "zm.meeting.window.main"))
+        XCTAssertFalse(control(zoom, "AXWindow", [], id: "zm.home.window"))
+        XCTAssertTrue(control(zoom, "AXButton", [" Leave "]))
+        XCTAssertTrue(control(zoom, "AXButton", ["End Meeting"]))
+        // The lobby's buttons, and the right words on something that is not a button.
+        XCTAssertFalse(control(zoom, "AXButton", ["Join"]))
+        XCTAssertFalse(control(zoom, "AXStaticText", ["Leave meeting"]))
+        XCTAssertTrue(control("com.microsoft.teams2", "AXToolbar", ["Meeting controls"]))
+        XCTAssertFalse(control("com.microsoft.teams2", "AXGroup", ["Meeting controls"]))
+        XCTAssertTrue(control("com.microsoft.teams2", "AXButton", ["Hang up"]))
+        XCTAssertTrue(control(slack, "AXButton", ["Leave huddle"]))
+        XCTAssertFalse(control(slack, "AXButton", ["Start huddle"]))
+        XCTAssertTrue(control("Cisco-Systems.Spark", "AXButton", [], id: "callControl_end"))
+        XCTAssertFalse(control("Cisco-Systems.Spark", "AXButton", [], id: "interstitial_joinMeeting_button"))
+        // An app with no rule never counts, whatever it shows.
+        XCTAssertFalse(control("com.apple.FaceTime", "AXButton", ["Leave"]))
+        XCTAssertFalse(MeetingAppCatalog.callUIFamilies.contains("com.apple.FaceTime"))
+    }
+
+    // MARK: Start
+
+    func testAHuddleOnScreenIsACallEvenWhenNobodyTalks() {
+        // The 2026-12-03 miss: a quiet huddle plays nothing, like a voice message.
+        XCTAssertEqual(CallDetector.call(in: evidence(slack, inCall: [slack: true]))?.name, "Slack huddle")
+        XCTAssertNil(CallDetector.call(in: evidence(slack, inCall: [slack: false])))
+        XCTAssertNil(CallDetector.call(in: evidence(slack)))
+    }
+
+    func testAnUnreadableWindowChangesNothing() {
+        // Zoom needs no window to count, as before.
+        XCTAssertEqual(CallDetector.call(in: evidence(zoom))?.name, "Zoom")
+        XCTAssertEqual(CallDetector.call(in: evidence(zoom, inCall: [zoom: false]))?.name, "Zoom")
+    }
+
+    // MARK: End
+
+    func testCallControlsOnScreenKeepAMutedCallGoing() {
+        var detector = started(seeingTheCall: true)
+        for second in stride(from: 10.0, through: 120, by: 10) {
+            XCTAssertNil(detector.update(evidence(inCall: [zoom: true]), now: at(second)))
+        }
+        XCTAssertEqual(detector.active?.name, "Zoom")
+    }
+
+    func testLeavingEndsTheCallSoonOnceItsControlsWereSeen() {
+        var detector = started(seeingTheCall: true)
+        XCTAssertNil(detector.update(evidence(inCall: [zoom: false]), now: at(10)))
+        XCTAssertEqual(detector.update(evidence(inCall: [zoom: false]), now: at(13)), .ended)
+    }
+
+    func testAnEmptyWindowNeverSeenAsACallWaitsTheFullHold() {
+        // In another language nothing matches, so "no controls" proves nothing.
+        var detector = started(seeingTheCall: false)
+        XCTAssertNil(detector.update(evidence(inCall: [zoom: false]), now: at(10)))
+        XCTAssertNil(detector.update(evidence(inCall: [zoom: false]), now: at(13)))
+        XCTAssertEqual(detector.update(evidence(inCall: [zoom: false]), now: at(25)), .ended)
+    }
+
+    func testAnUnreadableWindowAfterTheCallWasSeenWaitsTheFullHold() {
+        var detector = started(seeingTheCall: true)
+        XCTAssertNil(detector.update(evidence(), now: at(10)))
+        XCTAssertNil(detector.update(evidence(), now: at(13)))
+        XCTAssertEqual(detector.update(evidence(), now: at(25)), .ended)
+    }
+}
+
+private extension CallDetector.Event {
+    var isStarted: Bool { if case .started = self { return true } else { return false } }
 }
