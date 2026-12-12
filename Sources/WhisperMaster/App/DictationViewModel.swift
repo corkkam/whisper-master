@@ -2696,9 +2696,14 @@ final class DictationViewModel {
     /// waiting on the band is dropped (nothing was typed), or else a long answer's
     /// band closes, as its foot says. With none of the three pending it
     /// touches nothing. Returns whether it did any of that, so the caller leaves the
-    /// coding-agent bands alone.
+    /// coding-agent bands alone. The meeting stop band comes first and alone: it is what is on
+    /// screen (a consent card is never up beside it), and one Escape does one thing.
     @discardableResult
     func handleAssistantEscape() -> Bool {
+        if state.notchBand == .meetingStop {
+            state.closeMeetingStop()
+            return true
+        }
         var handled = false
         if state.approvals.pending != nil {
             state.approvals.resolve(.denied)

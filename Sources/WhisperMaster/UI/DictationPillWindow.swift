@@ -39,6 +39,12 @@ final class DictationPillWindow {
     /// pointer still there is a no-op (a frame write every tick is a permanent
     /// background cost).
     private var appliedScreenNumber: NSNumber?
+    /// The meeting dot's target in the host view's top-left coordinates, while it is drawn.
+    private var meetingDotFrame: CGRect?
+    /// Samples the pointer against `meetingDotFrame` while the dot is drawn. Polled like the hover band:
+    /// a global mouse monitor stops seeing moves once this window takes clicks.
+    private var dotTimer: Timer?
+    private static let dotSampleInterval: TimeInterval = 0.06
 
     init(
         state: AppState,
@@ -191,7 +197,34 @@ final class DictationPillWindow {
             onCompleteNowReminder: onCompleteNowReminder,
             onJoin: onJoin,
             onCancelCapture: onCancelCapture,
-            onKeepCancelled: onKeepCancelled)
+            onKeepCancelled: onKeepCancelled,
+            onMeetingDotFrame: { [weak self] in self?.meetingDotFrameChanged($0) })
+    }
+
+    // MARK: - The meeting dot
+
+    private func meetingDotFrameChanged(_ frame: CGRect?) {
+        meetingDotFrame = frame
+        if frame == nil {
+            dotTimer?.invalidate()
+            dotTimer = nil
+        } else if dotTimer == nil {
+            let timer = Timer(timeInterval: Self.dotSampleInterval, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.samplePointerOnDot() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            dotTimer = timer
+        }
+        samplePointerOnDot()
+    }
+
+    private func samplePointerOnDot() {
+        guard let frame = meetingDotFrame, panel.isVisible else {
+            state.setPointerOnMeetingDot(false)
+            return
+        }
+        let point = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
+        state.setPointerOnMeetingDot(frame.contains(CGPoint(x: point.x, y: host.bounds.height - point.y)))
     }
 
     private func observeEnvironment() {

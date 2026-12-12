@@ -151,9 +151,12 @@ final class NotchQuickActionsWindow {
         // inside the frame anyway, and this keeps the two consistent if the frame
         // ever stops covering it.
         let zone = layout.hoverZone(for: geometry, on: screen)
-        let inside = model.isOpen
+        let engaged = model.isOpen
             ? layout.isPointerEngaged(pointer, panelFrame: panel.frame, zone: zone)
             : zone.contains(pointer)
+        // The meeting dot sits in the zone. A pointer on it is reaching for the dot, not the panel, and an
+        // open panel over the dot would take its click.
+        let inside = engaged && !model.state.meetingDotTakesClick
 
         model.pointer(isInside: inside, now: ProcessInfo.processInfo.systemUptime)
         applyOpenState()
