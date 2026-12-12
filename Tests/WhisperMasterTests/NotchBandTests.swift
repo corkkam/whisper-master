@@ -299,8 +299,8 @@ final class NotchBandTests: XCTestCase {
         "Shed working": "row wide expanded",
         "day item with a control": "row wide clicks expanded",
         "day item without a control": "row wide expanded",
-        // The dot is the one click target of the row (the window takes the click, the black fill does not).
-        "capture at rest": "row glyph clicks expanded",
+        // The dot takes a click only with the pointer on it (`meetingDotTakesClick`), so alone it takes none.
+        "capture at rest": "row glyph expanded",
         "idle": "row wide",
     ]
 
@@ -429,6 +429,8 @@ final class NotchBandTests: XCTestCase {
         let s = state(["capture at rest"])
         XCTAssertEqual(s.notchBand, .captureOnly)
         XCTAssertTrue(s.canShowMeetingStop)
+        XCTAssertFalse(s.notchWindowTakesClicks, "the pointer is not on the dot: the menu bar keeps its clicks")
+        s.setPointerOnMeetingDot(true)
         XCTAssertTrue(s.notchBand.isInteractive(in: s))
         XCTAssertTrue(s.notchWindowTakesClicks)
         XCTAssertFalse(s.notchBand.contentTakesClicks(in: s), "the view hit-tests the band's content without the dot")
@@ -442,6 +444,7 @@ final class NotchBandTests: XCTestCase {
             let s = AppState()
             rung.apply(s)
             s.meetings.seedSessionForSnapshot(capture)
+            s.setPointerOnMeetingDot(true)
             guard s.canShowMeetingStop else { continue }
             seen += 1
             XCTAssertTrue(s.notchWindowTakesClicks, rung.name)
@@ -460,7 +463,16 @@ final class NotchBandTests: XCTestCase {
             s.toggleMeetingStop()
             XCTAssertNil(s.meetingStopAt, "\(why): the click is not queued")
         }
-        XCTAssertFalse(state(["capture at rest", "listening"]).notchWindowTakesClicks)
+        let dictating = state(["capture at rest", "listening"])
+        dictating.setPointerOnMeetingDot(true)
+        XCTAssertFalse(dictating.notchWindowTakesClicks)
+        // A download or an engine start holds the bar, and the target is not drawn there.
+        let downloading = state(["capture at rest"])
+        downloading.download = ModelDownloadSnapshot(fractionCompleted: 0.5, detail: "")
+        XCTAssertFalse(downloading.canShowMeetingStop)
+        let preparing = state(["capture at rest"])
+        preparing.preparingEngine = .slidingWindow
+        XCTAssertFalse(preparing.canShowMeetingStop)
     }
 
     func testAClickOnTheDotOpensTheBandAndASecondClickClosesIt() {

@@ -209,10 +209,10 @@ extension NotchBand {
     }
 
     /// Whether the window takes a click: the band's own content does, or the day item's control sits
-    /// in the row it draws, or the meeting dot can open the stop band.
+    /// in the row it draws, or the pointer is on the meeting dot and the dot can open the stop band.
     @MainActor
     func isInteractive(in state: AppState) -> Bool {
-        contentTakesClicks(in: state) || state.canShowMeetingStop
+        contentTakesClicks(in: state) || state.meetingDotTakesClick
     }
 
     /// The same answer without the dot. The view hit-tests its content with this, so a dot that takes a
@@ -293,12 +293,17 @@ extension AppState {
             || NotchBand.Exception.windowOnly.contains { $0.applies(in: self) }
     }
 
-    /// Whether a click on the meeting dot can open the stop band: a capture exists, no dictation holds
-    /// the bar, and neither consent card is up. The window takes the dot's click only while this holds,
-    /// so a click the band could not answer falls through to the menu bar.
+    /// Whether a click on the meeting dot can open the stop band: a meeting records (one that is closing
+    /// has nothing left to stop), no dictation, download or engine start holds the bar, and neither consent
+    /// card is up. The target is drawn only while this holds.
     var canShowMeetingStop: Bool {
-        meetings.holdsCapture && phase == .idle && approvals.pending == nil && !shouldShowAgentAsk
+        meetings.isRecording && phase == .idle && download == nil && preparingEngine == nil
+            && approvals.pending == nil && !shouldShowAgentAsk
     }
+
+    /// The window takes the dot's click only while the pointer is on the dot. Elsewhere the menu bar keeps
+    /// its clicks for the whole meeting, and the hover panel does not open over the dot.
+    var meetingDotTakesClick: Bool { pointerOnMeetingDot && canShowMeetingStop }
 
     /// The stop band is open and within its 8 s.
     var shouldShowMeetingStop: Bool {

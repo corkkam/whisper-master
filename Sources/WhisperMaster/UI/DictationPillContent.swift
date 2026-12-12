@@ -44,6 +44,8 @@ struct DictationPillContent: View {
     var onCancelCapture: () -> Void = {}
     /// Keep text on the Cancelled band (`DictationViewModel.keepCancelledText`).
     var onKeepCancelled: () -> Void = {}
+    /// The meeting dot's target frame in the window, nil when it is not drawn (`DictationPillWindow`).
+    var onMeetingDotFrame: (CGRect?) -> Void = { _ in }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -596,13 +598,14 @@ struct DictationPillContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Only the bands that take a click are hittable (`NotchBand.row.clicks`), plus the day
         // item's control while its row is drawn. The dictation line stays click-through. The meeting
-        // dot is not in this answer: the window takes its click (`NotchBand.isInteractive`), and its
-        // own target is the overlay below, outside this modifier, so the fill stays click-through.
+        // dot is not in this answer: the window takes its click while the pointer is on it
+        // (`NotchBand.isInteractive`), and its own target is the overlay below, outside this modifier.
         .allowsHitTesting(notchBand.contentTakesClicks(in: state))
         .overlay(alignment: .top) {
             if isExpanded, state.canShowMeetingStop {
                 NotchMeetingDotTarget(
-                    surfaceWidth: surfaceWidth, surface: surfaceKind, geometry: geometry, layout: layout
+                    surfaceWidth: surfaceWidth, surface: surfaceKind, geometry: geometry, layout: layout,
+                    onFrame: onMeetingDotFrame
                 ) { state.toggleMeetingStop() }
             }
         }

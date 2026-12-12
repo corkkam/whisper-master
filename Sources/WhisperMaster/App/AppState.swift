@@ -370,6 +370,12 @@ final class AppState {
     /// When the dot was clicked to open the meeting stop band (`NotchBand.meetingStop`). Transient and
     /// never persisted. Cleared at 8 s, on Escape, by a second click, and by either button.
     var meetingStopAt: Date?
+    /// The pointer is on the meeting dot's 28pt target. `DictationPillWindow` samples it while the target
+    /// is drawn (`setPointerOnMeetingDot`), so the window takes clicks there only, not for a whole meeting.
+    private(set) var pointerOnMeetingDot = false
+    func setPointerOnMeetingDot(_ on: Bool) {
+        if pointerOnMeetingDot != on { pointerOnMeetingDot = on }
+    }
     /// Text the assistant wrote for the app the user was in (`replace_selection`,
     /// `insert_text`), on the band until a tap types or copies it. Transient and
     /// never persisted: a rewrite of the selection is the user's text from another
@@ -1244,7 +1250,7 @@ final class AppState {
             && !shouldShowAgentAsk && !shouldShowAgentGlance && !shouldShowAgentWorking && !shouldShowAgentReply
             && !shouldShowDueReminderBanner && !shouldShowCommandConfirmation && !shouldShowDaySummary
             && !shouldShowUndeliveredBanner && !shouldShowAgentNudge && !shouldShowLearnedBanner
-            && !shouldShowCleanupReadyBanner
+            && !shouldShowCleanupReadyBanner && !shouldShowMeetingStop
     }
 
     /// The draft band: directly below the two cards with a caller suspended behind

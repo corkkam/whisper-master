@@ -192,12 +192,14 @@ private struct NotchCaptureMark: View {
 
 /// The dot's click target: a clear 28pt square over the dot. `DictationPillContent` lays it over the
 /// surface outside the content's hit test, so it takes its click while the black fill and the rest of
-/// the band stay click-through. A click is `AppState.toggleMeetingStop`.
+/// the band stay click-through. A click is `AppState.toggleMeetingStop`. It reports its frame in the
+/// window (`onFrame`, nil when it goes), so the window takes clicks only while the pointer is on it.
 struct NotchMeetingDotTarget: View {
     let surfaceWidth: CGFloat
     let surface: NotchSurfaceWidth
     let geometry: NotchGeometry
     let layout: NotchSurfaceLayout
+    var onFrame: (CGRect?) -> Void = { _ in }
     let action: () -> Void
 
     var body: some View {
@@ -208,6 +210,12 @@ struct NotchMeetingDotTarget: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { onFrame(proxy.frame(in: .global)) }
+                .onChange(of: proxy.frame(in: .global)) { _, frame in onFrame(frame) }
+        })
+        .onDisappear { onFrame(nil) }
         .pointerCursor()
         .accessibilityLabel("Meeting notes options")
         .accessibilityHint("Shows Stop and save notes, and Show live notes")
