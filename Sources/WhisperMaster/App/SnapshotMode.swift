@@ -320,7 +320,8 @@ enum SnapshotMode {
         // The x ended a dictation that had words: Cancelled, and Keep text for 6 s.
         renderPill(dir, name: "pill-18b-cancelled-keep-text") { s in
             s.phase = .idle
-            s.cancelledText = "Ship the notch transcript today and see how it reads."
+            s.cancelledSlot = CancelledSlot(
+                text: "Ship the notch transcript today and see how it reads.", at: snapshotNow)
             s.cancelledAt = snapshotNow
         }
         // The x ended a dictation with no words: one line for 1.1 s, no tap.

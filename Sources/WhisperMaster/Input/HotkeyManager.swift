@@ -114,6 +114,8 @@ final class HotkeyManager {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var isDown = false
+    /// The push-to-talk key is physically down (the last `flagsChanged` this manager took in).
+    var isKeyDown: Bool { isDown }
     /// The raw timestamp of the last event taken in. Two feeds (`FnKeyTap` and the
     /// NSEvent monitors) can deliver one key event, or deliver late, and an event
     /// whose stamp is older than this one is a repeat of what was handled. An equal

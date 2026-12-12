@@ -7,7 +7,7 @@ import os
 /// persisted), written only by the view model.
 enum FnKeyTapStatus: Equatable {
     /// fn is neither the push-to-talk key nor the effective coding-agent key, so
-    /// no tap exists and macOS keeps its own Globe action.
+    /// no tap holds it and macOS keeps its own Globe action. (A tap may still run for Esc.)
     case notNeeded
     /// The tap exists and macOS reports it enabled. Not verified on hardware yet:
     /// "enabled" says the tap runs, not that the emoji picker stays closed.
@@ -21,12 +21,15 @@ enum FnKeyTapStatus: Equatable {
 }
 
 /// Swallows the Globe/**fn** key before macOS acts on it (emoji picker, input-source
-/// switch, Apple dictation), and feeds the same events to our hotkey code.
+/// switch, Apple dictation), and feeds the same events to our hotkey code. It is also the
+/// one tap that consumes Esc, only while `EscapeCancel` says so.
 ///
-/// An active (`.defaultTap`) session tap at the head of the chain, on `flagsChanged`
-/// only, on its own thread and run loop. The callback returns nil for fn events (key
-/// code 63) while fn is a key we own, and passes every other event unchanged, so
-/// fn+F-keys and fn+arrows are not touched by it (not verified on hardware yet).
+/// An active (`.defaultTap`) session tap at the head of the chain, on `flagsChanged`,
+/// `keyDown` and `keyUp`, on its own thread and run loop. The callback returns nil for fn
+/// events (key code 63) while fn is a key we own, and for the Esc events `EscapeCancel`
+/// takes. It passes every other event unchanged, so fn+F-keys and fn+arrows are not touched
+/// by it (not verified on hardware yet). Every key on the Mac passes through the callback,
+/// so a key other than Esc leaves it before any lock.
 /// Swallowed events never reach the NSEvent monitors (expected, not verified on
 /// hardware yet), so the callback hands each one to `HotkeyManager` and
 /// `ModifierChordMonitor` itself, on the main queue and in order.
@@ -48,6 +51,12 @@ final class FnKeyTap: @unchecked Sendable {
     /// NX_SECONDARYFNMASK: set on the fn key's own events while it is down.
     static let fnMask = UInt(CGEventFlags.maskSecondaryFn.rawValue)
 
+    /// What the one tap listens to: modifier changes (fn) and the key events of the Esc rule.
+    static let eventMask: CGEventMask =
+        (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
+        | (CGEventMask(1) << CGEventType.keyDown.rawValue)
+        | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+
     /// The whole swallow decision. True only for a `flagsChanged` event of the fn key
     /// while fn is the push-to-talk key or the effective coding-agent key.
     static func shouldSwallow(type: CGEventType, keyCode: UInt16, fnIsOwned: Bool) -> Bool {
@@ -62,37 +71,50 @@ final class FnKeyTap: @unchecked Sendable {
     private(set) var startedAt: TimeInterval = 0
 
     private let owned = OSAllocatedUnfairLock(initialState: false)
+    /// The Esc rule. The main actor writes `armed` and the key's bit (`setEscapeCancel`); the tap
+    /// thread runs `decide` and owns the rest.
+    private let escape = OSAllocatedUnfairLock(initialState: EscapeCancel())
     private let onFlags: Handler
     private let onResumed: @MainActor () -> Void
+    private let onEscape: @MainActor () -> Void
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
     private var runLoop: CFRunLoop?
     /// Touched on the tap thread only.
     private var disabledCount = 0
 
-    private init(onFlags: @escaping Handler, onResumed: @escaping @MainActor () -> Void) {
+    private init(
+        onFlags: @escaping Handler, onResumed: @escaping @MainActor () -> Void,
+        onEscape: @escaping @MainActor () -> Void
+    ) {
         self.onFlags = onFlags
         self.onResumed = onResumed
+        self.onEscape = onEscape
     }
 
     /// Creates the tap and starts its thread. Nil when macOS refuses it (no
-    /// Accessibility grant, or a stale one). `onResumed` runs on the main queue after
-    /// the tap re-enabled itself, because an fn release may have been missed.
+    /// Accessibility grant, or a stale one). `ownsFn` is whether fn is a key we own: the tap
+    /// exists for Esc whichever key is push-to-talk. `onResumed` runs on the main queue after
+    /// the tap re-enabled itself, because an fn release may have been missed. `onEscape` runs
+    /// on the main queue for the Esc key-down that `EscapeCancel` took.
     @MainActor
-    static func start(onFlags: @escaping Handler, onResumed: @escaping @MainActor () -> Void) -> FnKeyTap? {
-        let tap = FnKeyTap(onFlags: onFlags, onResumed: onResumed)
+    static func start(
+        ownsFn: Bool, onFlags: @escaping Handler, onResumed: @escaping @MainActor () -> Void,
+        onEscape: @escaping @MainActor () -> Void
+    ) -> FnKeyTap? {
+        let tap = FnKeyTap(onFlags: onFlags, onResumed: onResumed, onEscape: onEscape)
         guard let port = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: CGEventMask(1) << CGEventType.flagsChanged.rawValue,
+            eventsOfInterest: eventMask,
             callback: fnTapCallback,
             userInfo: Unmanaged.passUnretained(tap).toOpaque()),
             let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
         else { return nil }
         tap.port = port
         tap.source = source
-        tap.owned.withLock { $0 = true }
+        tap.owned.withLock { $0 = ownsFn }
 
         // The thread's closure holds `tap` until the run loop ends, so no callback
         // can run on a freed object.
@@ -119,6 +141,14 @@ final class FnKeyTap: @unchecked Sendable {
         return tap
     }
 
+    /// The main actor's input to the Esc rule. It leaves `pressIsDown` to the tap thread.
+    func setEscapeCancel(armed: Bool, modifierBit: UInt) {
+        escape.withLock {
+            $0.armed = armed
+            $0.modifierBit = modifierBit
+        }
+    }
+
     /// Fn stops being swallowed at once, then the tap comes down: disable, invalidate
     /// the port, remove the source, stop the run loop.
     func stop() {
@@ -138,6 +168,8 @@ final class FnKeyTap: @unchecked Sendable {
     fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             disabledCount += 1
+            // A key-up may have gone by while the tap was off.
+            escape.withLock { $0.pressIsDown = false }
             if Self.devChecksOn {
                 Log.app.notice("fn tap disabled (\(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public)), count \(self.disabledCount)")
             }
@@ -148,6 +180,7 @@ final class FnKeyTap: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        if type == .keyDown || type == .keyUp { return handleKey(type, keyCode, event) }
         guard Self.shouldSwallow(type: type, keyCode: keyCode, fnIsOwned: owned.withLock { $0 }) else {
             return Unmanaged.passUnretained(event)
         }
@@ -162,6 +195,22 @@ final class FnKeyTap: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    /// A key event. Only Esc is ever ours: every other key leaves before the lock.
+    private func handleKey(_ type: CGEventType, _ keyCode: UInt16, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        guard keyCode == EscapeCancel.keyCode else { return Unmanaged.passUnretained(event) }
+        let flags = UInt(truncatingIfNeeded: event.flags.rawValue)
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        switch escape.withLock({ $0.decide(type: type, keyCode: keyCode, flags: flags, isRepeat: isRepeat) }) {
+        case .pass:
+            return Unmanaged.passUnretained(event)
+        case .consume:
+            return nil
+        case .cancel:
+            DispatchQueue.main.async { [onEscape] in MainActor.assumeIsolated { onEscape() } }
+            return nil
+        }
     }
 
     // MARK: - Dev builds: did the picker open anyway?

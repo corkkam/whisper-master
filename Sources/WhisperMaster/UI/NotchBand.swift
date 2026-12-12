@@ -367,10 +367,10 @@ extension AppState {
             $0.daySummaryAt = nil
             $0.daySummaryWasSpoken = false
         },
-        // Never dropped: the words are the user's, and Keep is their only way back.
+        // Never dropped: the words are the user's, and Keep is their way back. Only the band's clock
+        // ends here. The words stay in `cancelledSlot` for 10 minutes.
         TimedBanner(band: .cancelled, at: \.cancelledAt, window: { _ in AppState.cancelledWindow },
                     dropAfter: nil) {
-            $0.cancelledText = nil
             $0.cancelledAt = nil
         },
         // One click asked for it. A dictation that hides it for more than 3 s has answered the question.
@@ -387,6 +387,8 @@ extension AppState {
     /// Mac slept) is still hidden, and the next tick asks the resolver again.
     func holdTimedBanners() {
         let now = AppClock.now
+        // The cancelled words leave memory at 10 minutes, whether or not a band ever showed them.
+        if cancelledSlot != nil, cancelledText == nil { cancelledSlot = nil }
         for banner in Self.timedBanners {
             let hiddenAt = timedBannerHiddenAt[banner.band]
             guard let at = self[keyPath: banner.at] else {

@@ -129,7 +129,7 @@ final class NotchBandTests: XCTestCase {
                 $0.daySummaryAt = AppClock.now
             },
             Rung(name: "cancelled", band: .cancelled) {
-                $0.cancelledText = "Ship it"
+                $0.cancelledSlot = CancelledSlot(text: "Ship it", at: AppClock.now)
                 $0.cancelledAt = AppClock.now
             },
             Rung(name: "undelivered", band: .undelivered) {
