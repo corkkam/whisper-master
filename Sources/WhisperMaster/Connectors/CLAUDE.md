@@ -153,8 +153,8 @@ Phase 3 of the agent plan (owner approval 2026-11-17, Gmail send included): `sea
   `DictationViewModel.handleAssistantEscape` denies a waiting card, cancels the loop's
   task (the loop then ends like a spent budget and the words are filed, unless the card it denied was a note or a reminder: then nothing is saved), drops a draft
   waiting on the band, or closes a long answer. With none of these pending it does nothing and returns false, so
-  the coding-agent bands keep their own Escape. **Known limit:** the key is only
-  observed, never consumed, so an Escape pressed in another app (an editor, a dialog)
+  the coding-agent bands keep their own Escape. **Known limit:** this monitor only
+  observes the key (the one Esc that is consumed is a push-to-talk cancel, `Input/CLAUDE.md`), so an Escape pressed in another app (an editor, a dialog)
   also cancels a running assistant or denies a pending card. That is the safe
   direction: a denial, or the words filed as a note. A cancel never starts a write
   (`ToolRouter.write` checks before the card and again before the provider), and never

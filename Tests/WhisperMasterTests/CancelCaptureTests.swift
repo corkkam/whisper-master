@@ -182,8 +182,8 @@ final class CancelCaptureTests: XCTestCase {
     // MARK: - The recovery
 
     /// With words, the band says Cancelled and offers Keep text for 6 s. The stream's copy goes at
-    /// once, and the band's copy goes at 6 s.
-    func testKeepTextHoldsSixSecondsThenTheWordsGo() {
+    /// once, and the band goes at 6 s. The words stay in the slot (`CancelledSlotTests`).
+    func testKeepTextHoldsSixSecondsThenTheBandGoes() {
         let t0 = Date()
         AppClock.pinned = t0
         let viewModel = recording("send the draft to Priya")
@@ -202,7 +202,6 @@ final class CancelCaptureTests: XCTestCase {
         XCTAssertEqual(state.notchBand, .cancelled)
         AppClock.pinned = t0.addingTimeInterval(AppState.cancelledWindow)
         state.holdTimedBanners()
-        XCTAssertNil(state.cancelledText)
         XCTAssertNil(state.cancelledAt)
         XCTAssertNotEqual(state.notchBand, .cancelled)
     }
@@ -241,7 +240,6 @@ final class CancelCaptureTests: XCTestCase {
 
             viewModel.keepCancelledText()
 
-            XCTAssertNil(viewModel.state.cancelledText)
             XCTAssertNil(viewModel.state.cancelledAt)
             XCTAssertEqual(viewModel.state.undeliveredText, words)
             XCTAssertEqual(viewModel.state.undeliveredTitle, "Kept on the clipboard")
@@ -250,9 +248,10 @@ final class CancelCaptureTests: XCTestCase {
         }
     }
 
-    /// A new dictation takes the band back, and its start clears the words. `startRecording` needs
-    /// the microphone and the engine, so the clear is read from the source.
-    func testANewDictationClearsTheCancelledWords() throws {
+    /// A new dictation takes the band back, and its start clears it. The words stay in the slot
+    /// (`CancelledSlotTests`). `startRecording` needs the microphone and the engine, so the clear is
+    /// read from the source.
+    func testANewDictationClearsTheCancelledBand() throws {
         let viewModel = recording("send the draft to Priya")
         viewModel.cancelCapture(source: .bar)
         viewModel.state.phase = .recording
@@ -267,7 +266,6 @@ final class CancelCaptureTests: XCTestCase {
         let start = try XCTUnwrap(text.range(of: "func startRecording("))
         let end = try XCTUnwrap(text.range(of: "\n    func ", range: start.upperBound..<text.endIndex))
         let body = text[start.upperBound..<end.lowerBound]
-        XCTAssertTrue(body.contains("state.cancelledText = nil"))
         XCTAssertTrue(body.contains("state.cancelledAt = nil"))
     }
 
