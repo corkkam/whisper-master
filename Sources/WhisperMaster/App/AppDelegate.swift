@@ -1551,16 +1551,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// hands-free double-tap opens and shuts the picker, stealing focus from the app
     /// the dictation is aimed at. This writes no system setting.
     ///
-    /// Change-guarded on `(wantsFn, AXIsProcessTrusted())` like the rest of the 0.5 s
+    /// Change-guarded on `(wantsFn, AXIsProcessTrusted(), hold-to-talk)` like the rest of the 0.5 s
     /// path. Only this function creates the tap, so `swift test` and the snapshot
     /// renderer, which never run the tick, never create one.
     private func reconcileFnKeyTap() {
         let state = viewModel.state
         let wantsFn = state.hotkey == .fn || state.effectiveAgentHotkey == .fn
+        // Esc cancel arms only on a held key, so toggle mode needs no tap unless fn is the key.
+        let wantsTap = wantsFn || state.holdToTalkEnabled
         let trusted = permissionsManager.accessibilityGranted()
-        let key = (wantsFn ? 1 : 0) | (trusted ? 2 : 0)
+        let key = (wantsFn ? 1 : 0) | (trusted ? 2 : 0) | (wantsTap ? 4 : 0)
         let uptime = ProcessInfo.processInfo.systemUptime
-        let retry = key == appliedFnTapKey && fnKeyTap == nil && trusted && uptime >= fnTapRetryAt
+        let retry = key == appliedFnTapKey && fnKeyTap == nil && trusted && wantsTap && uptime >= fnTapRetryAt
         if key != appliedFnTapKey || retry {
             appliedFnTapKey = key
             fnKeyTap?.stop()
@@ -1568,6 +1570,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The status is about the Globe key, so a tap that runs for Esc alone reads notNeeded.
             if !trusted {
                 viewModel.setFnKeyTapStatus(wantsFn ? .needsAccessibility : .notNeeded)
+            } else if !wantsTap {
+                viewModel.setFnKeyTapStatus(.notNeeded)
             } else if let tap = FnKeyTap.start(
                 ownsFn: wantsFn,
                 onFlags: { [weak self] keyCode, flags, now, stamp in
@@ -1582,7 +1586,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 viewModel.setFnKeyTapStatus(wantsFn ? .failed : .notNeeded)
                 fnTapRetryAt = uptime + 5
-                Log.app.error("macOS refused the key tap although Accessibility is on")
+                // Once per setting: a stale grant retries every 5 s, and each retry would log.
+                if !retry { Log.app.error("macOS refused the key tap although Accessibility is on") }
             }
         }
         syncEscapeCancel()
@@ -1660,7 +1665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.viewModel.handleHotkeyToggle()
             }
         }
-        viewModel.state.captureInputsChanged = { [weak self] in self?.syncEscapeCancel() }
+        viewModel.captureInputsChanged = { [weak self] in self?.syncEscapeCancel() }
         viewModel.hotkeyGestureReset = { [weak self] in
             self?.hotkeyManager?.resetGesture()
         }

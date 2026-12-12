@@ -1462,6 +1462,9 @@ final class AppState {
     func clearHistory() {
         history = []
         Self.persistHistory([])
+        // The tray's Cancelled dictation row is history too.
+        cancelledSlot = nil
+        cancelledAt = nil
     }
 
     /// Record an answer so it survives its banner. The only entry point — bypassing it

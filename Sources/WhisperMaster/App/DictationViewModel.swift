@@ -17,6 +17,15 @@ final class DictationViewModel {
     /// tray would otherwise leave the next single tap reading as a "stop").
     /// Settable by the App layer; no-op for headless construction.
     var hotkeyGestureReset: () -> Void = {}
+    /// Runs on each `phase` or latch change (`AppState.captureInputsChanged`). `AppDelegate` sets it once,
+    /// through here, because only the view model writes `AppState`.
+    var captureInputsChanged: (() -> Void)? {
+        get { state.captureInputsChanged }
+        set { state.captureInputsChanged = newValue }
+    }
+    /// Esc came while the key was held, but the key's release reached the main queue first and
+    /// stopped the capture. The stop in flight then files its words to the slot and types nothing.
+    private(set) var escapeAfterStop = false
     /// The Coding page is on screen and the app is in front, so a Crew task that you typed needs no
     /// notch card, chime or voice at its end: the Stage already says so (`CrewTellMe.route`). Read
     /// when the result lands. `AppDelegate` sets it. A bare model, as in a test, is never watching.
@@ -428,6 +437,7 @@ final class DictationViewModel {
         state.handsFreeActive = false
         hotkeyGestureReset()
 
+        escapeAfterStop = false
         state.phase = .stopping
         state.audioLevel = 0
         levelEnvelope.reset()
@@ -521,6 +531,19 @@ final class DictationViewModel {
                 // in the background and refines this text in place a beat later
                 // (see scheduleRefinement), so the field ends up as clean as if
                 // we'd waited, but the user never did.
+                // The Esc the tap took lost the race to the key's release (`cancelCapture`). It
+                // still means cancel: the words go to the slot, as any cancel sends them.
+                if escapeAfterStop {
+                    escapeAfterStop = false
+                    state.phase = .idle
+                    reconcileMediaPlayback()
+                    state.resetTranscript()
+                    state.statusMessage = "Session cancelled."
+                    Analytics.shared.send(.dictationDiscarded(reason: .cancelled))
+                    Diagnostics.shared.finish(pasteOutcome: "cancelled", finalText: "")
+                    holdCancelled(cleaned)
+                    return
+                }
                 state.phase = .idle
                 state.transcript.finalText = cleaned
                 let fixes = FixCounts(
@@ -2377,7 +2400,12 @@ final class DictationViewModel {
     /// already gave go to one in-memory slot for 10 minutes (`CancelledSlot`), shown 6 s on the band
     /// behind Keep text and always on the tray row, and nowhere else.
     func cancelCapture(source: CancelSource) {
-        guard state.phase == .recording else { return }
+        guard state.phase == .recording else {
+            // An Option or Command release reaches the main queue through a monitor, not the tap, so
+            // it can stop the capture before this Esc arrives. The tap took the Esc with the key held.
+            if source == .escape, state.phase == .stopping { escapeAfterStop = true }
+            return
+        }
         let salvaged = salvagedStreamingTranscript()
         endCapture()
         state.phase = .idle
@@ -2389,12 +2417,18 @@ final class DictationViewModel {
         state.resetTranscript()
         state.statusMessage = "Session cancelled."
         Analytics.shared.send(.dictationDiscarded(reason: .cancelled))
-        if salvaged.isEmpty {
+        holdCancelled(salvaged)
+    }
+
+    /// The words a cancel threw away: the slot and the Keep text band, or the plain "Cancelled" beat
+    /// when there are none. An empty cancel leaves an older slot alone.
+    private func holdCancelled(_ words: String) {
+        if words.isEmpty {
             showCommandConfirmation(
                 "Cancelled", icon: "xmark", detail: "", window: AppState.cancelledBeatDuration,
                 chime: false, target: .none)
         } else {
-            state.cancelledSlot = CancelledSlot(text: salvaged, at: AppClock.now)
+            state.cancelledSlot = CancelledSlot(text: words, at: AppClock.now)
             state.cancelledAt = AppClock.now
         }
     }
@@ -2709,6 +2743,9 @@ final class DictationViewModel {
         // The next account must not approve a plan that this one left waiting. A run already in flight may
         // keep going and may still end on a new plan or an answer, which shows for whoever is signed in.
         state.agents.crewRuns.forgetPending()
+        // Cancelled words belong to the account that spoke them.
+        state.cancelledSlot = nil
+        state.cancelledAt = nil
     }
 
     func pasteLastTranscript() {

@@ -244,3 +244,30 @@ final class CancelledSlotTests: XCTestCase {
         }
     }
 }
+
+extension CancelledSlotTests {
+    /// An Option or Command release can stop the capture before the Esc the tap took reaches the
+    /// main queue. That Esc still cancels: the stop in flight files its words and types nothing.
+    func testAnEscThatLosesTheRaceToTheReleaseMarksTheStop() {
+        let stopping = viewModel()
+        stopping.state.phase = .stopping
+        stopping.cancelCapture(source: .bar)
+        XCTAssertFalse(stopping.escapeAfterStop)
+        stopping.cancelCapture(source: .escape)
+        XCTAssertTrue(stopping.escapeAfterStop)
+        XCTAssertEqual(stopping.state.phase, .stopping)
+        // At idle an Esc never reached the tap's rule, so nothing is marked.
+        let idle = viewModel()
+        idle.cancelCapture(source: .escape)
+        XCTAssertFalse(idle.escapeAfterStop)
+    }
+
+    func testClearHistoryEmptiesTheSlot() {
+        let state = AppState()
+        state.cancelledSlot = CancelledSlot(text: words, at: Date())
+        state.cancelledAt = Date()
+        state.clearHistory()
+        XCTAssertNil(state.cancelledSlot)
+        XCTAssertNil(state.cancelledAt)
+    }
+}
