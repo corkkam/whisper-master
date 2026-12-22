@@ -40,6 +40,8 @@ enum LabArena {
         let wins: Int
         let losses: Int
         let ties: Int
+        /// Blind votes this model took part in. Each one replaced a mechanical tie.
+        var votes: Int = 0
     }
 
     enum Outcome: Equatable { case first, second, tie }
@@ -62,47 +64,15 @@ enum LabArena {
     /// Ranked best first. Models that failed to run sit out; a case missing from
     /// either side of a pair is skipped for that pair rather than scored.
     /// `wordErrorVerdicts` names the cases whose pass rule is a word-error limit.
+    /// A vote replaces the mechanical tie on its case and pair. One table
+    /// (`LabArena.Table`) decides every case for this, the Arena tab and its
+    /// interval, so the bench's printout and the page cannot rank differently.
     static func standings(
-        run: LabRun, references: [String: String] = [:], wordErrorVerdicts: Set<String> = []
+        run: LabRun, references: [String: String] = [:], wordErrorVerdicts: Set<String> = [],
+        votes: [LabArenaVote] = []
     ) -> [Standing] {
-        let models = run.models.filter { $0.failure == nil && !$0.cases.isEmpty }
-        let n = models.count
-        guard n > 0 else { return [] }
-        // wins[i][j]: points i took from j, ties as half.
-        var points = Array(repeating: Array(repeating: 0.0, count: n), count: n)
-        var record = Array(repeating: (wins: 0, losses: 0, ties: 0), count: n)
-        let byID = models.map { Dictionary($0.cases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
-
-        for i in 0 ..< n {
-            for j in (i + 1) ..< n {
-                for caseA in models[i].cases {
-                    guard let caseB = byID[j][caseA.id] else { continue }
-                    switch decide(caseA, caseB, reference: references[caseA.id],
-                                  verdictIsWordError: wordErrorVerdicts.contains(caseA.id)) {
-                    case .first:
-                        points[i][j] += 1; record[i].wins += 1; record[j].losses += 1
-                    case .second:
-                        points[j][i] += 1; record[j].wins += 1; record[i].losses += 1
-                    case .tie:
-                        points[i][j] += 0.5; points[j][i] += 0.5
-                        record[i].ties += 1; record[j].ties += 1
-                    }
-                }
-                points[i][j] += 0.5; points[j][i] += 0.5
-            }
-        }
-
-        let strength = bradleyTerry(points)
-        let logs = strength.map { log10($0) }
-        let mean = logs.reduce(0, +) / Double(n)
-        return models.indices.map { i in
-            Standing(modelID: models[i].modelID, modelName: models[i].modelName,
-                     rating: 1000 + 400 * (logs[i] - mean),
-                     wins: record[i].wins, losses: record[i].losses, ties: record[i].ties)
-        }
-        .enumerated()
-        .sorted { $0.element.rating != $1.element.rating ? $0.element.rating > $1.element.rating : $0.offset < $1.offset }
-        .map(\.element)
+        Table(run: run, references: references, wordErrorVerdicts: wordErrorVerdicts, votes: votes)
+            .standings()
     }
 
     /// Hunter's MM iteration for Bradley-Terry strengths. `points[i][j]` is what i

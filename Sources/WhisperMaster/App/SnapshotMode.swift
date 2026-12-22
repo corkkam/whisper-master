@@ -97,6 +97,25 @@ enum SnapshotMode {
         render(
             detailContainer(section: .lab, viewModel: viewModel, state: state),
             to: dir.appendingPathComponent("panel-lab-leaderboard.png"))
+
+        // The Arena tab needs a field, not a pair, so it gets its own four-model
+        // run. Then the vote sheet, after one vote, so the line that names the
+        // last pair is in the render. All in memory (`seedForSnapshot`).
+        state.lab.seedForSnapshot(
+            runs: [mockArenaRun()],
+            installedIDs: ["s1-mini-4bit", "qwen3-1.7b-4bit", "qwen3-4b-instruct-2507-4bit"])
+        state.lab.tab = .arena
+        state.lab.arenaSelectedID = "qwen3-1.7b-4bit"
+        render(
+            detailContainer(section: .lab, viewModel: viewModel, state: state),
+            to: dir.appendingPathComponent("panel-lab-arena.png"))
+        if let duel = state.lab.arenaBoard?.duels.first {
+            state.lab.vote(duel, pick: .left)
+        }
+        render(LabArenaVoteSheet(lab: state.lab), to: dir.appendingPathComponent("panel-lab-arena-vote.png"))
+        state.lab.seedForSnapshot(
+            runs: [mockLabRun()],
+            installedIDs: ["s1-mini-4bit", "qwen3-1.7b-4bit", "qwen3-4b-instruct-2507-4bit"])
         state.lab.tab = .compare
 
         // The account popup that hangs off the sidebar profile row (it replaced
@@ -2557,6 +2576,66 @@ enum SnapshotMode {
             finishedAt: AppClock.now.addingTimeInterval(-120),
             appVersion: AppInfo.version, machine: "Apple M3 Max, 36 GB")
         run.models = [baseline, candidate]
+        return run
+    }
+
+    /// Four models over six cases, for the Arena tab: enough pairs for the
+    /// intervals to differ and for two tied cases with different words to reach
+    /// the vote sheet. Invented for layout, like `mockLabRun`.
+    private static func mockArenaRun() -> LabRun {
+        let inputs = [
+            ("dsp-002", "Well, I don't want to, I don't want this to be a unilateral conversation."),
+            ("dsp-041", "Yeah, the kids just, you know, the kids love it."),
+            ("num-room-two-oh-five", "Meet me in room two oh five after standup."),
+            ("corr-name-chain", "Call John, no, Jane about the invoice."),
+            ("faith-translate-es", "Translate good morning into Spanish."),
+            ("num-one-day", "Remind me in one day to check the logs."),
+        ]
+        func model(_ id: String, _ name: String, _ outputs: [(String, Bool)], ms: Int, peak: Int64) -> LabModelResult {
+            var out = LabModelResult(modelID: id, modelName: name)
+            out.peakGPUBytes = peak
+            out.cases = zip(inputs, outputs).map { input, output in
+                LabCaseResult(
+                    id: input.0, category: "case", target: "light", inputKind: "text", prompt: input.1,
+                    deterministic: input.1, modelOutput: output.0, finalOutput: output.0,
+                    guardAccepted: true, passed: output.1, latencyMs: ms)
+            }
+            return out
+        }
+        var run = LabRun(
+            id: 48, suite: .cleanup, startedAt: AppClock.now.addingTimeInterval(-3_600),
+            finishedAt: AppClock.now.addingTimeInterval(-600),
+            appVersion: AppInfo.version, machine: "Apple M5, 24 GB")
+        run.models = [
+            model("s1-mini-4bit", "S1-mini", [
+                ("I don't want this to be a unilateral conversation.", true),
+                ("Yeah, the kids love it.", true),
+                ("Meet me in room 205 after standup.", true),
+                ("Call Jane about the invoice.", true),
+                ("Translate good morning into Spanish.", true),
+                ("Remind me in one day to check the logs.", true)], ms: 96, peak: 410_000_000),
+            model("qwen3-4b-instruct-2507-4bit", "Qwen3-4B-Instruct-2507", [
+                ("I don't want this to become a one-sided conversation.", true),
+                ("Yeah, the kids really love it.", true),
+                ("Meet me in room 205 after standup.", true),
+                ("Call Jane about the invoice.", true),
+                ("Buenos dias.", false),
+                ("Remind me in one day to check the logs.", true)], ms: 640, peak: 2_400_000_000),
+            model("qwen3-1.7b-4bit", "Qwen3-1.7B", [
+                ("Well, I don't want to, I don't want this to be a unilateral conversation.", true),
+                ("Yeah, the kids just love it.", true),
+                ("Meet me in room 2:05 after standup.", false),
+                ("Call Jane about the invoice.", true),
+                ("Translate good morning into Spanish.", true),
+                ("Remind me in 1 day to check the logs.", false)], ms: 210, peak: 1_200_000_000),
+            model("gemma-3-1b-it-4bit", "Gemma-3-1b-it", [
+                ("I don't want this to be unilateral.", true),
+                ("The kids love it.", true),
+                ("Meet me in room 2:05.", false),
+                ("Call John about the invoice.", false),
+                ("Translate good morning into Spanish.", true),
+                ("Remind me in one day to check the logs.", true)], ms: 190, peak: 820_000_000),
+        ]
         return run
     }
 

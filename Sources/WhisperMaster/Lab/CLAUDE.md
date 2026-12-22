@@ -222,6 +222,39 @@ a hair across the bar a full win and a large gap on one side of it a tie. The he
 more models. It is a fit, not a running Elo, so case order cannot move it, and
 each pair carries one virtual tie so an unbeaten model stays finite.
 
+**The Arena tab** (`LabArenaView`, `LabArenaBoard`) is layout B of the mocks the
+owner was shown on 2026-10-17: a ratings table, one row a model, with the rating,
+a 95% interval bar, pass count, p50 and peak GPU, and the W/L/T record under the
+name. The primary button puts the picked row in the slot the suite measured
+(`LabController.use`, so the same three fences apply), or hands the slot back to
+what ships. Rules:
+
+- **One table decides every case** (`LabArena.Table`): the bench printout, the
+  tab, the interval and the vote queue all read it, so they cannot rank a case
+  differently. `LabArena.standings` is a wrapper over it.
+- **A vote replaces the tie it decides; it does not add a point beside it.** It is
+  stored by case and unordered pair (`LabArenaVote`, `first` < `second`), and read
+  either way round, so the sheet's shuffled sides cannot flip its meaning. "Both
+  wrong" scores as a tie and is kept apart, because it names a case worth adding to
+  a suite.
+- **The vote queue is ties whose words differ, one pair a case, best-rated pair
+  first**, and never a pair already voted. Identical outputs (after whitespace) are
+  left out: there is nothing to pick. Sides are shuffled by a stable hash of the
+  case id (`Table.coin`), not `hashValue`, which is seeded per process.
+- **Names show only for the vote just cast** ("Last vote: A was ..."), never for the
+  duel on screen.
+- **The interval is 200 bootstrap resamples of the cases, seeded** (`SplitMix64`),
+  so the same run shows the same bars on every render. Overlapping bars are not a
+  ranking. The board is cached on run id, model count and vote count
+  (`LabController.arenaBoard`), because it refits 200 times; the caches are
+  `@ObservationIgnored` since they are written while a view reads.
+- **Votes live in `ModelLab/votes/run-<id>.json`, beside the runs folder, not in
+  it**: `LabRunStore.reload` decodes every `.json` in the runs folder as a run. A
+  snapshot seed reads and writes votes in memory only.
+- Renders: `panel-lab-arena.png` (four invented models, six cases) and
+  `panel-lab-arena-vote.png` (the sheet after one vote). Not checked in the live
+  app: the number keys 1 to 4 and Esc in the sheet.
+
 ### Testing
 
 `ModelLabTests` covers the pure half — catalogue, paths, loader, statistics,
