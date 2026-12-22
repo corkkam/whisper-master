@@ -357,8 +357,11 @@ enum LabHuggingFace {
                     jinja = String(decoding: body, as: UTF8.self)
                 }
             }
+            // The registry is an actor since mlx-swift-lm 2.31, so the one type
+            // this repo names is asked up front and `assess` stays pure.
+            let supported = await isSupportedModelType(info.config?.modelType ?? "")
             return assess(info, chatTemplate: jinja, existingIDs: existingIDs,
-                          isSupported: isSupportedModelType)
+                          isSupported: { _ in supported })
         } catch let error as DecodingError {
             return .failure(.network("unreadable answer (\(error.localizedDescription))"))
         } catch {
@@ -369,14 +372,13 @@ enum LabHuggingFace {
     /// Whether the pinned MLXLLM can build this architecture.
     ///
     /// Asked of the registry itself rather than a copied list, so bumping
-    /// mlx-swift-examples widens it with no edit here. The registry has no
-    /// lookup, so this asks it to build from a file that does not exist: an
-    /// unknown type throws `unsupportedModelType` before the file is read, and a
-    /// known one fails reading the file instead.
-    static func isSupportedModelType(_ type: String) -> Bool {
-        let nowhere = URL(fileURLWithPath: "/dev/null/model-lab-probe/config.json")
+    /// mlx-swift-lm widens it with no edit here. The registry has no lookup, so
+    /// this asks it to build from an empty config: an unknown type throws
+    /// `unsupportedModelType` before the config is decoded, and a known one fails
+    /// decoding instead. `async` because the registry is an actor since 2.31.
+    static func isSupportedModelType(_ type: String) async -> Bool {
         do {
-            _ = try LLMTypeRegistry.shared.createModel(configuration: nowhere, modelType: type)
+            _ = try await LLMTypeRegistry.shared.createModel(configuration: Data(), modelType: type)
             return true
         } catch ModelFactoryError.unsupportedModelType {
             return false

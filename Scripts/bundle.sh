@@ -81,7 +81,13 @@ set +e
 env -u R2_ACCESS_KEY_ID -u R2_SECRET_ACCESS_KEY -u SPARKLE_ED_PRIVATE_KEY \
     -u NOTARY_KEY_ID -u NOTARY_ISSUER -u NOTARY_KEY_P8 \
     -u POSTHOG_CLI_API_KEY -u EVAL_INGEST_TOKEN \
+# -skipPackagePluginValidation: mlx-swift 0.31+ (pulled in by mlx-swift-lm) ships a
+# build-tool plugin, `CudaBuild`, and xcodebuild refuses to run any package plugin
+# until someone clicks "Trust" in Xcode, which CI and this script cannot do. The
+# plugin comes from a dependency pinned in Package.resolved, so skipping the
+# interactive trust prompt does not widen what runs.
 xcodebuild \
+    -skipPackagePluginValidation \
     -project WhisperMaster.xcodeproj \
     -scheme "$SCHEME" \
     -configuration "$CONFIG" \

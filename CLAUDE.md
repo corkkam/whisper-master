@@ -290,7 +290,7 @@ Declared in **both** `project.yml` (source of truth for the app target) and `Pac
 - **FluidAudio** ≥ 0.14.7 — on-device ASR (NVIDIA Parakeet) + the CTC keyword model used for vocabulary biasing.
 - **Sparkle** ≥ 2.6 (resolves 2.9.x) — auto-update. Xcode embeds/signs the framework automatically; replicating that by hand is the main reason the project moved off the old SwiftPM-only bundle onto an Xcode app target.
 - **PostHog** (`posthog-ios`) ≥ 3.0 — opt-out, account-linked product analytics (see **Analytics** below). Replaced TelemetryDeck (free-tier too limited).
-- **mlx-swift-examples** (`MLXLLM`/`MLXLMCommon`) pinned exact 2.29.1 — on-device qwen cleanup (the `ChatSession`/`MLXLMCommon` API churns between minors).
+- **mlx-swift-lm** (`MLXLLM`/`MLXLMCommon`, which moved here out of mlx-swift-examples) pinned exact 2.31.3 — on-device LLMs. 2.31.3 is the first release with Qwen3.5 (`qwen3_5`). The `MLXLMCommon` API churns between minors: 2.31 made `LLMTypeRegistry` an actor and `createModel` take the config as `Data`. Its mlx-swift 0.31 ships a `CudaBuild` package plugin, so `Scripts/bundle.sh` passes `-skipPackagePluginValidation`, and its Metal shaders need Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`; an Xcode update removes it).
 - **Clerk** (`clerk-ios`) ≥ 1.3.0 — auth for sync, the assistant and the beta track (see Authentication below). Two products: `ClerkKit` (core + observable state) and `ClerkKitUI` (prebuilt `AuthView`). Pulls transitive deps (PhoneNumberKit, Nuke, swift-collections). Native macOS 14+ support, so no Catalyst shim.
 
 ### Release safety rules (mechanics live in the `releasing` skill)

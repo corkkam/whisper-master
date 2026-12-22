@@ -91,7 +91,8 @@ lowercased>` so it can never collide with a built-in one.
 - **Supported architectures are asked of `LLMTypeRegistry`, never copied.** The
   registry has no lookup, so `isSupportedModelType` builds from a config file that
   does not exist: an unknown type throws `unsupportedModelType` first. Bumping
-  mlx-swift-examples widens the list with no edit here.
+  mlx-swift-lm widens the list with no edit here. The probe is `async` (the registry
+  is an actor since 2.31) and builds from an empty config.
 - **The tool suite is offered only when the chat template takes `tools`.**
   Same reason a normalizer is kept out of it.
 - **A saved repo id is re-validated on every read.** It becomes a directory under

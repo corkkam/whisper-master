@@ -596,11 +596,25 @@ actor MlxCleanupService {
         if box.primed, box.primedPrompt == systemPrompt,
            box.isAtSystemOffset(box.systemOffset) { return }
 
-        let sysTokens = try context.tokenizer.applyChatTemplate(
-            messages: [["role": "system", "content": systemPrompt]],
-            chatTemplate: nil, addGenerationPrompt: false,
-            truncation: false, maxLength: nil, tools: nil,
-            additionalContext: Self.templateContext)
+        let sysTokens: [Int]
+        do {
+            sysTokens = try context.tokenizer.applyChatTemplate(
+                messages: [["role": "system", "content": systemPrompt]],
+                chatTemplate: nil, addGenerationPrompt: false,
+                truncation: false, maxLength: nil, tools: nil,
+                additionalContext: Self.templateContext)
+        } catch {
+            // Qwen3.5's template raises "No user query found" for a system-only
+            // conversation, and that failed the whole load right after the weights
+            // were in. This prefill is a Metal warm-up (nothing reads the cached
+            // prefix since `generateFresh` replaced `generateCached`), so a one-word
+            // user turn changes nothing that matters.
+            sysTokens = try context.tokenizer.applyChatTemplate(
+                messages: [["role": "system", "content": systemPrompt], ["role": "user", "content": "hi"]],
+                chatTemplate: nil, addGenerationPrompt: false,
+                truncation: false, maxLength: nil, tools: nil,
+                additionalContext: Self.templateContext)
+        }
         box.systemOffset = sysTokens.count
         box.cache = context.model.newCache(parameters: nil)
 
