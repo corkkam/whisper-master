@@ -314,10 +314,19 @@ final class SelectionContextTests: XCTestCase {
         CommandAgentService(
             store: connectors ?? emptyConnectors(),
             notes: notesStore(),
-            approvals: approvals ?? ApprovalCoordinator(),
+            approvals: approvals ?? unansweredApprovals(),
             connectorsAllowed: connectors != nil,
             now: { Date(timeIntervalSince1970: 1_760_000_000) },
             selection: selection)
+    }
+
+    /// The coordinator for a run that nobody watches. A write after a selection read
+    /// raises the consent card, and with the shipped 60 s timeout such a run holds the
+    /// test for a full minute. Pass your own coordinator to answer a card.
+    private func unansweredApprovals() -> ApprovalCoordinator {
+        let approvals = ApprovalCoordinator()
+        approvals.timeout = 0.05
+        return approvals
     }
 
     private static let readIt = #"{"tool":"read_selection","args":{}}"#
@@ -435,6 +444,8 @@ final class SelectionContextTests: XCTestCase {
         XCTAssertEqual(run.result?.answer, answer, "the band still shows the whole answer")
         XCTAssertEqual(run.calls.map(\.tool), ["read_selection", "create_note"])
         let note = try XCTUnwrap(run.calls.last)
+        XCTAssertEqual(note.authorization, .timedOut,
+                       "a write after a selection read raises the card, and nobody answers it here")
         XCTAssertEqual(note.arguments["title"], "Q3", "a short unrelated argument is kept")
         XCTAssertEqual(note.arguments["body"], "[selection, \(memo.count + 9) characters]")
         XCTAssertEqual(run.storableAnswer, "[selection, \(answer.count) characters]")
