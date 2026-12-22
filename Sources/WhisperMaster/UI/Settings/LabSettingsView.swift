@@ -42,6 +42,7 @@ struct LabSettingsView: View {
                     switch lab.tab {
                     case .compare: LabCompareView(lab: lab)
                     case .leaderboard: LabLeaderboardView(lab: lab)
+                    case .arena: LabArenaView(lab: lab)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
