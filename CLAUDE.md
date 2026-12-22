@@ -130,6 +130,15 @@ The three arms are `via clean` (the retired routing, kept as the control),
 built and tested but **not** wired into production — nothing sets
 `AgentLoop.generateNative`).
 
+**Measured 2026-12-22, Qwen3.5-4B against Instruct-2507 (mlx-swift-lm 2.31.3, Release,
+dev channel, ad hoc, M4 24 GB, one run per case, both on the same build: Qwen3.5 through
+the Lab override, thinking off).** First turn on the 23 cases: hand-rolled **Instruct 19/23,
+Qwen3.5 23/23**; via clean 19/23 and 22/23; native 22/23 and **0/23** (every native turn on
+Qwen3.5 came back empty; native is unwired, cause not investigated). The grounding turn:
+Instruct's hand-rolled answer was graded grounded and Qwen3.5's **ungrounded**. Load at
+start: 5.2 for Instruct, 1.1 for Qwen3.5. **Qwen3.5 did not replace Instruct**: see the chain
+bench, which is where it lost.
+
 **Measured 2026-11-25, on Instruct-2507 (Release build of this change, ad hoc, M4 24 GB,
 one run per case).** The assistant model went back to Instruct on this evidence (COR-74).
 First turn on the 23 cases, run at load 3: `hand-rolled` **19/23**, `native` **23/23**
@@ -235,6 +244,20 @@ the Thinking model reasons, not which tool it picks. The 23-tool sweep scored 14
 all 9 misses were no call. The process was then killed (exit 137, cause not found)
 during the 26-tool sweep, so no JSON was written and the 26- and 29-tool rows are missing.
 
+**Measured 2026-12-22, Qwen3.5-4B against Instruct-2507 (same build and Mac as the tool
+bench's 2026-12-22 run, the shipped 30 s budget).** Chains: **Instruct 17/24, Qwen3.5
+14/24.** By group, Instruct then Qwen3.5: two reads 7/7 and **2/7**, read-write 4/8 and 4/8,
+three steps 2/5 and **4/5**, two writes 4/4 and 4/4, long result 4/4 and **2/4**, injection
+2/4 and 2/4. Actions an injection caused: 1 and **2**. Exhausted runs: 1 and 2 of 32. Model
+p50 per run: 7.5 s and 10.0 s. Tool-count sweep (23/26/29 tools): Instruct 20, 20, 21 of 23
+exact; Qwen3.5 22, 23, 22. **Qwen3.5 picks tools better and answers from what it read
+worse**: its two-read failures call the right tools and then leave the facts out of the
+answer ("what files are in my drive and what tasks are assigned to me" called `list_files`
+and `list_tasks`, then did not name the deck), and both long-result misses read the wrong
+source. That, the extra injected action and the slower p50 kept Instruct as the
+assistant. Qwen3.5 is in the Lab catalogue (`qwen3.5-4b-4bit`, with a `+reasoning` row) for
+the next look; its reasoning mode was not benched here.
+
 **Measured 2026-11-25, on Instruct-2507 (Release build of this change, ad hoc, M4 24 GB,
 one run per case, all 24 chains, the shipped 30 s budget).** **18/24 chains**: two reads
 **7/7**, a read then a write 5/8, three steps 3/5, two actions in one sentence 3/4. 3 of 24
@@ -290,7 +313,7 @@ Declared in **both** `project.yml` (source of truth for the app target) and `Pac
 - **FluidAudio** ≥ 0.14.7 — on-device ASR (NVIDIA Parakeet) + the CTC keyword model used for vocabulary biasing.
 - **Sparkle** ≥ 2.6 (resolves 2.9.x) — auto-update. Xcode embeds/signs the framework automatically; replicating that by hand is the main reason the project moved off the old SwiftPM-only bundle onto an Xcode app target.
 - **PostHog** (`posthog-ios`) ≥ 3.0 — opt-out, account-linked product analytics (see **Analytics** below). Replaced TelemetryDeck (free-tier too limited).
-- **mlx-swift-examples** (`MLXLLM`/`MLXLMCommon`) pinned exact 2.29.1 — on-device qwen cleanup (the `ChatSession`/`MLXLMCommon` API churns between minors).
+- **mlx-swift-lm** (`MLXLLM`/`MLXLMCommon`, which moved here out of mlx-swift-examples) pinned exact 2.31.3 — on-device LLMs. 2.31.3 is the first release with Qwen3.5 (`qwen3_5`). The `MLXLMCommon` API churns between minors: 2.31 made `LLMTypeRegistry` an actor and `createModel` take the config as `Data`. Its mlx-swift 0.31 ships a `CudaBuild` package plugin, so `Scripts/bundle.sh` passes `-skipPackagePluginValidation`, and its Metal shaders need Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`; an Xcode update removes it).
 - **Clerk** (`clerk-ios`) ≥ 1.3.0 — auth for sync, the assistant and the beta track (see Authentication below). Two products: `ClerkKit` (core + observable state) and `ClerkKitUI` (prebuilt `AuthView`). Pulls transitive deps (PhoneNumberKit, Nuke, swift-collections). Native macOS 14+ support, so no Catalyst shim.
 
 ### Release safety rules (mechanics live in the `releasing` skill)

@@ -91,7 +91,8 @@ lowercased>` so it can never collide with a built-in one.
 - **Supported architectures are asked of `LLMTypeRegistry`, never copied.** The
   registry has no lookup, so `isSupportedModelType` builds from a config file that
   does not exist: an unknown type throws `unsupportedModelType` first. Bumping
-  mlx-swift-examples widens the list with no edit here.
+  mlx-swift-lm widens the list with no edit here. The probe is `async` (the registry
+  is an actor since 2.31) and builds from an empty config.
 - **The tool suite is offered only when the chat template takes `tools`.**
   Same reason a normalizer is kept out of it.
 - **A saved repo id is re-validated on every read.** It becomes a directory under
@@ -124,6 +125,15 @@ lowercased>` so it can never collide with a built-in one.
   nobody can reach from the page. Saved runs keep their results under its name.
 - Live check of the API shape: `LAB_HF_LIVE=1 swift test --filter LabHuggingFaceTests`
   (skipped otherwise).
+
+### Qwen3.5-4B (catalogue row `qwen3.5-4b-4bit`)
+
+Needs mlx-swift-lm 2.31.3+ (`qwen3_5`). The MLX conversion is the vision-language build;
+the LLM loader drops the vision weights. Its template is a hybrid (`enable_thinking`), so
+it gets a `+reasoning` row, and the plain row can take the assistant slot through the
+override. Measured against Instruct-2507 on 2026-12-22 (root `CLAUDE.md`, both bench
+sections): better first-turn tool choice (23/23 against 19/23), worse chains (14/24
+against 17/24), so it stays a candidate.
 
 ### Reasoning models
 

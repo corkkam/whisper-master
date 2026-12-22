@@ -49,6 +49,15 @@ jobs:
       - name: Show toolchain
         run: xcodebuild -version
 
+      - name: Install the Metal Toolchain if missing
+        # mlx-swift 0.31 (from mlx-swift-lm) compiles its Metal shaders under both
+        # SwiftPM and Xcode, and Xcode ships without the compiler since Xcode 26.
+        # An Xcode update removes it again, which is why this checks every run.
+        run: |
+          if ! echo 'kernel void k(){}' | xcrun metal -x metal -c - -o /dev/null 2>/dev/null; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
       - name: Restore SwiftPM build cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -205,6 +205,18 @@ enum LabCatalog {
             reasoning: .always,
             thinks: true),
         LabModel(
+            id: "qwen3.5-4b-4bit",
+            name: "Qwen3.5-4B",
+            huggingFaceId: "mlx-community/Qwen3.5-4B-MLX-4bit",
+            archiveName: "Qwen3.5-4B-MLX-4bit",
+            approximateDownloadBytes: 3_030 * 1_000_000,
+            parameters: "4B",
+            quantization: "4-bit",
+            roles: [.assistant],
+            provenance: .candidate,
+            note: "Hybrid: reasons only when asked. Needs mlx-swift-lm 2.31.3+; its vision weights are dropped at load.",
+            reasoning: .optional),
+        LabModel(
             id: "llama-3.2-1b-instruct-4bit",
             name: "Llama-3.2-1B-Instruct",
             huggingFaceId: "mlx-community/Llama-3.2-1B-Instruct-4bit",

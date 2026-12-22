@@ -25,9 +25,10 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.15.5"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
         .package(url: "https://github.com/PostHog/posthog-ios.git", from: "3.0.0"),
-        // On-device qwen cleanup (MLX). Pinned exact: the MLXLMCommon/ChatSession
-        // API churns between minors; the service is written against 2.29.1.
-        .package(url: "https://github.com/ml-explore/mlx-swift-examples.git", exact: "2.29.1"),
+        // On-device LLMs (MLX). Pinned exact: the MLXLMCommon API churns between
+        // minors. mlx-swift-lm is where MLXLLM/MLXLMCommon moved out of
+        // mlx-swift-examples; 2.31.3 is the first release with Qwen3.5 (`qwen3_5`).
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", exact: "2.31.3"),
         // Clerk auth — the launch sign-in gate. Native macOS 14+ support.
         // ClerkKit = core/observable state, ClerkKitUI = prebuilt AuthView.
         .package(url: "https://github.com/clerk/clerk-ios.git", from: "1.3.0")
@@ -39,8 +40,8 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "PostHog", package: "posthog-ios"),
-                .product(name: "MLXLLM", package: "mlx-swift-examples"),
-                .product(name: "MLXLMCommon", package: "mlx-swift-examples"),
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "ClerkKit", package: "clerk-ios"),
                 .product(name: "ClerkKitUI", package: "clerk-ios"),
                 // The eval's mechanical scorer, so the in-app Model Lab grades a

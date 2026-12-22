@@ -96,10 +96,15 @@ final class LabHuggingFaceTests: XCTestCase {
 
     /// The registry is asked, not a copied list, so this pins the probe against
     /// the pinned MLXLLM: a type it builds, and one it has never heard of.
-    func testTheModelTypeProbeAsksTheRealRegistry() {
-        XCTAssertTrue(LabHuggingFace.isSupportedModelType("qwen3"))
-        XCTAssertTrue(LabHuggingFace.isSupportedModelType("llama"))
-        XCTAssertFalse(LabHuggingFace.isSupportedModelType("not-a-real-architecture"))
+    func testTheModelTypeProbeAsksTheRealRegistry() async {
+        let qwen3 = await LabHuggingFace.isSupportedModelType("qwen3")
+        let llama = await LabHuggingFace.isSupportedModelType("llama")
+        let qwen35 = await LabHuggingFace.isSupportedModelType("qwen3_5")
+        let unknown = await LabHuggingFace.isSupportedModelType("not-a-real-architecture")
+        XCTAssertTrue(qwen3)
+        XCTAssertTrue(llama)
+        XCTAssertTrue(qwen35, "mlx-swift-lm 2.31.3 is pinned for Qwen3.5")
+        XCTAssertFalse(unknown)
     }
 
     func testParametersAreReadFromTheNameNotThePackedTensorCount() {
