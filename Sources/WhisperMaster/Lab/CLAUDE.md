@@ -126,6 +126,15 @@ lowercased>` so it can never collide with a built-in one.
 - Live check of the API shape: `LAB_HF_LIVE=1 swift test --filter LabHuggingFaceTests`
   (skipped otherwise).
 
+### Qwen3.5-4B (catalogue row `qwen3.5-4b-4bit`)
+
+Needs mlx-swift-lm 2.31.3+ (`qwen3_5`). The MLX conversion is the vision-language build;
+the LLM loader drops the vision weights. Its template is a hybrid (`enable_thinking`), so
+it gets a `+reasoning` row, and the plain row can take the assistant slot through the
+override. Measured against Instruct-2507 on 2026-12-22 (root `CLAUDE.md`, both bench
+sections): better first-turn tool choice (23/23 against 19/23), worse chains (14/24
+against 17/24), so it stays a candidate.
+
 ### Reasoning models
 
 A model that thinks before it answers is benched on the **tool suite only**, as a
